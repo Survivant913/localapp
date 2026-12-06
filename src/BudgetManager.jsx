@@ -614,7 +614,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         const target = newTransactions.find(t => t.id === id);
         updateData(
             { ...data, budget: { ...budgetData, transactions: newTransactions } },
-            { table: 'transactions', id: id, data: { archived: target.archived, accountId: target.accountId }, action: 'update' }
+            { table: 'transactions', id: id, data: { archived: target.archived, account_id: target.accountId || target.account_id }, action: 'update' }
         ); 
     };
     
@@ -696,18 +696,14 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     };
 
     const toggleHiddenAccount = (accountId) => {
-        const currentHidden = data.profile?.settings?.hidden_accounts || [];
+        const currentHidden = baseSettings?.hidden_accounts || [];
         let newHidden = [];
         if (currentHidden.includes(String(accountId))) {
             newHidden = currentHidden.filter(id => id !== String(accountId));
         } else {
             newHidden = [...currentHidden, String(accountId)];
         }
-        updateData({
-            ...data,
-            profile: { ...data.profile, settings: { ...(data.profile?.settings || {}), hidden_accounts: newHidden } },
-            settings: { ...(data.settings || {}), hidden_accounts: newHidden }
-        });
+        updateBudgetSettings({ hidden_accounts: newHidden });
     };
 
     const handleAddTxFromTab = ({ type: txType, accountId, targetAccountId: tgtId, category: txCat, description: txDesc, amount: txAmt, date: txDate }, settingsPatch = null) => {

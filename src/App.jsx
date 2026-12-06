@@ -497,6 +497,7 @@ export default function App() {
                 } else if (payload.eventType === 'DELETE') {
                     currentTransactions = currentTransactions.filter(t => String(t.id) !== String(payload.old.id));
                 }
+                currentTransactions.sort((a, b) => new Date(b.date) - new Date(a.date));
                 return { ...prev, budget: { ...prev.budget, transactions: currentTransactions } };
             });
         })
