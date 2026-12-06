@@ -484,11 +484,11 @@ export default function HabitTracker({ data, updateData }) {
                 </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-4 md:px-8 lg:px-12 py-8 custom-scrollbar">
+            <div className="flex-1 overflow-y-auto px-4 md:px-6 py-6 custom-scrollbar">
                 
                 {/* VUE QUOTIDIENNE */}
                 {activeTab === 'daily' && (
-                    <div className="w-full max-w-[1600px] mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-300">
+                    <div className="w-full space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
                         <div className="bg-white dark:bg-[#111113] rounded-2xl p-6 md:p-7 border border-zinc-200 dark:border-zinc-800 flex flex-col md:flex-row items-center gap-8">
                             <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
                                 <svg className="w-full h-full -rotate-90" viewBox="0 0 100 100">
@@ -578,9 +578,8 @@ export default function HabitTracker({ data, updateData }) {
                                 <Loader2 className="animate-spin text-zinc-900 dark:text-white w-10 h-10"/>
                             </div>
                         ) : visibleHabits.length === 0 ? (
-                            <div className="text-center py-20 bg-white dark:bg-[#111113] rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800">
-                                <Zap className="text-zinc-300 dark:text-zinc-700 mx-auto mb-4" size={48}/>
-                                <h3 className="text-lg font-bold text-zinc-700 dark:text-zinc-300">Aucune habitude programmée</h3>
+                            <div className="text-center py-14 bg-white dark:bg-[#111113] rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800">
+                                <h3 className="text-sm font-mono font-semibold text-zinc-500 uppercase tracking-wider">Aucune habitude programmée</h3>
                             </div>
                         ) : (
                             <div className="space-y-10">
@@ -656,7 +655,7 @@ export default function HabitTracker({ data, updateData }) {
 
                 {/* VUE ANALYSE */}
                 {activeTab === 'stats' && (
-                    <div className="w-full max-w-[1600px] mx-auto space-y-6 animate-in fade-in duration-300">
+                    <div className="w-full space-y-6 animate-in fade-in duration-300">
                         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                             <div className="bg-zinc-200/70 dark:bg-[#111113] p-1 rounded-xl flex gap-1 border border-zinc-200 dark:border-zinc-800 flex-wrap">
                                 {[4, 7, 10, 15, 21, 30, 40, 50, 60].map(d => (
@@ -792,7 +791,7 @@ export default function HabitTracker({ data, updateData }) {
 
                 {/* VUE REGLAGES (MODIFIÉE POUR INCLURE LES BOUTONS ÉDITER/REMETTRE À ZÉRO) */}
                 {activeTab === 'settings' && (
-                    <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8 animate-in fade-in duration-300">
+                    <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in duration-300">
                         <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                             <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><List size={18}/> Domaines</h3>
                             <div className="space-y-2.5 mb-6">
