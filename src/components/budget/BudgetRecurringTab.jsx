@@ -71,6 +71,13 @@ export default function BudgetRecurringTab({
     const [startDate, setStartDate] = useState(today);
     const [endDate, setEndDate] = useState('');
 
+    const effectiveAccountId = visibleAccounts.some(a => String(a.id) === String(accountId))
+        ? accountId
+        : (visibleAccounts[0]?.id || accounts[0]?.id || '');
+    const effectiveTargetAccountId = visibleAccounts.some(a => String(a.id) === String(targetAccountId))
+        ? targetAccountId
+        : (visibleAccounts.find(a => String(a.id) !== String(effectiveAccountId))?.id || visibleAccounts[0]?.id || '');
+
     const handleTypeChange = (next) => {
         setType(next);
         const list = next === 'income' ? budgetConfig.budgetCategories?.income : budgetConfig.budgetCategories?.expense;
@@ -80,7 +87,7 @@ export default function BudgetRecurringTab({
     const handleSubmit = (e) => {
         e.preventDefault();
         if (!description.trim() || !amount) return;
-        if (type === 'transfer' && String(accountId) === String(targetAccountId)) {
+        if (type === 'transfer' && String(effectiveAccountId) === String(effectiveTargetAccountId)) {
             alert('Le compte source et le compte destination doivent être différents.');
             return;
         }
@@ -97,8 +104,8 @@ export default function BudgetRecurringTab({
         }
         onAddRecurring({
             type,
-            accountId,
-            targetAccountId: type === 'transfer' ? targetAccountId : null,
+            accountId: effectiveAccountId,
+            targetAccountId: type === 'transfer' ? effectiveTargetAccountId : null,
             category,
             description: description.trim(),
             amount,

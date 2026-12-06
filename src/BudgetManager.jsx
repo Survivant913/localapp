@@ -705,7 +705,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         });
     };
 
-    const handleAddTxFromTab = ({ type: txType, accountId, targetAccountId: tgtId, category: txCat, description: txDesc, amount: txAmt, date: txDate }) => {
+    const handleAddTxFromTab = ({ type: txType, accountId, targetAccountId: tgtId, category: txCat, description: txDesc, amount: txAmt, date: txDate }, settingsPatch = null) => {
         const parsedAmt = parseAmount(txAmt);
         if (!parsedAmt || !txDesc) return;
         const isoDate = txDate ? `${txDate}T12:00:00.000Z` : getNoonDate();
@@ -733,10 +733,13 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             newTransactions.push(t);
             dbActionData = { table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' };
         }
-        updateData(
-            { ...data, budget: { ...budgetData, transactions: [...newTransactions, ...transactionsList] } },
-            dbActionData
-        );
+        const nextPayload = { ...data, budget: { ...budgetData, transactions: [...newTransactions, ...transactionsList] } };
+        if (settingsPatch) {
+            const mergedSettings = { ...(data?.profile?.settings || data?.settings || {}), ...settingsPatch };
+            nextPayload.settings = mergedSettings;
+            nextPayload.profile = { ...(data?.profile || {}), settings: mergedSettings };
+        }
+        updateData(nextPayload, dbActionData);
     };
 
     const handleAddScheduledFromTab = ({ type: scType, accountId, targetAccountId: tgtId, category: scCat, description: scDesc, amount: scAmt, date: scDate }) => {
@@ -1179,7 +1182,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                             accounts={accounts}
                             budgetConfig={budgetConfig}
                             onUpdateSettings={updateBudgetSettings}
-                            onCreateDebtTransaction={(tx) => handleAddTxFromTab({ ...tx, date: getTodayISO() })}
+                            onCreateDebtTransaction={(tx, settingsPatch) => handleAddTxFromTab({ ...tx, date: getTodayISO() }, settingsPatch)}
                         />
                     </div>
                 )}

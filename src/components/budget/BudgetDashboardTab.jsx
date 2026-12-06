@@ -70,9 +70,10 @@ export default function BudgetDashboardTab({
 
     const soldeProj = series.length > 0 ? series[series.length - 1].value : soldeReel;
 
-    // Flux net du mois en cours (hors virements internes en vue globale)
+    // Flux net du mois en cours (hors virements internes en vue globale, jusqu'à aujourd'hui)
     const netMois = useMemo(() => {
-        const monthPrefix = getTodayISO().slice(0, 7);
+        const todayISO = getTodayISO();
+        const monthPrefix = todayISO.slice(0, 7);
         const visibleIds = new Set(visibleAccounts.map(a => String(a.id)));
         let ent = 0;
         let sor = 0;
@@ -84,7 +85,8 @@ export default function BudgetDashboardTab({
             } else if (accId !== String(accountFilter)) {
                 return;
             }
-            if (toISODate(t.date).startsWith(monthPrefix)) {
+            const txDate = toISODate(t.date);
+            if (txDate.startsWith(monthPrefix) && txDate <= todayISO) {
                 const amt = Number(t.amount) || 0;
                 if (t.type === 'income') ent += amt;
                 else if (t.type === 'expense') sor += amt;
@@ -95,7 +97,8 @@ export default function BudgetDashboardTab({
 
     // Budgets mensuels épinglés
     const pinnedBudgetCards = useMemo(() => {
-        const monthPrefix = getTodayISO().slice(0, 7);
+        const todayISO = getTodayISO();
+        const monthPrefix = todayISO.slice(0, 7);
         const visibleIds = new Set(visibleAccounts.map(a => String(a.id)));
         const spentByCat = {};
         (transactions || []).forEach(t => {
@@ -106,7 +109,8 @@ export default function BudgetDashboardTab({
             } else if (accId !== String(accountFilter)) {
                 return;
             }
-            if (toISODate(t.date).startsWith(monthPrefix)) {
+            const txDate = toISODate(t.date);
+            if (txDate.startsWith(monthPrefix) && txDate <= todayISO) {
                 const cat = resolveCategoryLabel(t.category, 'expense');
                 spentByCat[cat] = (spentByCat[cat] || 0) + (Number(t.amount) || 0);
             }
@@ -134,7 +138,7 @@ export default function BudgetDashboardTab({
             budgetConfig.recurringMeta,
             accounts,
             budgetConfig.hiddenAccounts,
-            addDaysISO(today, 1),
+            today,
             in30d,
             accountFilter
         ).slice(0, 8);

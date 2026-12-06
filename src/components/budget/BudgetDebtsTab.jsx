@@ -145,21 +145,19 @@ export default function BudgetDebtsTab({
         const val = parseFloat(input.replace(',', '.'));
         if (isNaN(val) || val <= 0) return;
 
-        onCreateDebtTransaction({
-            type: 'income',
-            accountId: item.compteId,
-            category: item.category || 'Remboursement de prêt / dette reçue',
-            description: `[REMBOURSEMENT REÇU] ${item.tiers} : ${item.description}`,
-            amount: val,
-        });
-
         const nextReste = Math.max(0, Math.round((reste - val) * 100) / 100);
         const nextDebts = debts.map(d => d.id === item.id ? {
             ...d,
             montantReste: nextReste,
             statut: nextReste <= 0 ? 'solde' : 'en_cours',
         } : d);
-        onUpdateSettings({ budgetDebts: nextDebts });
+        onCreateDebtTransaction({
+            type: 'income',
+            accountId: item.compteId,
+            category: item.category || 'Remboursement de prêt / dette reçue',
+            description: `[REMBOURSEMENT REÇU] ${item.tiers} : ${item.description}`,
+            amount: val,
+        }, { budgetDebts: nextDebts });
     };
 
     const handleSettle = (item) => {
@@ -169,21 +167,19 @@ export default function BudgetDebtsTab({
         const val = parseFloat(input.replace(',', '.'));
         if (isNaN(val) || val <= 0) return;
 
-        onCreateDebtTransaction({
-            type: 'expense',
-            accountId: item.compteId,
-            category: item.category || 'Remboursement dette / prêt personnel',
-            description: `[REMBOURSEMENT DETTE] ${item.tiers} : ${item.description}`,
-            amount: val,
-        });
-
         const nextReste = Math.max(0, Math.round((reste - val) * 100) / 100);
         const nextDebts = debts.map(d => d.id === item.id ? {
             ...d,
             montantReste: nextReste,
             statut: nextReste <= 0 ? 'solde' : 'en_cours',
         } : d);
-        onUpdateSettings({ budgetDebts: nextDebts });
+        onCreateDebtTransaction({
+            type: 'expense',
+            accountId: item.compteId,
+            category: item.category || 'Remboursement dette / prêt personnel',
+            description: `[REMBOURSEMENT DETTE] ${item.tiers} : ${item.description}`,
+            amount: val,
+        }, { budgetDebts: nextDebts });
     };
 
     const handlePayInstallment = (item) => {
@@ -191,14 +187,6 @@ export default function BudgetDebtsTab({
         const payees = (item.nbMensualitesPayees || 0) + 1;
         const totalEch = item.nbMensualitesTotal || 1;
         if (!window.confirm(`Régler l'échéance ${payees}/${totalEch} de ${formatEuro(mens)} pour "${item.description}" ?`)) return;
-
-        onCreateDebtTransaction({
-            type: 'expense',
-            accountId: item.compteId,
-            category: item.category || 'Autre dépense',
-            description: `[PAIEMENT ${payees}/${totalEch}] ${item.tiers} : ${item.description}`,
-            amount: mens,
-        });
 
         const nextReste = Math.max(0, Math.round(((Number(item.montantReste) || 0) - mens) * 100) / 100);
         const done = payees >= totalEch || nextReste <= 0;
@@ -213,7 +201,13 @@ export default function BudgetDebtsTab({
             statut: done ? 'solde' : 'en_cours',
             prochaineDate: nextDateStr,
         } : d);
-        onUpdateSettings({ budgetDebts: nextDebts });
+        onCreateDebtTransaction({
+            type: 'expense',
+            accountId: item.compteId,
+            category: item.category || 'Autre dépense',
+            description: `[PAIEMENT ${payees}/${totalEch}] ${item.tiers} : ${item.description}`,
+            amount: mens,
+        }, { budgetDebts: nextDebts });
     };
 
     const handleDelete = (item) => {

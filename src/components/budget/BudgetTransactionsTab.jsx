@@ -51,8 +51,8 @@ export default function BudgetTransactionsTab({
     const [categoryFilter, setCategoryFilter] = useState('ALL');
     const [showArchived, setShowArchived] = useState(false);
 
-    // Formulaire rapide (Immédiat, Planifié ou Récurrent)
-    const [mode, setMode] = useState('immediate'); // 'immediate' | 'scheduled' | 'recurring'
+    // Formulaire rapide (Ponctuelle ou Récurrente)
+    const [mode, setMode] = useState('single'); // 'single' | 'recurring'
     const [txType, setTxType] = useState('expense'); // 'expense' | 'income' | 'transfer'
     const [accountId, setAccountId] = useState(visibleAccounts[0]?.id || accounts[0]?.id || '');
     const [targetAccountId, setTargetAccountId] = useState(visibleAccounts[1]?.id || visibleAccounts[0]?.id || '');
@@ -64,6 +64,14 @@ export default function BudgetTransactionsTab({
     const [recurUnit, setRecurUnit] = useState('months');
     const [recurDay, setRecurDay] = useState(1);
     const [recurEndDate, setRecurEndDate] = useState('');
+
+    const effectiveAccountId = visibleAccounts.some(a => String(a.id) === String(accountId))
+        ? accountId
+        : (visibleAccounts[0]?.id || accounts[0]?.id || '');
+    const effectiveTargetAccountId = visibleAccounts.some(a => String(a.id) === String(targetAccountId))
+        ? targetAccountId
+        : (visibleAccounts.find(a => String(a.id) !== String(effectiveAccountId))?.id || visibleAccounts[0]?.id || '');
+    const isFutureSingleDate = mode === 'single' && date > getTodayISO();
 
     const activeCategories = txType === 'income'
         ? (budgetConfig.budgetCategories?.income || [])
@@ -80,28 +88,23 @@ export default function BudgetTransactionsTab({
     const handleSubmit = (e) => {
         e.preventDefault();
         if (!amount || !description.trim()) return;
-        if (mode === 'immediate') {
-            onAddTransaction({
+        if (mode === 'single') {
+            const payload = {
                 type: txType,
-                accountId,
-                targetAccountId,
+                accountId: effectiveAccountId,
+                targetAccountId: effectiveTargetAccountId,
                 category,
                 description: description.trim(),
                 amount,
                 date,
-            });
-        } else if (mode === 'scheduled') {
-            onAddScheduled({
-                type: txType,
-                accountId,
-                targetAccountId,
-                category,
-                description: description.trim(),
-                amount,
-                date,
-            });
+            };
+            if (isFutureSingleDate) {
+                onAddScheduled(payload);
+            } else {
+                onAddTransaction(payload);
+            }
         } else if (mode === 'recurring' && onAddRecurring) {
-            if (txType === 'transfer' && String(accountId) === String(targetAccountId)) {
+            if (txType === 'transfer' && String(effectiveAccountId) === String(effectiveTargetAccountId)) {
                 alert('Le compte source et le compte destination doivent être différents.');
                 return;
             }
@@ -118,8 +121,8 @@ export default function BudgetTransactionsTab({
             }
             onAddRecurring({
                 type: txType,
-                accountId,
-                targetAccountId: txType === 'transfer' ? targetAccountId : null,
+                accountId: effectiveAccountId,
+                targetAccountId: txType === 'transfer' ? effectiveTargetAccountId : null,
                 category,
                 description: description.trim(),
                 amount,
@@ -199,22 +202,15 @@ export default function BudgetTransactionsTab({
                         <div className="flex gap-1 bg-zinc-200 dark:bg-zinc-900 p-0.5 rounded-lg text-[10px] font-mono font-bold">
                             <button
                                 type="button"
-                                onClick={() => setMode('immediate')}
-                                className={`px-2 py-1 rounded ${mode === 'immediate' ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white' : 'text-zinc-500'}`}
+                                onClick={() => setMode('single')}
+                                className={`px-2.5 py-1 rounded ${mode === 'single' ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white' : 'text-zinc-500'}`}
                             >
-                                RÉELLE
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setMode('scheduled')}
-                                className={`px-2 py-1 rounded ${mode === 'scheduled' ? 'bg-amber-500 text-black' : 'text-zinc-500'}`}
-                            >
-                                PLANIFIÉE
+                                PONCTUELLE
                             </button>
                             <button
                                 type="button"
                                 onClick={() => setMode('recurring')}
-                                className={`px-2 py-1 rounded ${mode === 'recurring' ? 'bg-purple-500 text-white' : 'text-zinc-500'}`}
+                                className={`px-2.5 py-1 rounded ${mode === 'recurring' ? 'bg-purple-500 text-white' : 'text-zinc-500'}`}
                             >
                                 RÉCURRENTE
                             </button>
@@ -247,7 +243,7 @@ export default function BudgetTransactionsTab({
                             {txType === 'transfer' ? 'Compte source' : 'Compte'}
                         </label>
                         <select
-                            value={accountId}
+                            value={effectiveAccountId}
                             onChange={(e) => setAccountId(e.target.value)}
                             className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none"
                         >
@@ -261,7 +257,7 @@ export default function BudgetTransactionsTab({
                         <div>
                             <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Compte destination</label>
                             <select
-                                value={targetAccountId}
+                                value={effectiveTargetAccountId}
                                 onChange={(e) => setTargetAccountId(e.target.value)}
                                 className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none"
                             >
@@ -376,11 +372,22 @@ export default function BudgetTransactionsTab({
                         </div>
                     )}
 
+                    {isFutureSingleDate && (
+                        <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] font-mono text-amber-400 flex items-center gap-2">
+                            <CalendarClock size={13} className="shrink-0" />
+                            <span>Date future : enregistrée en paiement planifié pour le {date}.</span>
+                        </div>
+                    )}
+
                     <button
                         type="submit"
-                        className="w-full py-2.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black font-mono font-bold text-xs uppercase hover:opacity-90 transition-opacity"
+                        className={`w-full py-2.5 rounded-lg font-mono font-bold text-xs uppercase hover:opacity-90 transition-opacity ${
+                            isFutureSingleDate
+                                ? 'bg-amber-500 text-black'
+                                : 'bg-zinc-900 dark:bg-white text-white dark:text-black'
+                        }`}
                     >
-                        {mode === 'immediate' ? 'Enregistrer la transaction' : mode === 'scheduled' ? 'Planifier pour plus tard' : 'Créer la récurrence'}
+                        {mode === 'recurring' ? 'Créer la récurrence' : isFutureSingleDate ? 'Planifier l’opération' : 'Enregistrer la transaction'}
                     </button>
                 </form>
 
