@@ -4,9 +4,16 @@ import { supabase } from './supabaseClient';
 import * as Icons from 'lucide-react';
 import { 
     Plus, Trash2, Check, BarChart2, 
-    Settings, Target, ChevronLeft, ChevronRight, Zap, Trophy, Loader2, List, CheckCircle2,
-    Sparkles, Edit2, RotateCcw
+    Settings, Target, ChevronLeft, ChevronRight, Zap, Loader2, List, CheckCircle2,
+    Edit2, RotateCcw, RefreshCw, AlertTriangle
 } from 'lucide-react';
+import {
+    toLocalISO,
+    getHabitDays,
+    getHabitImportance,
+    isHabitCatchup,
+    computeWeeklySummary,
+} from './utils/habitEngine';
 
 const PREMIUM_ICONS = [
     "Activity", "HeartPulse", "Dumbbell", "Bike", "Footprints", "GlassWater", "Apple", "Pill", "BedDouble",
@@ -29,26 +36,7 @@ const Badge = ({ color, text }) => (
     </span>
 );
 
-const getLocalYYYYMMDD = (dateObj) => {
-    if (!dateObj) return null;
-    const d = new Date(dateObj);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-};
-
-const COLOR_MAP = {
-    'bg-blue-500': 'text-blue-500',
-    'bg-green-500': 'text-green-500',
-    'bg-purple-500': 'text-purple-500',
-    'bg-orange-500': 'text-orange-500',
-    'bg-red-500': 'text-red-500',
-    'bg-gray-400': 'text-gray-400'
-};
-
-const getHabitDays = (h) => Array.isArray(h?.days_of_week) ? h.days_of_week : (h?.days_of_week?.days || [0,1,2,3,4,5,6]);
-const getHabitImportance = (h) => Array.isArray(h?.days_of_week) ? 1 : (h?.days_of_week?.importance || 1);
+const getLocalYYYYMMDD = (dateObj) => toLocalISO(dateObj);
 
 export default function HabitTracker({ }) {
     const [activeTab, setActiveTab] = useState('daily'); 
@@ -198,11 +186,11 @@ export default function HabitTracker({ }) {
     };
 
     // --- LOGIQUE AMÉLIORÉE : AJOUT / MODIFICATION ---
-    const addHabit = async (name, categoryId, daysOfWeek, icon, importance) => {
+    const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup) => {
         const payload = { 
             name, 
             category_id: (categoryId === "" || categoryId === "null") ? null : categoryId, 
-            days_of_week: { days: daysOfWeek, importance: importance || 1 },
+            days_of_week: { days: daysOfWeek, importance: importance || 1, catchup: Boolean(catchup) },
             icon: icon || null 
         };
 
@@ -358,16 +346,29 @@ export default function HabitTracker({ }) {
 
     const isToday = getLocalYYYYMMDD(selectedDate) === getLocalYYYYMMDD(new Date());
     const dateStr = getLocalYYYYMMDD(selectedDate);
-    const currentDayIndex = selectedDate.getDay();
 
-    const visibleHabits = habits.filter(h => {
-        const scheduledDays = getHabitDays(h);
-        return scheduledDays.includes(currentDayIndex);
-    });
+    const weeklySummary = useMemo(
+        () => computeWeeklySummary(habits, logs, selectedDate, new Date()),
+        [habits, logs, selectedDate]
+    );
 
-    const tomorrowDateObj = new Date(selectedDate); tomorrowDateObj.setDate(tomorrowDateObj.getDate() + 1);
-    const tomorrowDayIndex = tomorrowDateObj.getDay();
-    const tomorrowHabits = habits.filter(h => getHabitDays(h).includes(tomorrowDayIndex));
+    const evalByHabitId = useMemo(() => {
+        const map = {};
+        weeklySummary.evaluations.forEach(ev => { map[ev.habit.id] = ev; });
+        return map;
+    }, [weeklySummary]);
+
+    const visibleHabits = useMemo(
+        () => weeklySummary.evaluations.filter(ev => ev.isDueOnTarget).map(ev => ev.habit),
+        [weeklySummary]
+    );
+
+    const tomorrowHabits = useMemo(
+        () => weeklySummary.evaluations
+            .filter(ev => ev.isDueTomorrow)
+            .map(ev => ({ ...ev.habit, _isCatchupTomorrow: ev.isCatchupTomorrow })),
+        [weeklySummary]
+    );
     
     const uncategorizedVisibleHabits = visibleHabits.filter(h => !h.category_id);
     const categorizedVisibleHabits = categories.map(cat => ({
@@ -430,6 +431,68 @@ export default function HabitTracker({ }) {
                             </div>
                         </div>
 
+                        {/* JAUGE SEMAINE INTELLIGENTE */}
+                        {habits.length > 0 && (
+                            <div className="bg-white dark:bg-[#111113] rounded-2xl p-5 md:p-6 border border-zinc-200 dark:border-zinc-800 space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">Accomplissement Semaine (Lun → Dim)</span>
+                                        <div className="flex items-baseline gap-3 mt-1">
+                                            <span className="text-2xl font-mono font-bold text-zinc-900 dark:text-white">{weeklySummary.percent}%</span>
+                                            <span className="text-xs font-mono text-zinc-500">
+                                                {weeklySummary.totalSessionsDone} / {weeklySummary.totalSessionsTarget} séances
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                                        {weeklySummary.totalCatchupPending > 0 && (
+                                            <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-500 font-bold flex items-center gap-1.5">
+                                                <RefreshCw size={12} /> {weeklySummary.totalCatchupPending} à rattraper
+                                            </span>
+                                        )}
+                                        {weeklySummary.totalMissedSessions > 0 && (
+                                            <span className="px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 font-bold flex items-center gap-1.5">
+                                                <AlertTriangle size={12} /> {weeklySummary.totalMissedSessions} ratée(s)
+                                            </span>
+                                        )}
+                                        {weeklySummary.totalCatchupPending === 0 && weeklySummary.totalMissedSessions === 0 && (
+                                            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 font-bold">
+                                                Semaine propre
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="w-full h-2.5 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden flex border border-zinc-200 dark:border-zinc-800">
+                                    <div
+                                        className="h-full bg-zinc-900 dark:bg-white transition-all duration-500"
+                                        style={{ width: `${weeklySummary.percent}%` }}
+                                    />
+                                    {weeklySummary.missedPercent > 0 && (
+                                        <div
+                                            className="h-full bg-rose-500 transition-all duration-500"
+                                            style={{ width: `${weeklySummary.missedPercent}%` }}
+                                        />
+                                    )}
+                                </div>
+
+                                {(weeklySummary.missedItems.length > 0 || weeklySummary.catchupItems.length > 0) && (
+                                    <div className="flex flex-wrap gap-2 pt-1">
+                                        {weeklySummary.catchupItems.map(item => (
+                                            <span key={`cu-${item.id}`} className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-amber-500/30 text-amber-400">
+                                                Rattrapage : {item.name} ({item.count}x)
+                                            </span>
+                                        ))}
+                                        {weeklySummary.missedItems.map(item => (
+                                            <span key={`ms-${item.id}`} className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-rose-500/30 text-rose-400">
+                                                Raté : {item.name} ({item.labels.join(', ')})
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
                         {loading ? (
                             <div className="flex flex-col items-center justify-center py-20 gap-4">
                                 <Loader2 className="animate-spin text-zinc-900 dark:text-white w-10 h-10"/>
@@ -447,7 +510,8 @@ export default function HabitTracker({ }) {
                                             {uncategorizedVisibleHabits.map(h => (
                                                  <HabitCard 
                                                     key={h.id} 
-                                                    habit={h} 
+                                                    habit={h}
+                                                    evalInfo={evalByHabitId[h.id]}
                                                     isDone={logs.some(l => l.habit_id === h.id && l.date === dateStr)} 
                                                     isProcessing={processingHabits.has(h.id)} 
                                                     onToggle={() => toggleHabit(h.id)}
@@ -472,7 +536,8 @@ export default function HabitTracker({ }) {
                                             {cat.habits.map(h => (
                                                 <HabitCard 
                                                     key={h.id} 
-                                                    habit={h} 
+                                                    habit={h}
+                                                    evalInfo={evalByHabitId[h.id]}
                                                     isDone={logs.some(l => l.habit_id === h.id && l.date === dateStr)} 
                                                     isProcessing={processingHabits.has(h.id)} 
                                                     onToggle={() => toggleHabit(h.id)}
@@ -495,6 +560,9 @@ export default function HabitTracker({ }) {
                                         <div key={h.id} className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl px-4 py-2.5 flex items-center gap-2.5 opacity-75 hover:opacity-100 transition-opacity">
                                             <DynamicIcon name={h.icon} size={16} className="text-zinc-500" />
                                             <span className="font-medium text-zinc-700 dark:text-zinc-300 text-sm">{h.name}</span>
+                                            {h._isCatchupTomorrow && (
+                                                <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">Rattrapage</span>
+                                            )}
                                             {getHabitImportance(h) > 1 && (
                                                 <span className="text-[10px] font-mono bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 px-1.5 py-0.5 rounded ml-1">x{getHabitImportance(h)}</span>
                                             )}
@@ -605,6 +673,9 @@ export default function HabitTracker({ }) {
                                             <div className="font-semibold text-sm text-zinc-800 dark:text-zinc-200 flex items-center gap-2">
                                                 <DynamicIcon name={h.icon} size={16} className="text-zinc-400" />
                                                 {h.name}
+                                                {isHabitCatchup(h) && (
+                                                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/30">Rattrapable</span>
+                                                )}
                                             </div>
                                             <div className="flex gap-1 mt-2">
                                                 {['D','L','M','M','J','V','S'].map((d, i) => (
@@ -636,7 +707,8 @@ export default function HabitTracker({ }) {
     );
 }
 
-function HabitCard({ habit, isDone, isProcessing, onToggle, colorClass, iconColor }) {
+function HabitCard({ habit, evalInfo, isDone, isProcessing, onToggle, colorClass, iconColor }) {
+    const isCatchup = Boolean(evalInfo?.isCatchupOnTarget);
     return (
         <div 
             onClick={() => !isProcessing && onToggle()}
@@ -644,12 +716,14 @@ function HabitCard({ habit, isDone, isProcessing, onToggle, colorClass, iconColo
                 group relative flex items-center justify-between p-5 rounded-2xl border transition-all duration-200 cursor-pointer select-none active:scale-[0.99] overflow-hidden
                 ${isDone 
                     ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-300 dark:border-zinc-700' 
-                    : `bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 ${colorClass || ''}`
+                    : isCatchup
+                        ? 'bg-white dark:bg-[#111113] border-amber-500/40 hover:border-amber-500'
+                        : `bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 ${colorClass || ''}`
                 }
             `}
         >
-            <div className="flex items-center gap-4 relative z-10">
-                <div className={`w-12 h-12 rounded-xl flex items-center justify-center transition-all duration-200 border ${isDone ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]' : `${iconColor || 'bg-zinc-100 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-white'}`}`}>
+            <div className="flex items-center gap-4 relative z-10 min-w-0">
+                <div className={`w-12 h-12 rounded-xl flex items-center justify-center transition-all duration-200 border shrink-0 ${isDone ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]' : `${iconColor || 'bg-zinc-100 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-white'}`}`}>
                     {isProcessing ? (
                         <Loader2 size={20} className="animate-spin" />
                     ) : isDone ? (
@@ -660,12 +734,20 @@ function HabitCard({ habit, isDone, isProcessing, onToggle, colorClass, iconColo
                         <Zap size={20} />
                     )}
                 </div>
-                <div>
-                     <span className={`text-base font-semibold block transition-all ${isDone ? 'text-zinc-400 dark:text-zinc-500 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
-                        {habit.name}
-                    </span>
+                <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className={`text-base font-semibold block transition-all truncate ${isDone ? 'text-zinc-400 dark:text-zinc-500 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
+                            {habit.name}
+                        </span>
+                        {isCatchup && !isDone && (
+                            <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                                Rattrapage
+                            </span>
+                        )}
+                    </div>
                     <span className="text-[11px] font-mono text-zinc-500">
-                        {isDone ? 'Complété' : 'À faire aujourd\'hui'}
+                        {isDone ? 'Complété' : isCatchup ? 'Séance reportée à aujourd\'hui' : 'À faire aujourd\'hui'}
+                        {evalInfo ? ` • ${evalInfo.doneCount}/${evalInfo.targetCount} sem.` : ''}
                     </span>
                 </div>
             </div>
@@ -684,6 +766,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
     const [selectedDays, setSelectedDays] = useState([0,1,2,3,4,5,6]); 
     const [selectedIcon, setSelectedIcon] = useState('');
     const [importance, setImportance] = useState(1);
+    const [catchup, setCatchup] = useState(false);
 
     // Si on clique sur "Éditer", on pré-remplit les champs
     useEffect(() => {
@@ -693,6 +776,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
             setSelectedDays(Array.isArray(editingHabit?.days_of_week) ? editingHabit.days_of_week : (editingHabit?.days_of_week?.days || [0,1,2,3,4,5,6]));
             setSelectedIcon(editingHabit.icon || '');
             setImportance(Array.isArray(editingHabit?.days_of_week) ? 1 : (editingHabit?.days_of_week?.importance || 1));
+            setCatchup(isHabitCatchup(editingHabit));
         }
     }, [editingHabit]);
 
@@ -707,12 +791,13 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
     const handleSubmit = (e) => {
         e.preventDefault();
         if(name) { 
-            onAdd(name, categoryId, selectedDays, selectedIcon, importance); 
+            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup); 
             setName('');
             setCategoryId('');
             setSelectedDays([0,1,2,3,4,5,6]); 
             setSelectedIcon('');
             setImportance(1);
+            setCatchup(false);
         }
     };
 
@@ -770,6 +855,28 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
                                 <button key={val} type="button" onClick={() => setImportance(val)} className={`w-7 h-7 rounded-md text-[10px] font-mono font-bold transition-all duration-150 shrink-0 ${importance === val ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-white'}`}>x{val}</button>
                             ))}
                         </div>
+                    </div>
+                </div>
+                <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-widest block">Rattrapable dans la semaine</span>
+                        <span className="text-[11px] text-zinc-500">Si manqué, reporte au prochain jour libre (sans doublon).</span>
+                    </div>
+                    <div className="flex gap-1.5 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => setCatchup(false)}
+                            className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border transition-all ${!catchup ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                        >
+                            Non (Strict)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setCatchup(true)}
+                            className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border transition-all ${catchup ? 'bg-amber-500 text-black border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                        >
+                            Oui (Reporter)
+                        </button>
                     </div>
                 </div>
                 <div className="flex flex-wrap justify-end gap-2 mt-4">

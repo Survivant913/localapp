@@ -7,14 +7,17 @@ import {
     LayoutDashboard, Wallet, TrendingUp, TrendingDown, 
     CheckSquare, StickyNote, Plus, FolderKanban, 
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
-    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles
+    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle
 } from 'lucide-react'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
+import {
+    getHabitImportance,
+    computeWeeklySummary,
+    toLocalISO,
+} from './utils/habitEngine';
 
 // --- UTILITAIRE : CALCUL DE LA SÉRIE (STREAK) EN TEMPS RÉEL ---
-const getHabitDays = (h) => Array.isArray(h?.days_of_week) ? h.days_of_week : (h?.days_of_week?.days || [0,1,2,3,4,5,6]);
-const getHabitImportance = (h) => Array.isArray(h?.days_of_week) ? 1 : (h?.days_of_week?.importance || 1);
 
 const calculateStreak = (habit) => {
     if (!habit.history || habit.history.length === 0) return 0;
@@ -181,9 +184,16 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
 
                                 {/* Infos */}
                                 <div className="flex-1 min-w-0">
-                                    <h3 className={`font-semibold text-sm truncate transition-colors ${isDone ? 'text-zinc-400 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
-                                        {habit.name}
-                                    </h3>
+                                    <div className="flex items-center gap-2">
+                                        <h3 className={`font-semibold text-sm truncate transition-colors ${isDone ? 'text-zinc-400 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
+                                            {habit.name}
+                                        </h3>
+                                        {habit._isCatchupToday && !isDone && (
+                                            <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30 shrink-0">
+                                                Rattrapage
+                                            </span>
+                                        )}
+                                    </div>
                                     {streak > 0 && (
                                         <div className="flex items-center gap-1.5 mt-1">
                                             <div className={`w-1.5 h-1.5 rounded-full ${streak >= 3 ? 'bg-zinc-900 dark:bg-white' : 'bg-zinc-400 dark:bg-zinc-600'}`}></div>
@@ -219,73 +229,144 @@ const DynamicIcon = ({ name, size = 18, className = "" }) => {
     return <IconComponent size={size} className={className} />;
 };
 
-// --- COMPOSANT HABIT STRIP (WIDGET RÉSUMÉ) ---
+// --- COMPOSANT HABIT STRIP (WIDGET RÉSUMÉ INTELLIGENT) ---
 const HabitStrip = ({ habits, updateHabit, setView }) => {
-    const todayIndex = new Date().getDay(); 
-    
-    const todayHabits = useMemo(() => {
-        if (!Array.isArray(habits)) return [];
-        return habits.filter(h => getHabitDays(h).includes(todayIndex));
-    }, [habits, todayIndex]);
+    const todayStr = toLocalISO(new Date());
 
-    const tomorrowHabits = useMemo(() => {
-        if (!Array.isArray(habits)) return [];
-        const tomorrowIndex = (todayIndex + 1) % 7;
-        return habits.filter(h => getHabitDays(h).includes(tomorrowIndex));
-    }, [habits, todayIndex]);
+    const weeklySummary = useMemo(
+        () => computeWeeklySummary(Array.isArray(habits) ? habits : [], null, new Date(), new Date()),
+        [habits]
+    );
 
-    const todayStr = new Date().toLocaleDateString('fr-CA');
-    const completedHabits = todayHabits.filter(h => h.history?.includes(todayStr));
+    const todayHabits = useMemo(
+        () => weeklySummary.evaluations
+            .filter(ev => ev.isDueOnTarget)
+            .map(ev => ({ ...ev.habit, _isCatchupToday: ev.isCatchupOnTarget })),
+        [weeklySummary]
+    );
+
+    const tomorrowHabits = useMemo(
+        () => weeklySummary.evaluations
+            .filter(ev => ev.isDueTomorrow)
+            .map(ev => ({ ...ev.habit, _isCatchupTomorrow: ev.isCatchupTomorrow })),
+        [weeklySummary]
+    );
+
+    const completedHabits = todayHabits.filter(h => h.history?.some(d => toLocalISO(d) === todayStr));
+    const catchupTodayCount = todayHabits.filter(h => h._isCatchupToday && !h.history?.some(d => toLocalISO(d) === todayStr)).length;
     const isAllDone = todayHabits.length > 0 && completedHabits.length === todayHabits.length;
-    
+
     const [isFocusModalOpen, setIsFocusModalOpen] = useState(false);
 
-    if (todayHabits.length === 0) {
-        return (
-            <div className="flex flex-col items-center justify-center py-6 opacity-40">
-                <Coffee size={24} className="text-slate-400 mb-2"/>
-                <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Repos aujourd'hui</span>
-            </div>
-        );
-    }
-
     return (
-        <>
-            <div 
-                onClick={() => setIsFocusModalOpen(true)}
-                className={`group cursor-pointer relative overflow-hidden rounded-xl border p-4 transition-all duration-200 flex items-center justify-between
-                ${isAllDone 
-                    ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/60 opacity-70' 
-                    : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
-                }`}
-            >
-                <div className="flex items-center gap-4 relative z-10">
-                    <div className={`w-11 h-11 rounded-lg flex items-center justify-center transition-colors border
-                        ${isAllDone ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400' : 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]'}
-                    `}>
-                        {isAllDone ? <Check size={18} strokeWidth={3} /> : <Zap size={18} strokeWidth={2.5} />}
+        <div className="space-y-3">
+            {/* JAUGE SEMAINE COMPACTE */}
+            {Array.isArray(habits) && habits.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">Semaine</span>
+                            <span className="text-sm font-mono font-bold text-zinc-900 dark:text-white">{weeklySummary.percent}%</span>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                                ({weeklySummary.totalSessionsDone}/{weeklySummary.totalSessionsTarget})
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                            {weeklySummary.totalCatchupPending > 0 && (
+                                <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/30 flex items-center gap-1">
+                                    <RefreshCw size={9} /> {weeklySummary.totalCatchupPending}
+                                </span>
+                            )}
+                            {weeklySummary.totalMissedSessions > 0 && (
+                                <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500 border border-rose-500/30 flex items-center gap-1">
+                                    <AlertTriangle size={9} /> {weeklySummary.totalMissedSessions} ratée(s)
+                                </span>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setView && setView('habits')}
+                                className="text-[10px] font-mono font-bold text-zinc-500 hover:text-zinc-900 dark:hover:text-white px-1.5 py-0.5 rounded hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
+                            >
+                                Détails →
+                            </button>
+                        </div>
                     </div>
-                    <div>
-                        <h3 className={`font-semibold text-sm tracking-tight ${isAllDone ? 'text-zinc-500' : 'text-zinc-900 dark:text-white'}`}>
-                            {isAllDone ? "Routine terminée" : "Routine du jour"}
-                        </h3>
-                        <p className="text-[11px] font-mono text-zinc-500 uppercase tracking-wider mt-0.5">
-                            {completedHabits.length} / {todayHabits.length}
-                        </p>
-                    </div>
-                </div>
 
-                <div className="relative z-10 flex items-center gap-2">
-                    <span className={`text-xs font-medium ${isAllDone ? 'text-zinc-500' : 'text-zinc-900 dark:text-white'} opacity-0 group-hover:opacity-100 transition-opacity translate-x-2 group-hover:translate-x-0 hidden sm:block`}>
-                        {isAllDone ? "Voir" : "Commencer"}
-                    </span>
-                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors border border-zinc-200 dark:border-zinc-800
-                        ${isAllDone ? 'bg-zinc-100 dark:bg-zinc-900 text-zinc-400' : 'bg-zinc-100 dark:bg-zinc-900 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b]'}
-                    `}>
-                        <ChevronRight size={15} strokeWidth={2.5} />
+                    <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-900 rounded-full overflow-hidden flex">
+                        <div
+                            className="h-full bg-zinc-900 dark:bg-white transition-all duration-500"
+                            style={{ width: `${weeklySummary.percent}%` }}
+                        />
+                        {weeklySummary.missedPercent > 0 && (
+                            <div
+                                className="h-full bg-rose-500 transition-all duration-500"
+                                style={{ width: `${weeklySummary.missedPercent}%` }}
+                            />
+                        )}
+                    </div>
+
+                    {weeklySummary.missedItems.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {weeklySummary.missedItems.slice(0, 3).map(m => (
+                                <span key={m.id} className="text-[10px] font-mono text-rose-500 bg-rose-500/10 border border-rose-500/20 px-2 py-0.5 rounded">
+                                    Raté : {m.name} ({m.labels.join(', ')})
+                                </span>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* CARTE ROUTINE DU JOUR */}
+            {todayHabits.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 opacity-60">
+                    <Coffee size={20} className="text-zinc-400 mb-1.5"/>
+                    <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase tracking-widest">Repos aujourd'hui</span>
+                </div>
+            ) : (
+                <div 
+                    onClick={() => setIsFocusModalOpen(true)}
+                    className={`group cursor-pointer relative overflow-hidden rounded-xl border p-4 transition-all duration-200 flex items-center justify-between
+                    ${isAllDone 
+                        ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/60 opacity-75' 
+                        : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                    }`}
+                >
+                    <div className="flex items-center gap-4 relative z-10">
+                        <div className={`w-11 h-11 rounded-lg flex items-center justify-center transition-colors border
+                            ${isAllDone ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400' : 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]'}
+                        `}>
+                            {isAllDone ? <Check size={18} strokeWidth={3} /> : <Zap size={18} strokeWidth={2.5} />}
+                        </div>
+                        <div>
+                            <div className="flex items-center gap-2">
+                                <h3 className={`font-semibold text-sm tracking-tight ${isAllDone ? 'text-zinc-500' : 'text-zinc-900 dark:text-white'}`}>
+                                    {isAllDone ? "Routine terminée" : "Routine du jour"}
+                                </h3>
+                                {catchupTodayCount > 0 && !isAllDone && (
+                                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                                        {catchupTodayCount} rattrapage
+                                    </span>
+                                )}
+                            </div>
+                            <p className="text-[11px] font-mono text-zinc-500 uppercase tracking-wider mt-0.5">
+                                {completedHabits.length} / {todayHabits.length}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="relative z-10 flex items-center gap-2">
+                        <span className={`text-xs font-medium ${isAllDone ? 'text-zinc-500' : 'text-zinc-900 dark:text-white'} opacity-0 group-hover:opacity-100 transition-opacity translate-x-2 group-hover:translate-x-0 hidden sm:block`}>
+                            {isAllDone ? "Voir" : "Commencer"}
+                        </span>
+                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors border border-zinc-200 dark:border-zinc-800
+                            ${isAllDone ? 'bg-zinc-100 dark:bg-zinc-900 text-zinc-400' : 'bg-zinc-100 dark:bg-zinc-900 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b]'}
+                        `}>
+                            <ChevronRight size={15} strokeWidth={2.5} />
+                        </div>
                     </div>
                 </div>
-            </div>
+            )}
 
             {isFocusModalOpen && (
                 <RoutineFocusModal 
@@ -296,24 +377,27 @@ const HabitStrip = ({ habits, updateHabit, setView }) => {
             )}
 
             {tomorrowHabits.length > 0 && (
-                <div className="mt-3 p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
-                    <h4 className="text-[10px] font-mono font-semibold text-zinc-500 uppercase tracking-widest mb-2.5 flex items-center gap-2">
+                <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
+                    <h4 className="text-[10px] font-mono font-semibold text-zinc-500 uppercase tracking-widest mb-2 flex items-center gap-2">
                         Prévu demain
                     </h4>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-1.5">
                         {tomorrowHabits.map(h => (
                             <div key={h.id} className="flex items-center gap-1.5 px-2.5 py-1 bg-white dark:bg-[#141416] rounded-md border border-zinc-200 dark:border-zinc-800">
                                 <DynamicIcon name={h.icon} size={12} className="text-zinc-500" />
                                 <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">{h.name}</span>
+                                {h._isCatchupTomorrow && (
+                                    <span className="text-[8px] font-mono font-bold uppercase px-1 py-0.5 rounded bg-amber-500/15 text-amber-500">Ratt.</span>
+                                )}
                                 {getHabitImportance(h) > 1 && (
-                                    <span className="text-[9px] font-mono font-bold text-zinc-500 ml-1">x{getHabitImportance(h)}</span>
+                                    <span className="text-[9px] font-mono font-bold text-zinc-500 ml-0.5">x{getHabitImportance(h)}</span>
                                 )}
                             </div>
                         ))}
                     </div>
                 </div>
             )}
-        </>
+        </div>
     );
 };
 
