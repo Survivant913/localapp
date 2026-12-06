@@ -10,6 +10,10 @@ import {
     calculateNextOccurrence,
     getTodayISO,
     toISODate,
+    addDaysISO,
+    calculateAccountBalance,
+    calculateTotalBalance,
+    getSimulatedFutureFlows,
 } from './utils/budgetEngine';
 import BudgetDashboardTab from './components/budget/BudgetDashboardTab';
 import BudgetTransactionsTab from './components/budget/BudgetTransactionsTab';
@@ -149,63 +153,47 @@ export default function BudgetManager({ data, updateData, initialTab }) {
 
     useEffect(() => {}, [scheduledList.length, recurringList.length]);
 
-    const getBalanceForAccount = (accId) => {
-        const bal = transactionsList
-            .filter(t => String(t.accountId || (t.accountId ? t.accountId : accounts[0].id)) === String(accId))
-            .reduce((acc, t) => t.type === 'income' ? acc + parseFloat(t.amount || 0) : acc - parseFloat(t.amount || 0), 0);
-        return round2(bal);
-    };
+    const getBalanceForAccount = (accId) => calculateAccountBalance(transactionsList, accId);
 
-    const currentTotalBalance = round2(transactionsList.filter(t => !(data.profile?.settings?.hidden_accounts || []).includes(String(t.accountId || t.account_id))).reduce((acc, t) => t.type === 'income' ? acc + parseFloat(t.amount || 0) : acc - parseFloat(t.amount || 0), 0));
+    const currentTotalBalance = calculateTotalBalance(
+        accounts,
+        transactionsList,
+        budgetConfig.hiddenAccounts,
+        'ALL'
+    );
 
     const endOfMonthForecast = useMemo(() => {
-        const today = new Date();
-        const currentDay = today.getDate();
-        const endOfMonthDate = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-        const lastDay = endOfMonthDate.getDate();
+        const todayISO = getTodayISO();
+        const [y, m] = todayISO.split('-').map(Number);
+        const endOfMonthDate = new Date(y, m, 0);
+        const endOfMonthISO = toISODate(endOfMonthDate);
+        const accountFilter = forecastAccount === 'total' ? 'ALL' : forecastAccount;
 
-        let projected = 0;
-        if (forecastAccount === 'total') {
-            projected = currentTotalBalance;
-        } else {
-            projected = getBalanceForAccount(forecastAccount);
-        }
+        let projected = calculateTotalBalance(
+            accounts,
+            transactionsList,
+            budgetConfig.hiddenAccounts,
+            accountFilter,
+            todayISO
+        );
 
-        recurringList.forEach(r => {
-            if (r.endDate && parseLocalDate(r.endDate) < today) return;
-            const effectiveDay = Math.min(r.dayOfMonth, lastDay);
+        const futureFlows = getSimulatedFutureFlows(
+            scheduledList,
+            recurringList,
+            budgetConfig.recurringMeta,
+            accounts,
+            budgetConfig.hiddenAccounts,
+            addDaysISO(todayISO, 1),
+            endOfMonthISO,
+            accountFilter
+        );
 
-            if (effectiveDay > currentDay) {
-                const amt = parseFloat(r.amount || 0);
-                if (r.type === 'transfer') {
-                    if (forecastAccount === 'total') return;
-                    if (String(r.accountId) === String(forecastAccount)) projected -= amt;
-                    if (String(r.targetAccountId) === String(forecastAccount)) projected += amt;
-                } else {
-                    if (forecastAccount !== 'total' && String(r.accountId) !== String(forecastAccount)) return;
-                    projected += (r.type === 'income' ? amt : -amt);
-                }
-            }
+        futureFlows.forEach(f => {
+            projected += f.impact;
         });
 
-        scheduledList.forEach(s => {
-            if (s.status !== 'pending') return;
-            const sDate = parseLocalDate(s.date);
-            if (isNaN(sDate.getTime())) return; 
-            if (sDate > today && sDate <= endOfMonthDate) {
-                 const amt = parseFloat(s.amount || 0);
-                 if (s.type === 'transfer') {
-                    if (forecastAccount === 'total') return;
-                    if (String(s.accountId) === String(forecastAccount)) projected -= amt;
-                    if (String(s.targetAccountId) === String(forecastAccount)) projected += amt;
-                } else {
-                    if (forecastAccount !== 'total' && String(s.accountId) !== String(forecastAccount)) return;
-                    projected += (s.type === 'income' ? amt : -amt);
-                }
-            }
-        });
         return round2(projected);
-    }, [budgetData, forecastAccount, currentTotalBalance]);
+    }, [accounts, transactionsList, scheduledList, recurringList, budgetConfig.hiddenAccounts, budgetConfig.recurringMeta, forecastAccount]);
 
     const processedPlannerItems = useMemo(() => {
         const simulatedBalances = {};
@@ -670,8 +658,11 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             const newItems = (planner.items || []).filter(i => i.id !== item.id); 
             
             updateData(
-                { ...data, budget: { ...budgetData, transactions: newTransactions, planner: { ...planner, items: newItems } } }, 
-                { table: 'planner_items', id: item.id, action: 'delete' } 
+                { ...data, budget: { ...budgetData, transactions: newTransactions, planner: { ...planner, items: newItems } } },
+                [
+                    { table: 'transactions', data: { ...newTransaction, account_id: newTransaction.accountId }, action: 'insert' },
+                    { table: 'planner_items', id: item.id, action: 'delete' },
+                ]
             ); 
         } 
     };
@@ -778,47 +769,51 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         const baseId = Date.now();
         const amt = Number(item.amount) || 0;
         let createdTx = [];
-        let dbReq = null;
 
         if (item.source === 'PLANIFIÉ') {
             const sched = scheduledList.find(s => String(s.id) === String(item.id));
             if (!sched) return;
+            const dbReqs = [];
             if (sched.type === 'transfer' && (sched.targetAccountId || sched.target_account_id)) {
                 const srcId = sched.accountId || sched.account_id;
                 const dstId = sched.targetAccountId || sched.target_account_id;
                 const srcName = accounts.find(a => String(a.id) === String(srcId))?.name || 'Source';
                 const dstName = accounts.find(a => String(a.id) === String(dstId))?.name || 'Cible';
-                createdTx.push(
-                    { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement vers ${dstName} : ${sched.description}`, accountId: srcId, category: sched.category || 'autre' },
-                    { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu de ${srcName} : ${sched.description}`, accountId: dstId, category: sched.category || 'autre' }
-                );
+                const t1 = { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement vers ${dstName} : ${sched.description}`, accountId: srcId, category: sched.category || 'autre' };
+                const t2 = { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu de ${srcName} : ${sched.description}`, accountId: dstId, category: sched.category || 'autre' };
+                createdTx.push(t1, t2);
+                dbReqs.push({ table: 'transactions', data: [{ ...t1, account_id: t1.accountId }, { ...t2, account_id: t2.accountId }], action: 'insert' });
             } else {
                 const t = { id: baseId, amount: amt, date: todayISO, archived: false, type: sched.type, description: sched.description, accountId: sched.accountId || sched.account_id, category: sched.category || 'autre' };
                 createdTx.push(t);
-                dbReq = { table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' };
+                dbReqs.push({ table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' });
             }
+            dbReqs.push({ table: 'scheduled', id: sched.id, data: { status: 'executed', account_id: sched.accountId || sched.account_id }, action: 'update' });
             const nextScheduled = scheduledList.map(s => String(s.id) === String(sched.id) ? { ...s, status: 'executed' } : s);
-            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], scheduled: nextScheduled } }, dbReq);
+            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], scheduled: nextScheduled } }, dbReqs);
         } else {
             const rec = recurringList.find(r => String(r.id) === String(item.id));
             if (!rec) return;
+            const dbReqs = [];
             if (rec.type === 'transfer' && (rec.targetAccountId || rec.target_account_id)) {
                 const srcId = rec.accountId || rec.account_id;
                 const dstId = rec.targetAccountId || rec.target_account_id;
-                createdTx.push(
-                    { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement (Rec.) : ${rec.description}`, accountId: srcId, category: rec.category || 'autre' },
-                    { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu (Rec.) : ${rec.description}`, accountId: dstId, category: rec.category || 'autre' }
-                );
+                const t1 = { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement (Rec.) : ${rec.description}`, accountId: srcId, category: rec.category || 'autre' };
+                const t2 = { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu (Rec.) : ${rec.description}`, accountId: dstId, category: rec.category || 'autre' };
+                createdTx.push(t1, t2);
+                dbReqs.push({ table: 'transactions', data: [{ ...t1, account_id: t1.accountId }, { ...t2, account_id: t2.accountId }], action: 'insert' });
             } else {
                 const t = { id: baseId, amount: amt, date: todayISO, archived: false, type: rec.type, description: rec.description, accountId: rec.accountId || rec.account_id, category: rec.category || 'autre' };
                 createdTx.push(t);
-                dbReq = { table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' };
+                dbReqs.push({ table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' });
             }
             const meta = budgetConfig.recurringMeta?.[rec.id] || {};
             const periodicity = meta.periodicity || { type: 'months', interval: 1, dayOfMonth: rec.dayOfMonth || rec.day_of_month || 1 };
             const nextDateISO = calculateNextOccurrence(toISODate(rec.nextDueDate || rec.next_due_date || getTodayISO()), periodicity);
-            const nextRecurring = recurringList.map(r => String(r.id) === String(rec.id) ? { ...r, nextDueDate: `${nextDateISO}T12:00:00.000Z`, next_due_date: `${nextDateISO}T12:00:00.000Z` } : r);
-            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], recurring: nextRecurring } }, dbReq);
+            const nextDueFull = `${nextDateISO}T12:00:00.000Z`;
+            dbReqs.push({ table: 'recurring', id: rec.id, data: { next_due_date: nextDueFull, account_id: rec.accountId || rec.account_id }, action: 'update' });
+            const nextRecurring = recurringList.map(r => String(r.id) === String(rec.id) ? { ...r, nextDueDate: nextDueFull, next_due_date: nextDueFull } : r);
+            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], recurring: nextRecurring } }, dbReqs);
         }
     };
 
@@ -924,8 +919,8 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 { ...data, budget: { ...data.budget, accounts: data.budget.accounts.filter(a => String(a.id) !== String(accId)) } },
                 { table: 'account_shares', id: share.id, action: 'delete' }
             );
-            if (String(activeAccount) === String(accId)) {
-                setActiveAccount(data.budget.accounts.find(a => String(a.id) !== String(accId))?.id);
+            if (String(forecastAccount) === String(accId)) {
+                setForecastAccount('total');
             }
         }
     };

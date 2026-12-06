@@ -463,8 +463,21 @@ export default function App() {
                     const { data: newData } = await supabase.from(table).select('*').eq('account_id', accountId);
                     if (newData) {
                         setData(prev => {
-                            const other = (prev.budget[table] || []).filter(item => String(item.account_id) !== String(accountId) && String(item.accountId) !== String(accountId));
-                            const mapped = newData.map(i => ({ ...i, accountId: i.account_id }));
+                            const mapped = newData.map(i => {
+                                if (table === 'recurring') {
+                                    return { ...i, accountId: i.account_id, targetAccountId: i.target_account_id, nextDueDate: i.next_due_date, dayOfMonth: i.day_of_month, endDate: i.end_date };
+                                }
+                                if (table === 'scheduled') {
+                                    return { ...i, accountId: i.account_id, targetAccountId: i.target_account_id };
+                                }
+                                return { ...i, accountId: i.account_id };
+                            });
+                            const mappedIds = new Set(mapped.map(m => String(m.id)));
+                            const other = (prev.budget[table] || []).filter(item =>
+                                String(item.account_id) !== String(accountId) &&
+                                String(item.accountId) !== String(accountId) &&
+                                !mappedIds.has(String(item.id))
+                            );
                             if (table === 'transactions') return { ...prev, budget: { ...prev.budget, [table]: [...other, ...mapped].sort((a,b) => new Date(b.date) - new Date(a.date)) } };
                             return { ...prev, budget: { ...prev.budget, [table]: [...other, ...mapped] } };
                         });
@@ -833,10 +846,20 @@ export default function App() {
          return existingTransactions.some(matchesRow) || newDBTransactions.some(matchesRow);
      };
 
+     const makeDeterministicTxId = (prefix, sourceId, dateStr, leg = 0) => {
+         const key = `${prefix}:${sourceId}:${toISODate(dateStr)}:${leg}`;
+         let h = 2166136261;
+         for (let i = 0; i < key.length; i++) {
+             h ^= key.charCodeAt(i);
+             h = Math.imul(h, 16777619);
+         }
+         return 900000000000 + ((h >>> 0) % 90000000000) * 2 + leg;
+     };
+
      (scheduled || []).forEach(s => {
          if (s.status === 'pending' && isDatePastOrToday(s.date)) {
              if (!isDuplicate(s.description, s.amount, s.date, s.account_id)) {
-                 const baseId = Date.now() + Math.floor(Math.random() * 1000000);
+                 const baseId = makeDeterministicTxId('sched', s.id, s.date, 0);
                  const accId = validAccounts.find(a => a.id === s.account_id) ? s.account_id : s.account_id;
                  const common = { id: baseId, user_id: userId, amount: s.amount, date: s.date, archived: false, type: s.type, description: s.description, account_id: accId, category: s.category || 'autre' };
                  if (s.type === 'transfer' && s.target_account_id) {
@@ -844,7 +867,7 @@ export default function App() {
                      const sourceName = validAccounts.find(a => a.id === accId)?.name || 'Source';
                      const targetName = validAccounts.find(a => a.id === targetAccId)?.name || 'Cible';
                      newDBTransactions.push({ ...common, type: 'expense', description: `Virement vers ${targetName} : ${s.description}`, account_id: accId });
-                     newDBTransactions.push({ ...common, id: baseId + 1, type: 'income', description: `Virement reçu de ${sourceName} : ${s.description}`, account_id: targetAccId });
+                     newDBTransactions.push({ ...common, id: makeDeterministicTxId('sched', s.id, s.date, 1), type: 'income', description: `Virement reçu de ${sourceName} : ${s.description}`, account_id: targetAccId });
                  } else { newDBTransactions.push(common); }
              }
              updatedDBScheduled.push({ ...s, status: 'executed' });
@@ -879,12 +902,12 @@ export default function App() {
          while (isDatePastOrToday(tempR.next_due_date) && loopSafety < 60) {
              if (tempR.end_date && toISODate(tempR.next_due_date) > toISODate(tempR.end_date)) break;
              if (!isDuplicate(tempR.description, tempR.amount, tempR.next_due_date, tempR.account_id)) {
-                 const baseId = Date.now() + Math.floor(Math.random() * 1000000) + loopSafety * 10;
+                 const baseId = makeDeterministicTxId('rec', tempR.id, tempR.next_due_date, 0);
                  const accId = validAccounts.find(a => a.id === tempR.account_id) ? tempR.account_id : (tempR.account_id || defaultAccountId);
                  const common = { id: baseId, user_id: userId, amount: tempR.amount, date: tempR.next_due_date, archived: false, type: tempR.type, description: tempR.description, account_id: accId, category: tempR.category || 'autre' };
                  if (tempR.type === 'transfer' && tempR.target_account_id) {
                      newDBTransactions.push({ ...common, type: 'expense', description: `Virement (Rec.) : ${tempR.description}`, account_id: accId });
-                     newDBTransactions.push({ ...common, id: baseId + 1, type: 'income', description: `Virement reçu (Rec.) : ${tempR.description}`, account_id: tempR.target_account_id });
+                     newDBTransactions.push({ ...common, id: makeDeterministicTxId('rec', tempR.id, tempR.next_due_date, 1), type: 'income', description: `Virement reçu (Rec.) : ${tempR.description}`, account_id: tempR.target_account_id });
                  } else { newDBTransactions.push(common); }
              }
              const nextIso = calculateNextOccurrence(toISODate(tempR.next_due_date), periodicity);
@@ -976,8 +999,9 @@ export default function App() {
    setData(newData);
    setUnsavedChanges(true); 
 
-   if (dbRequest) {
-     const { table, id, data: payload, action, filter } = dbRequest; 
+   const requests = Array.isArray(dbRequest) ? dbRequest.filter(Boolean) : (dbRequest ? [dbRequest] : []);
+   for (const req of requests) {
+     const { table, id, data: payload, action, filter } = req; 
      try {
        if (action === 'insert' && table && payload) {
            const { data: { session } } = await supabase.auth.getSession();
@@ -1017,13 +1041,22 @@ export default function App() {
        
        // CUSTOM SYNC BROADCAST
        if (budgetChannelRef.current && ['transactions', 'recurring', 'scheduled', 'account_shares', 'todos', 'todo_lists', 'todo_list_shares', 'projects', 'project_shares'].includes(table)) {
-           const accId = payload?.account_id || payload?.accountId || (table === 'account_shares' ? payload?.account_id : null);
-           if (accId || ['account_shares', 'todos', 'todo_lists', 'todo_list_shares', 'projects', 'project_shares'].includes(table)) {
+           const payloadItems = Array.isArray(payload) ? payload : (payload ? [payload] : []);
+           const accIds = [...new Set(payloadItems.map(p => p?.account_id || p?.accountId).filter(Boolean).map(String))];
+           if (accIds.length > 0) {
+               accIds.forEach(accId => {
+                   budgetChannelRef.current.send({
+                       type: 'broadcast',
+                       event: 'custom_sync',
+                       payload: { table, accountId: accId }
+                   }).catch(err => console.error("Erreur broadcast:", err));
+               });
+           } else if (['account_shares', 'todos', 'todo_lists', 'todo_list_shares', 'projects', 'project_shares'].includes(table)) {
                budgetChannelRef.current.send({
                    type: 'broadcast',
                    event: 'custom_sync',
-                   payload: { table, accountId: accId }
-               }).then(res => console.log("Broadcast envoyé:", res)).catch(err => console.error("Erreur broadcast:", err));
+                   payload: { table, accountId: null }
+               }).catch(err => console.error("Erreur broadcast:", err));
            }
        }
      } catch (e) { console.error("Erreur action DB immédiate", e); }
@@ -1064,10 +1097,10 @@ export default function App() {
      await upsertInBatches('notes', data.notes, 50, n => ({ id: n.id, user_id: n.user_id || user.id, title: n.title, content: n.content, color: n.color, is_pinned: n.isPinned, linked_project_id: n.linkedProjectId, created_at: n.created_at || new Date().toISOString() }));
      await upsertInBatches('projects', data.projects, 50, p => ({ id: p.id, user_id: p.user_id || user.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linked_account_id: p.linkedAccountId, internal_notes: p.notes }));
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE RECURRING ---
-     await upsertInBatches('recurring', data.budget.recurring, 50, r => ({ id: r.id, user_id: user.id, amount: r.amount, type: r.type, description: r.description, day_of_month: r.dayOfMonth, end_date: r.endDate, next_due_date: r.nextDueDate, account_id: r.accountId, target_account_id: r.targetAccountId, category: r.category || 'autre' }));
+     await upsertInBatches('recurring', data.budget.recurring, 50, r => ({ id: r.id, user_id: r.user_id || user.id, amount: r.amount, type: r.type, description: r.description, day_of_month: r.dayOfMonth, end_date: r.endDate, next_due_date: r.nextDueDate, account_id: r.accountId, target_account_id: r.targetAccountId, category: r.category || 'autre' }));
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE SCHEDULED ---
-     await upsertInBatches('scheduled', data.budget.scheduled, 50, s => ({ id: s.id, user_id: user.id, amount: s.amount, type: s.type, description: s.description, date: s.date, status: s.status, account_id: s.accountId, target_account_id: s.target_account_id, category: s.category || 'autre' }));
-     await upsertInBatches('planner_items', data.budget.planner.items, 50, i => ({ id: i.id, user_id: user.id, name: i.name, cost: i.cost, target_account_id: i.targetAccountId }));
+     await upsertInBatches('scheduled', data.budget.scheduled, 50, s => ({ id: s.id, user_id: s.user_id || user.id, amount: s.amount, type: s.type, description: s.description, date: s.date, status: s.status, account_id: s.accountId, target_account_id: s.target_account_id, category: s.category || 'autre' }));
+     await upsertInBatches('planner_items', data.budget.planner.items, 50, i => ({ id: i.id, user_id: i.user_id || user.id, name: i.name, cost: i.cost, target_account_id: i.targetAccountId }));
      await upsertInBatches('goals', data.goals, 50, g => ({ id: g.id, user_id: user.id, title: g.title, deadline: g.deadline, status: g.status, is_favorite: g.is_favorite, category: g.category, priority: g.priority, motivation: g.motivation })); 
      await upsertInBatches('goal_milestones', data.goal_milestones, 50, m => ({ id: m.id, user_id: user.id, goal_id: m.goal_id, title: m.title, is_completed: m.is_completed }));
      
