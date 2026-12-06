@@ -329,7 +329,7 @@ export default function BudgetPlannerTab({
                         </h4>
                         <div>
                             <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Nom du projet</label>
-                            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex: Moto MT-07, PC Pro..." required className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
+                            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nom du projet" required className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
                         </div>
                         <div>
                             <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Montant cible (€)</label>

@@ -11,7 +11,18 @@ import {
     getVisibleAccounts,
     toISODate,
     getTodayISO,
+    getValidDateForMonth,
+    calculateNextOccurrence,
 } from '../../utils/budgetEngine';
+
+const FREQ_PRESETS = [
+    { label: '1x / semaine', interval: 1, unit: 'weeks' },
+    { label: 'Toutes les 2 sem.', interval: 2, unit: 'weeks' },
+    { label: 'Toutes les 4 sem.', interval: 4, unit: 'weeks' },
+    { label: 'Tous les mois', interval: 1, unit: 'months' },
+    { label: 'Tous les 3 mois', interval: 3, unit: 'months' },
+    { label: 'Tous les ans', interval: 1, unit: 'years' },
+];
 
 export default function BudgetTransactionsTab({
     accounts,
@@ -22,6 +33,7 @@ export default function BudgetTransactionsTab({
     onClearTagFilter,
     onAddTransaction,
     onAddScheduled,
+    onAddRecurring,
     onDeleteTransaction,
     onArchiveTransaction,
     onDeleteScheduled,
@@ -39,8 +51,8 @@ export default function BudgetTransactionsTab({
     const [categoryFilter, setCategoryFilter] = useState('ALL');
     const [showArchived, setShowArchived] = useState(false);
 
-    // Formulaire rapide (Immédiat ou Planifié)
-    const [mode, setMode] = useState('immediate'); // 'immediate' | 'scheduled'
+    // Formulaire rapide (Immédiat, Planifié ou Récurrent)
+    const [mode, setMode] = useState('immediate'); // 'immediate' | 'scheduled' | 'recurring'
     const [txType, setTxType] = useState('expense'); // 'expense' | 'income' | 'transfer'
     const [accountId, setAccountId] = useState(visibleAccounts[0]?.id || accounts[0]?.id || '');
     const [targetAccountId, setTargetAccountId] = useState(visibleAccounts[1]?.id || visibleAccounts[0]?.id || '');
@@ -48,6 +60,10 @@ export default function BudgetTransactionsTab({
     const [description, setDescription] = useState('');
     const [amount, setAmount] = useState('');
     const [date, setDate] = useState(getTodayISO());
+    const [recurInterval, setRecurInterval] = useState(1);
+    const [recurUnit, setRecurUnit] = useState('months');
+    const [recurDay, setRecurDay] = useState(1);
+    const [recurEndDate, setRecurEndDate] = useState('');
 
     const activeCategories = txType === 'income'
         ? (budgetConfig.budgetCategories?.income || [])
@@ -74,7 +90,7 @@ export default function BudgetTransactionsTab({
                 amount,
                 date,
             });
-        } else {
+        } else if (mode === 'scheduled') {
             onAddScheduled({
                 type: txType,
                 accountId,
@@ -84,6 +100,39 @@ export default function BudgetTransactionsTab({
                 amount,
                 date,
             });
+        } else if (mode === 'recurring' && onAddRecurring) {
+            if (txType === 'transfer' && String(accountId) === String(targetAccountId)) {
+                alert('Le compte source et le compte destination doivent être différents.');
+                return;
+            }
+            let nextDue = date || getTodayISO();
+            const intv = Math.max(1, parseInt(recurInterval, 10) || 1);
+            const targetDay = Math.min(31, Math.max(1, parseInt(recurDay, 10) || 1));
+            if (recurUnit === 'months') {
+                const [y, m] = nextDue.split('-').map(Number);
+                let candidate = getValidDateForMonth(y, m - 1, targetDay);
+                if (candidate < nextDue) {
+                    candidate = calculateNextOccurrence(candidate, { type: 'months', interval: 1, dayOfMonth: targetDay });
+                }
+                nextDue = candidate;
+            }
+            onAddRecurring({
+                type: txType,
+                accountId,
+                targetAccountId: txType === 'transfer' ? targetAccountId : null,
+                category,
+                description: description.trim(),
+                amount,
+                dayOfMonth: targetDay,
+                endDate: recurEndDate || null,
+                nextDueDate: `${nextDue}T12:00:00.000Z`,
+                periodicity: {
+                    type: recurUnit,
+                    interval: intv,
+                    dayOfMonth: recurUnit === 'months' ? targetDay : null,
+                },
+            });
+            setRecurEndDate('');
         }
         setDescription('');
         setAmount('');
@@ -162,6 +211,13 @@ export default function BudgetTransactionsTab({
                             >
                                 PLANIFIÉE
                             </button>
+                            <button
+                                type="button"
+                                onClick={() => setMode('recurring')}
+                                className={`px-2 py-1 rounded ${mode === 'recurring' ? 'bg-purple-500 text-white' : 'text-zinc-500'}`}
+                            >
+                                RÉCURRENTE
+                            </button>
                         </div>
                     </div>
 
@@ -237,7 +293,7 @@ export default function BudgetTransactionsTab({
                             type="text"
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
-                            placeholder="Ex: Courses Carrefour #maison"
+                            placeholder="Description (#tag optionnel)"
                             required
                             className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none"
                         />
@@ -269,11 +325,54 @@ export default function BudgetTransactionsTab({
                         </div>
                     </div>
 
+                    {mode === 'recurring' && (
+                        <div className="p-3 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 space-y-2.5">
+                            <p className="text-[10px] font-mono font-bold uppercase text-zinc-500">Fréquence</p>
+                            <div className="flex flex-wrap gap-1">
+                                {FREQ_PRESETS.map(p => {
+                                    const active = Number(recurInterval) === p.interval && recurUnit === p.unit;
+                                    return (
+                                        <button
+                                            key={p.label}
+                                            type="button"
+                                            onClick={() => { setRecurInterval(p.interval); setRecurUnit(p.unit); }}
+                                            className={`px-2 py-1 rounded text-[10px] font-mono border ${
+                                                active ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-transparent font-bold' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                                            }`}
+                                        >
+                                            {p.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="flex items-center gap-2 text-xs">
+                                <span className="text-[10px] font-mono text-zinc-500">TOUS LES</span>
+                                <input type="number" min="1" value={recurInterval} onChange={(e) => setRecurInterval(e.target.value)} className="w-16 p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-center font-mono text-zinc-900 dark:text-white" />
+                                <select value={recurUnit} onChange={(e) => setRecurUnit(e.target.value)} className="flex-1 p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white">
+                                    <option value="months">MOIS</option>
+                                    <option value="weeks">SEMAINE(S)</option>
+                                    <option value="days">JOUR(S)</option>
+                                    <option value="years">ANNÉE(S)</option>
+                                </select>
+                            </div>
+                            {recurUnit === 'months' && (
+                                <div>
+                                    <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Jour du mois (1 à 31)</label>
+                                    <input type="number" min="1" max="31" value={recurDay} onChange={(e) => setRecurDay(e.target.value)} className="w-full p-2 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white" />
+                                </div>
+                            )}
+                            <div>
+                                <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Date de fin (opt.)</label>
+                                <input type="date" value={recurEndDate} onChange={(e) => setRecurEndDate(e.target.value)} className="w-full p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-900 dark:text-white" />
+                            </div>
+                        </div>
+                    )}
+
                     <button
                         type="submit"
                         className="w-full py-2.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black font-mono font-bold text-xs uppercase hover:opacity-90 transition-opacity"
                     >
-                        {mode === 'immediate' ? 'Enregistrer la transaction' : 'Planifier pour plus tard'}
+                        {mode === 'immediate' ? 'Enregistrer la transaction' : mode === 'scheduled' ? 'Planifier pour plus tard' : 'Créer la récurrence'}
                     </button>
                 </form>
 

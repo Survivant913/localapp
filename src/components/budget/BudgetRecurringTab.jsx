@@ -42,6 +42,7 @@ export default function BudgetRecurringTab({
     budgetConfig,
     onAddRecurring,
     onUpdateRecurringAmount,
+    onUpdateRecurringPeriodicity,
     onTogglePauseRecurring,
     onDeleteRecurring,
 }) {
@@ -54,6 +55,8 @@ export default function BudgetRecurringTab({
     const [accountFilter, setAccountFilter] = useState('ALL');
     const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | expense | income | transfer | pause
     const [editAmounts, setEditAmounts] = useState({});
+    const [editFreqId, setEditFreqId] = useState(null);
+    const [editFreqDraft, setEditFreqDraft] = useState({ interval: 1, type: 'months', dayOfMonth: 1 });
 
     // Formulaire
     const [type, setType] = useState('expense');
@@ -267,7 +270,7 @@ export default function BudgetRecurringTab({
 
                     <div>
                         <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Description</label>
-                        <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ex: Loyer, SFR, FitnessPark..." required className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
+                        <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" required className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
                     </div>
 
                     <div>
@@ -277,6 +280,30 @@ export default function BudgetRecurringTab({
 
                     <div className="p-3 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 space-y-2.5">
                         <p className="text-[10px] font-mono font-bold uppercase text-zinc-500">Fréquence de prélèvement</p>
+                        <div className="flex flex-wrap gap-1">
+                            {[
+                                { label: '1x / sem.', i: 1, u: 'weeks' },
+                                { label: '2 sem.', i: 2, u: 'weeks' },
+                                { label: '4 sem.', i: 4, u: 'weeks' },
+                                { label: '1 mois', i: 1, u: 'months' },
+                                { label: '3 mois', i: 3, u: 'months' },
+                                { label: '1 an', i: 1, u: 'years' },
+                            ].map(p => {
+                                const active = Number(interval) === p.i && unit === p.u;
+                                return (
+                                    <button
+                                        key={p.label}
+                                        type="button"
+                                        onClick={() => { setInterval(p.i); setUnit(p.u); }}
+                                        className={`px-2 py-1 rounded text-[10px] font-mono border ${
+                                            active ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-transparent font-bold' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                                        }`}
+                                    >
+                                        {p.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
                         <div className="flex items-center gap-2 text-xs">
                             <span className="text-[10px] font-mono text-zinc-500">TOUS LES</span>
                             <input type="number" min="1" value={interval} onChange={(e) => setInterval(e.target.value)} className="w-16 p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-center font-mono text-zinc-900 dark:text-white" />
@@ -380,7 +407,57 @@ export default function BudgetRecurringTab({
                                                         ) : getAccName(item.srcId)}
                                                     </span>
                                                     <span>•</span>
-                                                    <span>{formatFrequencyLabel(item.periodicity, item.dayOfMonth || item.day_of_month)}</span>
+                                                    {editFreqId === item.id ? (
+                                                        <span className="inline-flex items-center gap-1" onClick={e => e.stopPropagation()}>
+                                                            <input
+                                                                type="number"
+                                                                min="1"
+                                                                value={editFreqDraft.interval}
+                                                                onChange={(e) => setEditFreqDraft(d => ({ ...d, interval: e.target.value }))}
+                                                                className="w-12 px-1 py-0.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white text-center"
+                                                            />
+                                                            <select
+                                                                value={editFreqDraft.type}
+                                                                onChange={(e) => setEditFreqDraft(d => ({ ...d, type: e.target.value }))}
+                                                                className="px-1.5 py-0.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white"
+                                                            >
+                                                                <option value="months">MOIS</option>
+                                                                <option value="weeks">SEM.</option>
+                                                                <option value="days">JOURS</option>
+                                                                <option value="years">ANS</option>
+                                                            </select>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    onUpdateRecurringPeriodicity?.(item.id, {
+                                                                        type: editFreqDraft.type,
+                                                                        interval: Math.max(1, parseInt(editFreqDraft.interval, 10) || 1),
+                                                                        dayOfMonth: editFreqDraft.type === 'months' ? (item.periodicity?.dayOfMonth || 1) : null,
+                                                                    });
+                                                                    setEditFreqId(null);
+                                                                }}
+                                                                className="px-1.5 py-0.5 rounded bg-emerald-500 text-black font-bold"
+                                                            >
+                                                                OK
+                                                            </button>
+                                                        </span>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setEditFreqId(item.id);
+                                                                setEditFreqDraft({
+                                                                    interval: item.periodicity?.interval || 1,
+                                                                    type: item.periodicity?.type || 'months',
+                                                                    dayOfMonth: item.periodicity?.dayOfMonth || 1,
+                                                                });
+                                                            }}
+                                                            className="underline decoration-dotted hover:text-zinc-900 dark:hover:text-white"
+                                                            title="Modifier la fréquence"
+                                                        >
+                                                            {formatFrequencyLabel(item.periodicity, item.dayOfMonth || item.day_of_month)}
+                                                        </button>
+                                                    )}
                                                     <span>•</span>
                                                     <span>Prochaine : {toISODate(item.nextDueDate || item.next_due_date)}</span>
                                                 </div>

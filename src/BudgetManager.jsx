@@ -890,6 +890,17 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         });
     };
 
+    const handleUpdateRecurringPeriodicity = (id, periodicity) => {
+        const currentMeta = budgetConfig.recurringMeta || {};
+        const prev = currentMeta[id] || {};
+        updateBudgetSettings({
+            recurringMeta: {
+                ...currentMeta,
+                [id]: { ...prev, periodicity },
+            },
+        });
+    };
+
     const leaveAccount = (accId) => {
         const share = data.account_shares?.find(s => String(s.account_id) === String(accId) && s.user_email?.toLowerCase() === data.profile?.email?.toLowerCase());
         if (share) {
@@ -990,6 +1001,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                             onClearTagFilter={() => setTagFilter('')}
                             onAddTransaction={handleAddTxFromTab}
                             onAddScheduled={handleAddScheduledFromTab}
+                            onAddRecurring={handleAddRecurringFromTab}
                             onDeleteTransaction={(id) => deleteItem('transactions', id)}
                             onArchiveTransaction={archiveTransaction}
                             onDeleteScheduled={(id) => deleteItem('scheduled', id)}
@@ -1108,6 +1120,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                             budgetConfig={budgetConfig}
                             onAddRecurring={handleAddRecurringFromTab}
                             onUpdateRecurringAmount={handleUpdateRecurringAmount}
+                            onUpdateRecurringPeriodicity={handleUpdateRecurringPeriodicity}
                             onTogglePauseRecurring={handleTogglePauseRecurring}
                             onDeleteRecurring={(id) => deleteItem('recurring', id)}
                         />
