@@ -494,10 +494,13 @@ export default function App() {
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, (payload) => {
             setData(prev => {
+                const validAccIds = new Set((prev.budget?.accounts || []).map(a => String(a.id)));
                 let currentTransactions = [...(prev.budget?.transactions || [])];
                 if (payload.eventType === 'INSERT') {
+                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     if (!currentTransactions.some(t => String(t.id) === String(payload.new.id))) currentTransactions.push({ ...payload.new, accountId: payload.new.account_id });
                 } else if (payload.eventType === 'UPDATE') {
+                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     const idx = currentTransactions.findIndex(t => String(t.id) === String(payload.new.id));
                     if (idx !== -1) currentTransactions[idx] = { ...payload.new, accountId: payload.new.account_id };
                     else currentTransactions.push({ ...payload.new, accountId: payload.new.account_id });
@@ -510,6 +513,7 @@ export default function App() {
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'recurring' }, (payload) => {
             setData(prev => {
+                const validAccIds = new Set((prev.budget?.accounts || []).map(a => String(a.id)));
                 let currentRec = [...(prev.budget?.recurring || [])];
                 const mapRec = (r) => ({
                     ...r,
@@ -520,8 +524,10 @@ export default function App() {
                     endDate: r.end_date,
                 });
                 if (payload.eventType === 'INSERT') {
+                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     if (!currentRec.some(r => String(r.id) === String(payload.new.id))) currentRec.push(mapRec(payload.new));
                 } else if (payload.eventType === 'UPDATE') {
+                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     const idx = currentRec.findIndex(r => String(r.id) === String(payload.new.id));
                     if (idx !== -1) currentRec[idx] = mapRec(payload.new);
                     else currentRec.push(mapRec(payload.new));
@@ -533,6 +539,7 @@ export default function App() {
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'scheduled' }, (payload) => {
             setData(prev => {
+                const validAccIds = new Set((prev.budget?.accounts || []).map(a => String(a.id)));
                 let currentSched = [...(prev.budget?.scheduled || [])];
                 const mapSched = (s) => ({
                     ...s,
@@ -540,8 +547,10 @@ export default function App() {
                     targetAccountId: s.target_account_id,
                 });
                 if (payload.eventType === 'INSERT') {
+                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     if (!currentSched.some(s => String(s.id) === String(payload.new.id))) currentSched.push(mapSched(payload.new));
                 } else if (payload.eventType === 'UPDATE') {
+                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     const idx = currentSched.findIndex(s => String(s.id) === String(payload.new.id));
                     if (idx !== -1) currentSched[idx] = mapSched(payload.new);
                     else currentSched.push(mapSched(payload.new));

@@ -1,8 +1,16 @@
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { 
   ChevronLeft, ChevronRight, Wallet, TrendingUp, TrendingDown, 
   CheckSquare, Target, Calendar as CalendarIcon, X, ArrowRightLeft 
 } from 'lucide-react';
+import {
+  normalizeBudgetConfig,
+  calculateTotalBalance,
+  getSimulatedFutureFlows,
+  getTodayISO,
+  addDaysISO,
+  toISODate,
+} from './utils/budgetEngine';
 
 export default function CalendarView({ data }) {
     const [viewDate, setViewDate] = useState(new Date());
@@ -44,10 +52,10 @@ export default function CalendarView({ data }) {
     };
 
     // --- 1. INTELLIGENCE VISUELLE (FILTRAGE CORRIGÉ) ---
-    const validAccountIds = useMemo(() => {
+    const validAccountIds = (() => {
         const hidden = new Set((data.profile?.settings?.hidden_accounts || []).map(String));
         return new Set(accounts.filter(a => a && a.id && !hidden.has(String(a.id))).map(a => String(a.id)));
-    }, [accounts, data.profile?.settings?.hidden_accounts]);
+    })();
 
     const checkFilter = (itemId, targetId = null) => {
         if (calendarFilter === 'total') {
@@ -93,23 +101,14 @@ export default function CalendarView({ data }) {
         return { colorClass: 'text-red-700 dark:text-red-400', bgClass: 'bg-red-100 dark:bg-red-900/30', borderClass: 'border-red-200 dark:border-red-800', icon: TrendingDown, sign: '-', label: 'Dépense', isExpense: true, isIncome: false };
     };
 
-    // --- 2. CALCUL DU SOLDE ACTUEL (CORRIGÉ) ---
-    const currentBalance = useMemo(() => {
-        return budget.transactions
-            .filter(t => checkFilter(t.accountId, t.targetAccountId))
-            .reduce((acc, t) => {
-                const amt = parseFloat(t.amount || 0);
-                if (t.type === 'transfer') {
-                    if (calendarFilter === 'total') return acc;
-                    if (String(t.accountId) === String(calendarFilter)) return acc - amt;
-                    if (String(t.targetAccountId) === String(calendarFilter)) return acc + amt;
-                }
-                return t.type === 'income' ? acc + amt : acc - amt;
-            }, 0);
-    }, [budget.transactions, calendarFilter]);
+    const budgetConfig = normalizeBudgetConfig({ ...(data.profile?.settings || {}), ...(data.settings || {}) });
+    const calAccountFilter = calendarFilter === 'total' ? 'ALL' : calendarFilter;
+
+    // --- 2. CALCUL DU SOLDE ACTUEL (VIA BUDGET ENGINE) ---
+    const currentBalance = calculateTotalBalance(accounts, budget.transactions, budgetConfig.hiddenAccounts, calAccountFilter);
 
     // --- 3. MOTEUR JOURNALIER INTELLIGENT (CORRIGÉ & ROBUSTE) ---
-    const dailyData = useMemo(() => {
+    const dailyData = (() => {
         const year = viewDate.getFullYear();
         const month = viewDate.getMonth();
         const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -131,104 +130,74 @@ export default function CalendarView({ data }) {
             }
         };
 
-        // --- CORRECTIF : CALCUL DU SOLDE INITIAL (HISTORIQUE CUMULÉ) ---
-        let startOfMonthProjection = budget.transactions
-            .filter(t => checkFilter(t.accountId, t.targetAccountId) && parseLocalDate(t.date) < firstDayOfView)
-            .reduce((acc, t) => {
-                const amt = parseFloat(t.amount || 0);
-                if (t.type === 'transfer') {
-                    if (calendarFilter === 'total') return acc;
-                    if (String(t.accountId) === String(calendarFilter)) return acc - amt;
-                    if (String(t.targetAccountId) === String(calendarFilter)) return acc + amt;
-                }
-                return t.type === 'income' ? acc + amt : acc - amt;
-            }, 0);
+        const todayISO = getTodayISO();
+        const firstDayISO = toISODate(firstDayOfView);
+        const lastDayISO = toISODate(new Date(year, month + 1, 0));
 
-        if (firstDayOfView > today) {
-            let simDate = new Date(today);
-            simDate.setDate(simDate.getDate() + 1); 
-            
-            while (simDate < firstDayOfView) {
-                const simDay = simDate.getDate();
-                const simMaxDays = new Date(simDate.getFullYear(), simDate.getMonth() + 1, 0).getDate();
-                const isSimLastDay = simDay === simMaxDays;
+        // --- SOLDE INITIAL VIA BUDGET ENGINE ---
+        let startOfMonthProjection = 0;
+        if (firstDayISO <= todayISO) {
+            const dayBeforeISO = addDaysISO(firstDayISO, -1);
+            startOfMonthProjection = calculateTotalBalance(accounts, budget.transactions, budgetConfig.hiddenAccounts, calAccountFilter, dayBeforeISO);
+        } else {
+            startOfMonthProjection = currentBalance;
+            const bridgeFlows = getSimulatedFutureFlows(
+                budget.scheduled,
+                budget.recurring,
+                budgetConfig.recurringMeta,
+                accounts,
+                budgetConfig.hiddenAccounts,
+                addDaysISO(todayISO, 1),
+                addDaysISO(firstDayISO, -1),
+                calAccountFilter
+            );
+            bridgeFlows.forEach(f => { startOfMonthProjection += f.impact; });
+        }
 
-                budget.scheduled.forEach(s => {
-                    if (s.status === 'pending' && isSameDay(parseLocalDate(s.date), simDate)) {
-                        if (checkFilter(s.accountId, s.targetAccountId)) {
-                            startOfMonthProjection += calculateImpact(s);
-                        }
-                    }
-                });
-                budget.recurring.forEach(r => {
-                    const matchDay = r.dayOfMonth === simDay || (isSimLastDay && r.dayOfMonth > simDay);
-                    if (matchDay && (!r.endDate || parseLocalDate(r.endDate) >= simDate)) {
-                        if (checkFilter(r.accountId, r.targetAccountId)) {
-                            startOfMonthProjection += calculateImpact(r);
-                        }
-                    }
-                });
-                simDate.setDate(simDate.getDate() + 1);
-            }
-        } 
+        const monthFutureFlows = lastDayISO >= todayISO
+            ? getSimulatedFutureFlows(
+                budget.scheduled,
+                budget.recurring,
+                budgetConfig.recurringMeta,
+                accounts,
+                budgetConfig.hiddenAccounts,
+                firstDayISO > todayISO ? firstDayISO : todayISO,
+                lastDayISO,
+                calAccountFilter
+            )
+            : [];
 
         const daysMap = {};
         let runningBalance = startOfMonthProjection;
 
         for (let d = 1; d <= daysInMonth; d++) {
             const date = new Date(year, month, d);
+            const dateISO = toISODate(date);
             const events = [];
             let dailyChange = 0;
 
-            const addEvent = (item, type, source) => {
-                const impact = calculateImpact(item);
+            const addEvent = (item, type, source, explicitImpact = null) => {
+                const impact = explicitImpact !== null ? explicitImpact : calculateImpact(item);
                 dailyChange += impact;
                 events.push({ id: item.id, data: item, type, source, impact, display: getContextDisplay(item) });
             };
 
-            // Transactions passées (Historique)
-            budget.transactions.forEach(t => {
-                if (isSameDay(parseLocalDate(t.date), date)) {
-                    if (checkFilter(t.accountId, t.targetAccountId)) {
+            // Transactions passées / jusqu'à aujourd'hui (Historique)
+            if (dateISO <= todayISO) {
+                budget.transactions.forEach(t => {
+                    if (toISODate(t.date) === dateISO && checkFilter(t.accountId, t.targetAccountId)) {
                         addEvent(t, 'transaction', 'history');
-                    }
-                }
-            });
-
-            // Transactions prévues (Futur)
-            budget.scheduled.forEach(s => {
-                if (s.status === 'pending') {
-                    if (isSameDay(parseLocalDate(s.date), date)) {
-                        if (checkFilter(s.accountId, s.targetAccountId)) {
-                            addEvent(s, 'scheduled', 'planned');
-                        }
-                    }
-                }
-            });
-
-            // Récurrents (Futur)
-            // Modification ICI : On vérifie les récurrences même pour aujourd'hui, mais on exclut celles qui ont déjà été annulées
-            if (date >= today) {
-                budget.recurring.forEach(r => {
-                    const isLastDay = d === daysInMonth;
-                    const matchDay = r.dayOfMonth === d || (isLastDay && r.dayOfMonth > d);
-
-                    if (matchDay && (!r.endDate || parseLocalDate(r.endDate) >= date)) {
-                        if (checkFilter(r.accountId, r.targetAccountId)) {
-                            const alreadyScheduled = budget.scheduled.some(s => s.status === 'pending' && isSameDay(parseLocalDate(s.date), date) && Math.abs(parseFloat(s.amount) - parseFloat(r.amount)) < 0.01 && s.description === r.description);
-                            const alreadyPaidToday = budget.transactions.some(t => isSameDay(parseLocalDate(t.date), date) && Math.abs(parseFloat(t.amount) - parseFloat(r.amount)) < 0.01 && (t.description === r.description || t.description.includes(r.description)));
-                            
-                            // NOUVEAU : On empêche l'ajout de la récurrence si la transaction a été annulée/supprimée aujourd'hui
-                            const isToday = isSameDay(date, today);
-                            const shouldAddRecurring = !alreadyScheduled && !alreadyPaidToday && !isToday; 
-
-                            if (shouldAddRecurring) {
-                                addEvent(r, 'recurring', 'recurring');
-                            }
-                        }
                     }
                 });
             }
+
+            // Flux futurs unifiés (Planifiés + Récurrents respectant pause, périodicité & date de début)
+            monthFutureFlows.forEach(f => {
+                if (f.date === dateISO) {
+                    const fakeItem = { ...f, type: f.isTransfer && calAccountFilter === 'ALL' ? 'transfer' : f.type };
+                    addEvent(fakeItem, f.source === 'PLANIFIÉ' ? 'scheduled' : 'recurring', f.source === 'PLANIFIÉ' ? 'planned' : 'recurring', f.impact);
+                }
+            });
 
             const extras = [];
             todos.forEach(t => { if (!t.completed && t.deadline && isSameDay(parseLocalDate(t.deadline), date)) extras.push({ type: 'todo', text: t.text }); });
@@ -239,7 +208,7 @@ export default function CalendarView({ data }) {
         }
 
         return daysMap;
-    }, [viewDate, budget, calendarFilter, currentBalance, accounts]);
+    })();
 
     const changeMonth = (delta) => {
         const newDate = new Date(viewDate);

@@ -16,6 +16,15 @@ import {
     computeWeeklySummary,
     toLocalISO,
 } from './utils/habitEngine';
+import {
+    normalizeBudgetConfig,
+    calculateTotalBalance,
+    getSimulatedFutureFlows,
+    buildDashboardSeries,
+    getTodayISO,
+    addDaysISO,
+    toISODate,
+} from './utils/budgetEngine';
 
 // --- UTILITAIRE : CALCUL DE LA SÉRIE (STREAK) EN TEMPS RÉEL ---
 
@@ -586,11 +595,10 @@ export default function Dashboard({ data, updateData, setView }) {
         return -amount;
     };
 
-    const todayISO = toLocalISO(new Date());
-    const currentBalanceRaw = transactions
-        .filter(t => isRelevantItem(t) && toLocalISO(t.date) <= todayISO)
-        .reduce((acc, t) => acc + getFinancialImpact(t), 0);
-    const currentBalance = Math.round(currentBalanceRaw * 100) / 100;
+    const budgetConfig = normalizeBudgetConfig({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) });
+    const dashAccountFilter = dashboardFilter === 'total' ? 'ALL' : dashboardFilter;
+    const todayEngineISO = getTodayISO();
+    const currentBalance = calculateTotalBalance(accounts, transactions, budgetConfig.hiddenAccounts, dashAccountFilter, todayEngineISO);
 
     const renderAmount = (val, withSign = false) => {
         if (isPrivacyMode) return '**** €';
@@ -604,22 +612,21 @@ export default function Dashboard({ data, updateData, setView }) {
     };
 
     const getProjectedEndOfMonth = () => {
-        const today = new Date();
-        const lastDayOfMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0); 
+        const [y, m] = todayEngineISO.split('-').map(Number);
+        const endOfMonthISO = toISODate(new Date(y, m, 0));
+        const flows = getSimulatedFutureFlows(
+            scheduled,
+            recurring,
+            budgetConfig.recurringMeta,
+            accounts,
+            budgetConfig.hiddenAccounts,
+            addDaysISO(todayEngineISO, 1),
+            endOfMonthISO,
+            dashAccountFilter
+        );
         let projected = currentBalance;
-        scheduled.forEach(s => {
-            if (s.status === 'pending' && isRelevantItem(s)) {
-                const sDate = new Date(s.date);
-                if (sDate >= today && sDate <= lastDayOfMonth) projected += getFinancialImpact(s);
-            }
-        });
-        recurring.forEach(r => {
-            if (isRelevantItem(r) && r.nextDueDate) {
-                const rDate = new Date(r.nextDueDate);
-                if (rDate >= today && rDate <= lastDayOfMonth) projected += getFinancialImpact(r);
-            }
-        });
-        return projected;
+        flows.forEach(f => { projected += f.impact; });
+        return Math.round(projected * 100) / 100;
     };
     const projectedBalance = getProjectedEndOfMonth();
     const balanceDiff = projectedBalance - currentBalance; 
@@ -627,73 +634,20 @@ export default function Dashboard({ data, updateData, setView }) {
     // --- ALGORITHME DU GRAPHIQUE PREMIUM (30J PASSÉ + AUJOURD'HUI + 30J FUTUR) ---
     const getPremiumSparklineData = () => {
         try {
-            const pastDays = 30;
-            const futureDays = 30;
-            const pastHistory = [];
-            const futureHistory = [];
-
-            // 1. Calcul du passé
-            let tempBalancePast = currentBalance;
-            const dailyChangesPast = {};
-            const relevantTransactions = transactions.filter(t => isRelevantItem(t));
-            
-            relevantTransactions.forEach(t => {
-                const d = new Date(t.date); d.setHours(0,0,0,0);
-                const key = d.getTime();
-                const impact = getFinancialImpact(t);
-                dailyChangesPast[key] = (dailyChangesPast[key] || 0) + impact;
-            });
-            
-            let cursorPast = new Date(); cursorPast.setHours(0,0,0,0); 
-            for (let i = 0; i < pastDays; i++) {
-                pastHistory.unshift(Number(tempBalancePast.toFixed(2)));
-                const key = cursorPast.getTime();
-                tempBalancePast -= (dailyChangesPast[key] || 0);
-                cursorPast.setDate(cursorPast.getDate() - 1);
-            }
-
-            // 2. Calcul du futur (Simulation)
-            let tempBalanceFuture = currentBalance;
-            let cursorFuture = new Date(); cursorFuture.setHours(0,0,0,0);
-            
-            for (let i = 1; i <= futureDays; i++) {
-                cursorFuture.setDate(cursorFuture.getDate() + 1);
-                const checkDate = new Date(cursorFuture);
-                let dailyChange = 0;
-
-                // Ajout des dépenses/revenus planifiés
-                scheduled.forEach(s => {
-                    if (s.status === 'pending' && isRelevantItem(s)) {
-                        const sDate = new Date(s.date);
-                        if (sDate.getFullYear() === checkDate.getFullYear() && sDate.getMonth() === checkDate.getMonth() && sDate.getDate() === checkDate.getDate()) {
-                            dailyChange += getFinancialImpact(s);
-                        }
-                    }
-                });
-
-                // Ajout des dépenses/revenus récurrents
-                recurring.forEach(r => {
-                    if (!isRelevantItem(r)) return;
-                    if (r.endDate && new Date(r.endDate) < checkDate) return;
-                    
-                    const daysInMonth = new Date(checkDate.getFullYear(), checkDate.getMonth() + 1, 0).getDate();
-                    // On gère r.dayOfMonth ou r.day_of_month avec une sécurité
-                    const effectiveDay = Math.min(r.dayOfMonth || r.day_of_month || 1, daysInMonth);
-                    
-                    if (checkDate.getDate() === effectiveDay) {
-                        dailyChange += getFinancialImpact(r);
-                    }
-                });
-
-                tempBalanceFuture += dailyChange;
-                futureHistory.push(Number(tempBalanceFuture.toFixed(2)));
-            }
-
-            return { 
-                past: pastHistory, 
-                current: Number(currentBalance.toFixed(2)), 
-                future: futureHistory 
-            };
+            const pts = buildDashboardSeries(
+                accounts,
+                transactions,
+                scheduled,
+                recurring,
+                budgetConfig.recurringMeta,
+                budgetConfig.hiddenAccounts,
+                30,
+                dashAccountFilter
+            );
+            const past = pts.slice(0, 30).map(p => Number(p.value.toFixed(2)));
+            const current = pts[30] ? Number(pts[30].value.toFixed(2)) : Number(currentBalance.toFixed(2));
+            const future = pts.slice(31).map(p => Number(p.value.toFixed(2)));
+            return { past, current, future };
         } catch (e) { 
             return { past: [0], current: 0, future: [0] }; 
         }
