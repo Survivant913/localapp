@@ -3,7 +3,7 @@ import {
   LayoutDashboard, FolderKanban, Wallet, 
   StickyNote, CheckSquare, Settings, LogOut, X, Coffee, Menu,
   Users, Box, Target, Book, CalendarRange, Clock, Activity,
-  MessageSquare, Search, Bell
+  MessageSquare, Search, Bell, PhoneCall
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -59,6 +59,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
     { id: 'goals', label: 'Objectifs', icon: Target },
     { id: 'habits', label: 'Suivi Habitudes', icon: Activity },
     { id: 'budget', label: 'Budget & Finance', icon: Wallet },
+    { id: 'prospection', label: 'Démarchage', icon: PhoneCall },
     
     // --- AFFICHÉ ---
     { id: 'clients', label: 'Gestion Client', icon: Users },
@@ -80,6 +81,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
       if (item.id === 'chat') return settings?.showChat !== false;
       if (item.id === 'planning') return settings?.showPlanning !== false;
       if (item.id === 'budget') return settings?.showBudget !== false;
+      if (item.id === 'prospection') return settings?.showProspection !== false;
       if (item.id === 'notes') return settings?.showNotesSide !== false;
       if (item.id === 'journal') return settings?.showJournal !== false;
       if (item.id === 'todo') return settings?.showTodo !== false;

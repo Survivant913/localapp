@@ -27,6 +27,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     const [showPlanning, setShowPlanning] = useState(data.settings?.showPlanning ?? true);
 
     const [showBudget, setShowBudget] = useState(data.settings?.showBudget ?? true);
+    const [showProspection, setShowProspection] = useState(data.settings?.showProspection ?? true);
     const [showNotesSide, setShowNotesSide] = useState(data.settings?.showNotesSide ?? true);
     const [showJournal, setShowJournal] = useState(data.settings?.showJournal ?? true);
     const [showTodo, setShowTodo] = useState(data.settings?.showTodo ?? true);
@@ -76,6 +77,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             setShowPlanning(data.settings.showPlanning ?? true);
 
             setShowBudget(data.settings.showBudget ?? true);
+            setShowProspection(data.settings.showProspection ?? true);
             setShowNotesSide(data.settings.showNotesSide ?? true);
             setShowJournal(data.settings.showJournal ?? true);
             setShowTodo(data.settings.showTodo ?? true);
@@ -144,6 +146,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                 showPlanning,
 
                 showBudget,
+                showProspection,
                 showNotesSide,
                 showJournal,
                 showTodo,
@@ -262,6 +265,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                                 { label: 'Objectifs', desc: 'Suivi de vos objectifs', state: showGoals, setter: setShowGoals },
                                 { label: 'Suivi Habitudes', desc: 'Créer et suivre vos habitudes', state: showHabits, setter: setShowHabits },
                                 { label: 'Budget & Finance', desc: 'Trésorerie globale', state: showBudget, setter: setShowBudget },
+                                { label: 'Démarchage', desc: 'Suivi appels & prospection', state: showProspection, setter: setShowProspection },
                                 { label: 'Gestion Client', desc: 'Factures, devis, catalogue', state: showClients, setter: setShowClients },
                                 { label: 'Bloc-notes', desc: 'Prise de notes', state: showNotesSide, setter: setShowNotesSide },
                                 { label: 'Carnet', desc: 'Journal', state: showJournal, setter: setShowJournal },

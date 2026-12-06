@@ -11,6 +11,7 @@ import GlobalSearch from './GlobalSearch';
 
 import ProjectsManager from './ProjectsManager';
 import BudgetManager from './BudgetManager';
+import ProspectionManager from './ProspectionManager';
 import NotesManager from './NotesManager';
 import TodoList from './TodoList';
 import DataSettings from './DataSettings';
@@ -1138,6 +1139,7 @@ export default function App() {
      case 'calendar': return <BudgetManager data={data} updateData={updateData} initialTab="calendar" />;
      case 'projects': return <ProjectsManager data={data} updateData={updateData} />;
      case 'budget': return <BudgetManager data={data} updateData={updateData} />;
+     case 'prospection': return <ProspectionManager currentUser={session?.user} />;
      case 'notes': return <NotesManager data={data} updateData={updateData} />;
      case 'todo': return <TodoList data={data} updateData={updateData} />;
      case 'goals': return <GoalsManager data={data} updateData={updateData} />;
@@ -1152,7 +1154,7 @@ export default function App() {
    }
  };
 
- const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat'; 
+ const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection'; 
 
  return (
    <div className="flex h-screen overflow-hidden bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 font-sans transition-colors duration-200">
