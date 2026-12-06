@@ -252,7 +252,7 @@ export default function BudgetRecurringTab({
                         <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">
                             {type === 'transfer' ? 'Compte source' : 'Compte rattaché'}
                         </label>
-                        <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
+                        <select value={effectiveAccountId} onChange={(e) => setAccountId(e.target.value)} className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
                             {visibleAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                         </select>
                     </div>
@@ -260,7 +260,7 @@ export default function BudgetRecurringTab({
                     {type === 'transfer' && (
                         <div>
                             <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Compte destination</label>
-                            <select value={targetAccountId} onChange={(e) => setTargetAccountId(e.target.value)} className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
+                            <select value={effectiveTargetAccountId} onChange={(e) => setTargetAccountId(e.target.value)} className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
                                 {visibleAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                             </select>
                         </div>

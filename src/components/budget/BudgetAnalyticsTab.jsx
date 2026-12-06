@@ -315,7 +315,7 @@ export default function BudgetAnalyticsTab({
         const visibleIds = new Set(visibleAccounts.map(a => String(a.id)));
         const txInPeriod = (transactions || []).filter(t => {
             const d = toISODate(t.date);
-            if (d < dateStart || d > dateEnd) return false;
+            if (d < dateStart || d > dateEnd || d > today) return false;
             const accId = String(t.accountId || t.account_id || '');
             if (accountFilter === 'ALL') return visibleIds.size === 0 || visibleIds.has(accId);
             return accId === String(accountFilter);

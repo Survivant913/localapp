@@ -208,7 +208,7 @@ export default function BudgetForecastTab({
                     return;
                 }
                 const d = toISODate(t.date);
-                if (d >= debISO && d <= finISO) {
+                if (d >= debISO && d <= finISO && d <= today) {
                     const amt = Number(t.amount) || 0;
                     if (t.type === 'income') ent += amt;
                     else if (t.type === 'expense') sor += amt;
