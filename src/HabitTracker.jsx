@@ -12,6 +12,7 @@ import {
     getHabitDays,
     getHabitImportance,
     isHabitCatchup,
+    getHabitDoneSet,
     computeWeeklySummary,
     calculateHabitStreak,
 } from './utils/habitEngine';
@@ -39,7 +40,12 @@ const Badge = ({ color, text }) => (
 
 const getLocalYYYYMMDD = (dateObj) => toLocalISO(dateObj);
 
-export default function HabitTracker({ }) {
+export default function HabitTracker({ data, updateData }) {
+    const syncAppHabits = (nextHabits) => {
+        if (data && updateData) {
+            updateData({ ...data, habits: nextHabits });
+        }
+    };
     const [activeTab, setActiveTab] = useState('daily'); 
     const [selectedDate, setSelectedDate] = useState(new Date());
     const [statRange, setStatRange] = useState(7); 
@@ -127,8 +133,10 @@ export default function HabitTracker({ }) {
                 // SYNC HISTORY FOR DASHBOARD
                 const targetHabit = habits.find(h => h.id === habitId);
                 if (targetHabit) {
-                    const newHistory = (targetHabit.history || []).filter(d => d !== dateStr);
-                    setHabits(prev => prev.map(h => h.id === habitId ? { ...h, history: newHistory } : h));
+                    const newHistory = (targetHabit.history || []).filter(d => toLocalISO(d) !== dateStr);
+                    const nextHabits = habits.map(h => h.id === habitId ? { ...h, history: newHistory } : h);
+                    setHabits(nextHabits);
+                    syncAppHabits(nextHabits);
                     await supabase.from('habits').update({ history: newHistory }).eq('id', habitId);
                 }
             } else {
@@ -148,8 +156,10 @@ export default function HabitTracker({ }) {
                 // SYNC HISTORY FOR DASHBOARD
                 const targetHabit = habits.find(h => h.id === habitId);
                 if (targetHabit) {
-                    const newHistory = [...new Set([...(targetHabit.history || []), dateStr])];
-                    setHabits(prev => prev.map(h => h.id === habitId ? { ...h, history: newHistory } : h));
+                    const newHistory = [...new Set([...(targetHabit.history || []).map(toLocalISO).filter(Boolean), dateStr])];
+                    const nextHabits = habits.map(h => h.id === habitId ? { ...h, history: newHistory } : h);
+                    setHabits(nextHabits);
+                    syncAppHabits(nextHabits);
                     await supabase.from('habits').update({ history: newHistory }).eq('id', habitId);
                 }
             }
@@ -202,7 +212,9 @@ export default function HabitTracker({ }) {
                 console.error("Erreur mise à jour:", error);
                 alert(`Erreur: ${error.message}`);
             } else if (updatedHab) {
-                setHabits(habits.map(h => h.id === editingHabit.id ? updatedHab : h));
+                const nextHabits = habits.map(h => h.id === editingHabit.id ? updatedHab : h);
+                setHabits(nextHabits);
+                syncAppHabits(nextHabits);
                 setEditingHabit(null); // On sort du mode édition
             }
         } else {
@@ -212,7 +224,9 @@ export default function HabitTracker({ }) {
                 console.error("Erreur ajout habitude:", error);
                 alert(`Erreur: ${error.message}.`);
             } else if (newHab) {
-                setHabits([...habits, newHab]);
+                const nextHabits = [...habits, newHab];
+                setHabits(nextHabits);
+                syncAppHabits(nextHabits);
             }
         }
     };
@@ -227,7 +241,9 @@ export default function HabitTracker({ }) {
         if (!window.confirm("Supprimer DÉFINITIVEMENT cette habitude et tout son historique ?")) return;
         
         // Mise à jour de l'interface immédiatement
-        setHabits(habits.filter(h => h.id !== id));
+        const nextHabits = habits.filter(h => h.id !== id);
+        setHabits(nextHabits);
+        syncAppHabits(nextHabits);
         setLogs(logs.filter(l => l.habit_id !== id)); // On enlève aussi les logs de la mémoire locale
 
         // Suppression en base de données
@@ -239,7 +255,11 @@ export default function HabitTracker({ }) {
     const resetHabitHistory = async (id) => {
         if (!window.confirm("Voulez-vous vraiment remettre l'historique de cette habitude à ZÉRO ? Cela effacera tous les jours cochés, mais l'habitude restera.")) return;
         setLogs(logs.filter(l => l.habit_id !== id));
+        const nextHabits = habits.map(h => h.id === id ? { ...h, history: [] } : h);
+        setHabits(nextHabits);
+        syncAppHabits(nextHabits);
         await supabase.from('habit_logs').delete().eq('habit_id', id);
+        await supabase.from('habits').update({ history: [] }).eq('id', id);
     };
 
     const stats = useMemo(() => {
@@ -257,9 +277,8 @@ export default function HabitTracker({ }) {
         }
 
         const logSetByHabit = {};
-        logs.forEach(l => {
-            if (!logSetByHabit[l.habit_id]) logSetByHabit[l.habit_id] = new Set();
-            logSetByHabit[l.habit_id].add(l.date);
+        habits.forEach(h => {
+            logSetByHabit[h.id] = getHabitDoneSet(h, logs);
         });
 
         let totalGlobalPossible = 0;

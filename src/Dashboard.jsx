@@ -103,10 +103,9 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
     const handleCheck = async (habit) => {
         setAnimatingId(habit.id);
         
-        const now = new Date();
-        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; 
+        const todayStr = toLocalISO(new Date());
         
-        const newHistory = [...(habit.history || []), todayStr];
+        const newHistory = [...new Set([...(habit.history || []).map(toLocalISO).filter(Boolean), todayStr])];
         updateHabit({ ...habit, history: newHistory }); 
 
         try {
@@ -117,8 +116,8 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
             setLocalHabits(prev => {
                 const updated = prev.map(h => h.id === habit.id ? { ...h, history: newHistory } : h);
                 return updated.sort((a, b) => {
-                    const aDone = a.history?.includes(todayStr);
-                    const bDone = b.history?.includes(todayStr);
+                    const aDone = a.history?.some(d => toLocalISO(d) === todayStr);
+                    const bDone = b.history?.some(d => toLocalISO(d) === todayStr);
                     if (aDone === bDone) return 0;
                     return aDone ? 1 : -1;
                 });
@@ -127,10 +126,10 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
         }, 600);
     };
 
-    const todayStr = new Date().toLocaleDateString('fr-CA');
-    const completedCount = localHabits.filter(h => h.history?.includes(todayStr)).length;
+    const todayStr = toLocalISO(new Date());
+    const completedCount = localHabits.filter(h => h.history?.some(d => toLocalISO(d) === todayStr)).length;
     const totalImp = localHabits.reduce((acc, h) => acc + getHabitImportance(h), 0);
-    const completedImp = localHabits.filter(h => h.history?.includes(todayStr)).reduce((acc, h) => acc + getHabitImportance(h), 0);
+    const completedImp = localHabits.filter(h => h.history?.some(d => toLocalISO(d) === todayStr)).reduce((acc, h) => acc + getHabitImportance(h), 0);
     const progress = totalImp > 0 ? (completedImp / totalImp) * 100 : 0;
 
     return createPortal(
@@ -159,7 +158,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
                 {/* Liste des habitudes */}
                 <div className="flex-1 overflow-y-auto p-6 pt-2 space-y-2.5 scrollbar-hide">
                     {localHabits.map((habit) => {
-                        const isDone = habit.history?.includes(todayStr);
+                        const isDone = habit.history?.some(d => toLocalISO(d) === todayStr);
                         const streak = calculateStreak(habit);
                         const isAnimating = animatingId === habit.id;
 
