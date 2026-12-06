@@ -809,7 +809,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
 
         if (item.source === 'PLANIFIÉ') {
             const sched = scheduledList.find(s => String(s.id) === String(item.id));
-            if (!sched) return;
+            if (!sched || sched.status !== 'pending') return;
             const dbReqs = [];
             if (sched.type === 'transfer' && (sched.targetAccountId || sched.target_account_id)) {
                 const srcId = sched.accountId || sched.account_id;
@@ -846,7 +846,9 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             }
             const meta = budgetConfig.recurringMeta?.[rec.id] || {};
             const periodicity = meta.periodicity || { type: 'months', interval: 1, dayOfMonth: rec.dayOfMonth || rec.day_of_month || 1 };
-            const nextDateISO = calculateNextOccurrence(toISODate(rec.nextDueDate || rec.next_due_date || getTodayISO()), periodicity);
+            const curNext = toISODate(rec.nextDueDate || rec.next_due_date || getTodayISO());
+            const baseDate = item.date && item.date > curNext ? item.date : curNext;
+            const nextDateISO = calculateNextOccurrence(baseDate, periodicity);
             const nextDueFull = `${nextDateISO}T12:00:00.000Z`;
             dbReqs.push({ table: 'recurring', id: rec.id, data: { next_due_date: nextDueFull, account_id: rec.accountId || rec.account_id }, action: 'update' });
             const nextRecurring = recurringList.map(r => String(r.id) === String(rec.id) ? { ...r, nextDueDate: nextDueFull, next_due_date: nextDueFull } : r);
