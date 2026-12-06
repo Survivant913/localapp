@@ -721,6 +721,14 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             const t1 = { id: baseId, amount: parsedAmt, date: isoDate, archived: false, category: txCat, type: 'expense', description: `Virement vers ${targetName} : ${txDesc}`, accountId };
             const t2 = { id: baseId + 1, amount: parsedAmt, date: isoDate, archived: false, category: txCat, type: 'income', description: `Virement reçu de ${sourceName} : ${txDesc}`, accountId: tgtId };
             newTransactions.push(t1, t2);
+            dbActionData = {
+                table: 'transactions',
+                data: [
+                    { ...t1, account_id: t1.accountId },
+                    { ...t2, account_id: t2.accountId },
+                ],
+                action: 'insert',
+            };
         } else {
             const t = { id: baseId, amount: parsedAmt, date: isoDate, archived: false, category: txCat, type: txType, description: txDesc, accountId };
             newTransactions.push(t);

@@ -817,30 +817,25 @@ export default function App() {
      const defaultAccountId = validAccounts.length > 0 ? validAccounts[0].id : 'offline-account';
      const existingTransactions = transactions || [];
 
-     const isDuplicate = (desc, amount, dateStr) => {
+     const isDuplicate = (desc, amount, dateStr, accId = null) => {
          const targetDate = parseLocalDate(dateStr);
-         const inDB = existingTransactions.some(t => {
+         const matchesRow = (t) => {
              const tDate = parseLocalDate(t.date);
-             return t.description === desc && 
+             const descMatch = t.description === desc || (desc && t.description && t.description.endsWith(` : ${desc}`));
+             const accMatch = !accId || String(t.account_id || t.accountId) === String(accId);
+             return descMatch &&
+                    accMatch &&
                     Math.abs(parseFloat(t.amount) - parseFloat(amount)) < 0.01 &&
                     tDate.getFullYear() === targetDate.getFullYear() &&
                     tDate.getMonth() === targetDate.getMonth() &&
                     tDate.getDate() === targetDate.getDate();
-         });
-         const inQueue = newDBTransactions.some(t => {
-             const tDate = parseLocalDate(t.date);
-             return t.description === desc && 
-                    Math.abs(parseFloat(t.amount) - parseFloat(amount)) < 0.01 &&
-                    tDate.getFullYear() === targetDate.getFullYear() &&
-                    tDate.getMonth() === targetDate.getMonth() &&
-                    tDate.getDate() === targetDate.getDate();
-         });
-         return inDB || inQueue;
+         };
+         return existingTransactions.some(matchesRow) || newDBTransactions.some(matchesRow);
      };
 
      (scheduled || []).forEach(s => {
          if (s.status === 'pending' && isDatePastOrToday(s.date)) {
-             if (!isDuplicate(s.description, s.amount, s.date)) {
+             if (!isDuplicate(s.description, s.amount, s.date, s.account_id)) {
                  const baseId = Date.now() + Math.floor(Math.random() * 1000000);
                  const accId = validAccounts.find(a => a.id === s.account_id) ? s.account_id : s.account_id;
                  const common = { id: baseId, user_id: userId, amount: s.amount, date: s.date, archived: false, type: s.type, description: s.description, account_id: accId, category: s.category || 'autre' };
@@ -882,7 +877,8 @@ export default function App() {
          }
          let loopSafety = 0;
          while (isDatePastOrToday(tempR.next_due_date) && loopSafety < 60) {
-             if (!isDuplicate(tempR.description, tempR.amount, tempR.next_due_date)) {
+             if (tempR.end_date && toISODate(tempR.next_due_date) > toISODate(tempR.end_date)) break;
+             if (!isDuplicate(tempR.description, tempR.amount, tempR.next_due_date, tempR.account_id)) {
                  const baseId = Date.now() + Math.floor(Math.random() * 1000000) + loopSafety * 10;
                  const accId = validAccounts.find(a => a.id === tempR.account_id) ? tempR.account_id : (tempR.account_id || defaultAccountId);
                  const common = { id: baseId, user_id: userId, amount: tempR.amount, date: tempR.next_due_date, archived: false, type: tempR.type, description: tempR.description, account_id: accId, category: tempR.category || 'autre' };
@@ -892,10 +888,10 @@ export default function App() {
                  } else { newDBTransactions.push(common); }
              }
              const nextIso = calculateNextOccurrence(toISODate(tempR.next_due_date), periodicity);
-             if (tempR.end_date && toISODate(tempR.end_date) < nextIso) break;
              tempR.next_due_date = `${nextIso}T12:00:00.000Z`;
              hasChanged = true;
              loopSafety++;
+             if (tempR.end_date && toISODate(tempR.end_date) < nextIso) break;
          }
          if (hasChanged) updatedDBRecurring.push(tempR);
      });
@@ -985,10 +981,14 @@ export default function App() {
      try {
        if (action === 'insert' && table && payload) {
            const { data: { session } } = await supabase.auth.getSession();
-             const insertPayload = { ...payload }; delete insertPayload.accountId; delete insertPayload.targetAccountId; delete insertPayload.listId; delete insertPayload.linkedProjectId;
-             if (table === 'account_shares') insertPayload.owner_id = session?.user?.id;
-             else if (table !== 'journal_shares' && table !== 'todo_list_shares') insertPayload.user_id = session?.user?.id;
-           if (table === 'todos' && (insertPayload.list_id === 'default' || !insertPayload.list_id)) {
+           const sanitize = (item) => {
+               const copy = { ...item }; delete copy.accountId; delete copy.targetAccountId; delete copy.listId; delete copy.linkedProjectId;
+               if (table === 'account_shares') copy.owner_id = session?.user?.id;
+               else if (table !== 'journal_shares' && table !== 'todo_list_shares') copy.user_id = session?.user?.id;
+               return copy;
+           };
+           const insertPayload = Array.isArray(payload) ? payload.map(sanitize) : sanitize(payload);
+           if (!Array.isArray(insertPayload) && table === 'todos' && (insertPayload.list_id === 'default' || !insertPayload.list_id)) {
                insertPayload.list_id = 'default';
                try {
                    await supabase.from('todo_lists').upsert(
