@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
+import { calculateNextOccurrence, toISODate } from './utils/budgetEngine';
 import Login from './Login';
 import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
@@ -855,25 +856,31 @@ export default function App() {
      });
 
      (recurring || []).forEach(r => {
+         const recMeta = profile?.settings?.recurringMeta?.[r.id];
+         if (recMeta?.paused) return;
+         const periodicity = recMeta?.periodicity || {
+             type: 'months',
+             interval: 1,
+             dayOfMonth: r.day_of_month || 1
+         };
          let hasChanged = false;
          let tempR = { ...r };
          if (!tempR.next_due_date) {
              const d = new Date(); 
              const currentMonthMaxDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-             const safeDay = Math.min(tempR.day_of_month, currentMonthMaxDays);
+             const safeDay = Math.min(tempR.day_of_month || 1, currentMonthMaxDays);
+             d.setHours(12, 0, 0, 0);
              d.setDate(safeDay);
              if (d < new Date()) {
-                 d.setMonth(d.getMonth() + 1);
-                 const nextMonthMaxDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-                 const safeNextDay = Math.min(tempR.day_of_month, nextMonthMaxDays);
-                 d.setDate(safeNextDay);
+                 const nextIso = calculateNextOccurrence(toISODate(d), periodicity);
+                 tempR.next_due_date = `${nextIso}T12:00:00.000Z`;
+             } else {
+                 tempR.next_due_date = d.toISOString();
              }
-             tempR.next_due_date = d.toISOString();
              hasChanged = true;
          }
          let loopSafety = 0;
-         while (isDatePastOrToday(tempR.next_due_date) && loopSafety < 12) {
-             const nextDueObj = parseLocalDate(tempR.next_due_date);
+         while (isDatePastOrToday(tempR.next_due_date) && loopSafety < 60) {
              if (!isDuplicate(tempR.description, tempR.amount, tempR.next_due_date)) {
                  const baseId = Date.now() + Math.floor(Math.random() * 1000000) + loopSafety * 10;
                  const accId = validAccounts.find(a => a.id === tempR.account_id) ? tempR.account_id : (tempR.account_id || defaultAccountId);
@@ -883,14 +890,9 @@ export default function App() {
                      newDBTransactions.push({ ...common, id: baseId + 1, type: 'income', description: `Virement reçu (Rec.) : ${tempR.description}`, account_id: tempR.target_account_id });
                  } else { newDBTransactions.push(common); }
              }
-             let nextMonth = nextDueObj.getMonth() + 1;
-             let nextYear = nextDueObj.getFullYear();
-             if (nextMonth > 11) { nextMonth = 0; nextYear++; }
-             const daysInNextMonth = new Date(nextYear, nextMonth + 1, 0).getDate();
-             const targetDay = Math.min(tempR.day_of_month, daysInNextMonth);
-             const newDate = new Date(nextYear, nextMonth, targetDay);
-             if (tempR.end_date && parseLocalDate(tempR.end_date) < newDate) break;
-             tempR.next_due_date = newDate.toISOString();
+             const nextIso = calculateNextOccurrence(toISODate(tempR.next_due_date), periodicity);
+             if (tempR.end_date && toISODate(tempR.end_date) < nextIso) break;
+             tempR.next_due_date = `${nextIso}T12:00:00.000Z`;
              hasChanged = true;
              loopSafety++;
          }
@@ -908,9 +910,13 @@ export default function App() {
          syncAsync();
      }
 
-     const mappedTransactions = (transactions || []).map(t => ({ ...t, accountId: t.account_id }));
-     const mappedRecurring = (recurring || []).map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
-     const mappedScheduled = (scheduled || []).map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
+     const mergedTransactions = [...(transactions || []), ...newDBTransactions];
+     const mergedRecurring = (recurring || []).map(r => updatedDBRecurring.find(ur => ur.id === r.id) || r);
+     const mergedScheduled = (scheduled || []).map(s => updatedDBScheduled.find(us => us.id === s.id) || s);
+
+     const mappedTransactions = mergedTransactions.map(t => ({ ...t, accountId: t.account_id }));
+     const mappedRecurring = mergedRecurring.map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
+     const mappedScheduled = mergedScheduled.map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
      const mappedPlannerItems = (plannerItems || []).map(i => ({ ...i, targetAccountId: i.target_account_id }));
      const plannerBases = {}; (safetyBases || []).forEach(b => plannerBases[b.account_id] = b.amount);
      const mappedProjects = (projects || []).map(p => ({ ...p, linkedAccountId: p.linked_account_id, notes: p.internal_notes || '' }));

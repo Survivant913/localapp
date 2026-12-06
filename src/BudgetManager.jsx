@@ -5,6 +5,19 @@ import {
     Edit, CheckCircle2, X, Repeat, CalendarClock, List, Archive, AlertCircle, ArrowRightLeft,
     PieChart, Home, Navigation, Heart, Coffee, Laptop, Building, MoreHorizontal, Battery, ArrowDownCircle, ArrowUpCircle, Users, Eye, EyeOff, Calendar } from 'lucide-react';
 import CalendarView from './CalendarView';
+import {
+    normalizeBudgetConfig,
+    calculateNextOccurrence,
+    getTodayISO,
+    toISODate,
+} from './utils/budgetEngine';
+import BudgetDashboardTab from './components/budget/BudgetDashboardTab';
+import BudgetTransactionsTab from './components/budget/BudgetTransactionsTab';
+import BudgetAnalyticsTab from './components/budget/BudgetAnalyticsTab';
+import BudgetForecastTab from './components/budget/BudgetForecastTab';
+import BudgetPlannerTab from './components/budget/BudgetPlannerTab';
+import BudgetRecurringTab from './components/budget/BudgetRecurringTab';
+import BudgetDebtsTab from './components/budget/BudgetDebtsTab';
 
 const CATEGORIES = [
     { id: 'alim', label: 'Alimentation & Courses', icon: ShoppingCart, color: 'text-orange-500 bg-orange-100 dark:bg-orange-900/30', hex: '#f97316' },
@@ -69,6 +82,24 @@ export default function BudgetManager({ data, updateData, initialTab }) {
 
     const [statsPeriod, setStatsPeriod] = useState(30);
     const [statsAccountId, setStatsAccountId] = useState('total');
+    const [tagFilter, setTagFilter] = useState('');
+
+    const budgetConfig = useMemo(
+        () => normalizeBudgetConfig(data?.profile?.settings || data?.settings || {}),
+        [data?.profile?.settings, data?.settings]
+    );
+
+    const updateBudgetSettings = (patch) => {
+        const mergedSettings = {
+            ...(data?.profile?.settings || data?.settings || {}),
+            ...patch,
+        };
+        updateData({
+            ...data,
+            settings: mergedSettings,
+            profile: { ...(data?.profile || {}), settings: mergedSettings },
+        });
+    };
 
     useEffect(() => {
         const val = planner.safetyBases?.[plannerTargetId] || 0;
@@ -675,6 +706,190 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         });
     };
 
+    const handleAddTxFromTab = ({ type: txType, accountId, targetAccountId: tgtId, category: txCat, description: txDesc, amount: txAmt, date: txDate }) => {
+        const parsedAmt = parseAmount(txAmt);
+        if (!parsedAmt || !txDesc) return;
+        const isoDate = txDate ? `${txDate}T12:00:00.000Z` : getNoonDate();
+        const baseId = Date.now();
+        let newTransactions = [];
+        let dbActionData = null;
+
+        if (txType === 'transfer') {
+            if (String(accountId) === String(tgtId)) { alert("Veuillez sélectionner deux comptes différents pour un virement."); return; }
+            const sourceName = accounts.find(a => String(a.id) === String(accountId))?.name || 'Source';
+            const targetName = accounts.find(a => String(a.id) === String(tgtId))?.name || 'Cible';
+            const t1 = { id: baseId, amount: parsedAmt, date: isoDate, archived: false, category: txCat, type: 'expense', description: `Virement vers ${targetName} : ${txDesc}`, accountId };
+            const t2 = { id: baseId + 1, amount: parsedAmt, date: isoDate, archived: false, category: txCat, type: 'income', description: `Virement reçu de ${sourceName} : ${txDesc}`, accountId: tgtId };
+            newTransactions.push(t1, t2);
+        } else {
+            const t = { id: baseId, amount: parsedAmt, date: isoDate, archived: false, category: txCat, type: txType, description: txDesc, accountId };
+            newTransactions.push(t);
+            dbActionData = { table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' };
+        }
+        updateData(
+            { ...data, budget: { ...budgetData, transactions: [...newTransactions, ...transactionsList] } },
+            dbActionData
+        );
+    };
+
+    const handleAddScheduledFromTab = ({ type: scType, accountId, targetAccountId: tgtId, category: scCat, description: scDesc, amount: scAmt, date: scDate }) => {
+        const parsedAmt = parseAmount(scAmt);
+        if (!parsedAmt || !scDesc || !scDate) return;
+        if (scType === 'transfer' && String(accountId) === String(tgtId)) {
+            alert("Veuillez sélectionner deux comptes différents pour un virement.");
+            return;
+        }
+        const newSch = {
+            id: Date.now(),
+            type: scType,
+            amount: parsedAmt,
+            description: scDesc,
+            category: scCat,
+            date: scDate,
+            status: 'pending',
+            accountId,
+            targetAccountId: scType === 'transfer' ? tgtId : null,
+            target_account_id: scType === 'transfer' ? tgtId : null,
+        };
+        updateData(
+            { ...data, budget: { ...budgetData, scheduled: [...scheduledList, newSch].sort((a, b) => new Date(a.date) - new Date(b.date)) } },
+            { table: 'scheduled', data: { ...newSch, account_id: newSch.accountId, target_account_id: newSch.targetAccountId }, action: 'insert' }
+        );
+    };
+
+    const handleValidateFutureItem = (item) => {
+        const todayISO = `${getTodayISO()}T12:00:00.000Z`;
+        const baseId = Date.now();
+        const amt = Number(item.amount) || 0;
+        let createdTx = [];
+        let dbReq = null;
+
+        if (item.source === 'PLANIFIÉ') {
+            const sched = scheduledList.find(s => String(s.id) === String(item.id));
+            if (!sched) return;
+            if (sched.type === 'transfer' && (sched.targetAccountId || sched.target_account_id)) {
+                const srcId = sched.accountId || sched.account_id;
+                const dstId = sched.targetAccountId || sched.target_account_id;
+                const srcName = accounts.find(a => String(a.id) === String(srcId))?.name || 'Source';
+                const dstName = accounts.find(a => String(a.id) === String(dstId))?.name || 'Cible';
+                createdTx.push(
+                    { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement vers ${dstName} : ${sched.description}`, accountId: srcId, category: sched.category || 'autre' },
+                    { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu de ${srcName} : ${sched.description}`, accountId: dstId, category: sched.category || 'autre' }
+                );
+            } else {
+                const t = { id: baseId, amount: amt, date: todayISO, archived: false, type: sched.type, description: sched.description, accountId: sched.accountId || sched.account_id, category: sched.category || 'autre' };
+                createdTx.push(t);
+                dbReq = { table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' };
+            }
+            const nextScheduled = scheduledList.map(s => String(s.id) === String(sched.id) ? { ...s, status: 'executed' } : s);
+            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], scheduled: nextScheduled } }, dbReq);
+        } else {
+            const rec = recurringList.find(r => String(r.id) === String(item.id));
+            if (!rec) return;
+            if (rec.type === 'transfer' && (rec.targetAccountId || rec.target_account_id)) {
+                const srcId = rec.accountId || rec.account_id;
+                const dstId = rec.targetAccountId || rec.target_account_id;
+                createdTx.push(
+                    { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement (Rec.) : ${rec.description}`, accountId: srcId, category: rec.category || 'autre' },
+                    { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu (Rec.) : ${rec.description}`, accountId: dstId, category: rec.category || 'autre' }
+                );
+            } else {
+                const t = { id: baseId, amount: amt, date: todayISO, archived: false, type: rec.type, description: rec.description, accountId: rec.accountId || rec.account_id, category: rec.category || 'autre' };
+                createdTx.push(t);
+                dbReq = { table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' };
+            }
+            const meta = budgetConfig.recurringMeta?.[rec.id] || {};
+            const periodicity = meta.periodicity || { type: 'months', interval: 1, dayOfMonth: rec.dayOfMonth || rec.day_of_month || 1 };
+            const nextDateISO = calculateNextOccurrence(toISODate(rec.nextDueDate || rec.next_due_date || getTodayISO()), periodicity);
+            const nextRecurring = recurringList.map(r => String(r.id) === String(rec.id) ? { ...r, nextDueDate: `${nextDateISO}T12:00:00.000Z`, next_due_date: `${nextDateISO}T12:00:00.000Z` } : r);
+            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], recurring: nextRecurring } }, dbReq);
+        }
+    };
+
+    const handleAddPlannerItemFromTab = ({ name: pName, cost: pCost, targetAccountId: pAccId, category: pCat }) => {
+        const parsed = parseAmount(pCost);
+        if (!pName || !parsed || !pAccId) return;
+        const newItem = { id: Date.now(), name: pName, cost: parsed, targetAccountId: pAccId };
+        const mergedSettings = {
+            ...(data?.profile?.settings || data?.settings || {}),
+            plannerCategories: {
+                ...((data?.profile?.settings || data?.settings || {})?.plannerCategories || {}),
+                [newItem.id]: pCat || 'Autre dépense',
+            },
+        };
+        updateData(
+            {
+                ...data,
+                settings: mergedSettings,
+                profile: { ...(data?.profile || {}), settings: mergedSettings },
+                budget: { ...budgetData, planner: { ...planner, items: [...(planner.items || []), newItem] } },
+            },
+            { table: 'planner_items', data: { ...newItem, target_account_id: newItem.targetAccountId }, action: 'insert' }
+        );
+    };
+
+    const handleSaveSafetyBaseFromTab = (accId, val) => {
+        const newBases = { ...planner.safetyBases, [accId]: parseAmount(val) || 0 };
+        updateData({ ...data, budget: { ...budgetData, planner: { ...planner, safetyBases: newBases } } });
+    };
+
+    const handleAddRecurringFromTab = ({ type: rType, accountId: rAccId, targetAccountId: rTargetId, category: rCat, description: rDesc, amount: rAmt, dayOfMonth: rDay, endDate: rEnd, nextDueDate: rNext, periodicity }) => {
+        const parsedAmt = parseAmount(rAmt);
+        if (!parsedAmt || !rDesc) return;
+        const newRec = {
+            id: Date.now(),
+            type: rType,
+            amount: parsedAmt,
+            description: rDesc,
+            category: rCat,
+            dayOfMonth: rDay || 1,
+            endDate: rEnd || null,
+            accountId: rAccId,
+            targetAccountId: rTargetId || null,
+            target_account_id: rTargetId || null,
+            nextDueDate: rNext,
+        };
+        const mergedMeta = {
+            ...((data?.profile?.settings || data?.settings || {})?.recurringMeta || {}),
+            [newRec.id]: { paused: false, periodicity },
+        };
+        const mergedSettings = {
+            ...(data?.profile?.settings || data?.settings || {}),
+            recurringMeta: mergedMeta,
+        };
+        updateData(
+            {
+                ...data,
+                settings: mergedSettings,
+                profile: { ...(data?.profile || {}), settings: mergedSettings },
+                budget: { ...budgetData, recurring: [...recurringList, newRec] },
+            },
+            { table: 'recurring', data: { ...newRec, account_id: newRec.accountId, target_account_id: newRec.targetAccountId, day_of_month: newRec.dayOfMonth, end_date: newRec.endDate, next_due_date: newRec.nextDueDate }, action: 'insert' }
+        );
+    };
+
+    const handleUpdateRecurringAmount = (id, newAmount) => {
+        const parsed = parseAmount(newAmount);
+        if (!parsed || parsed <= 0) return;
+        const target = recurringList.find(r => String(r.id) === String(id));
+        const nextRecurring = recurringList.map(r => String(r.id) === String(id) ? { ...r, amount: parsed } : r);
+        updateData(
+            { ...data, budget: { ...budgetData, recurring: nextRecurring } },
+            { table: 'recurring', id, data: { amount: parsed, account_id: target?.accountId || target?.account_id }, action: 'update' }
+        );
+    };
+
+    const handleTogglePauseRecurring = (id) => {
+        const currentMeta = budgetConfig.recurringMeta || {};
+        const prev = currentMeta[id] || {};
+        updateBudgetSettings({
+            recurringMeta: {
+                ...currentMeta,
+                [id]: { ...prev, paused: !prev.paused },
+            },
+        });
+    };
+
     const leaveAccount = (accId) => {
         const share = data.account_shares?.find(s => String(s.account_id) === String(accId) && s.user_email?.toLowerCase() === data.profile?.email?.toLowerCase());
         if (share) {
@@ -730,156 +945,56 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             <div className="bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
                 <div className="flex border-b border-zinc-200 dark:border-zinc-800 overflow-x-auto bg-zinc-50 dark:bg-[#09090b] p-1 gap-1">
                     <button onClick={() => setActiveTab('dashboard')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${activeTab === 'dashboard' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}>Vue d'ensemble</button>
+                    <button onClick={() => setActiveTab('transactions')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'transactions' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><List size={15} /> Transactions</button>
                     <button onClick={() => setActiveTab('accounts')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'accounts' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><CreditCard size={15} /> Comptes</button>
                     <button onClick={() => setActiveTab('planner')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'planner' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><PiggyBank size={15} /> Planificateur</button>
                     <button onClick={() => setActiveTab('analytics')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'analytics' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><PieChart size={15} /> Analyses</button>
                     <button onClick={() => setActiveTab('forecast')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'forecast' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><LineChart size={15} /> Prévisions</button>
+                    <button onClick={() => setActiveTab('recurring')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'recurring' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><Repeat size={15} /> Charges fixes</button>
+                    <button onClick={() => setActiveTab('debts')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'debts' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><ShieldCheck size={15} /> Dettes & 3X</button>
                     <button onClick={() => setActiveTab('calendar')} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-2 transition-all ${activeTab === 'calendar' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}><Calendar size={15} /> Calendrier</button>
-                    <button onClick={() => {setActiveTab('add-transaction'); setType('expense')}} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${activeTab === 'add-transaction' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}>+ Transaction</button>
-                    <button onClick={() => {setActiveTab('add-scheduled'); setType('expense')}} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${activeTab === 'add-scheduled' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}>+ Planifié</button>
-                    <button onClick={() => {setActiveTab('add-recurring'); setType('expense')}} className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${activeTab === 'add-recurring' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}>+ Récurrent</button>
                 </div>
 
                 {/* 3. CONTENU DYNAMIQUE DES ONGLETS */}
 
-                {/* --- VUE D'ENSEMBLE --- */}
+                {/* --- VUE D'ENSEMBLE (01 // DASHBOARD) --- */}
                 {activeTab === 'dashboard' && (
                     <div className="p-6">
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                            {/* COLONNE GAUCHE */}
-                            <div className="space-y-6">
-                                {/* RÉCURRENTS */}
-                                <div className="bg-zinc-50 dark:bg-[#09090b] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                                    <h3 className="font-bold text-zinc-900 dark:text-white mb-4 flex items-center gap-2 text-sm uppercase tracking-wider">
-                                        <Repeat size={16} className="text-zinc-500"/> Récurrent (Mensuel)
-                                    </h3>
-                                    {(!recurringList || recurringList.length === 0) && (
-                                        <p className="text-gray-400 text-sm text-center py-4">Rien de récurrent.</p>
-                                    )}
-                                    <ul className="space-y-3">
-                                        {recurringList.map(r => {
-                                            const catDef = CATEGORIES.find(c => c.id === r.category) || CATEGORIES.find(c => c.id === 'autre');
-                                            const CatIcon = catDef.icon;
-                                            return (
-                                            <li key={r.id} className="flex justify-between items-center text-sm p-3 bg-gray-50 dark:bg-zinc-800 rounded-lg">
-                                                <div className="flex items-center gap-3">
-                                                    <div className={`p-1.5 rounded-full ${r.type === 'income' ? 'bg-green-100 text-green-600' : r.type === 'transfer' ? 'bg-blue-100 text-blue-600' : 'bg-red-100 text-red-600'}`}>
-                                                        {r.type === 'income' ? <TrendingUp size={14}/> : r.type === 'transfer' ? <ArrowRightLeft size={14}/> : <TrendingDown size={14}/>}
-                                                    </div>
-                                                    <div>
-                                                        <span className="font-medium text-gray-700 dark:text-gray-200">{r.description}</span>
-                                                        <div className="flex flex-col">
-                                                            <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                                                                <CatIcon size={10}/> Le {r.dayOfMonth} du mois
-                                                            </span>
-                                                            {r.endDate && <span className="text-[10px] text-orange-500">Jusqu'au {new Date(r.endDate).toLocaleDateString()}</span>}
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div className="flex items-center gap-3">
-                                                    <span className="font-bold text-gray-700 dark:text-gray-200">{formatCurrency(parseFloat(r.amount))}</span>
-                                                    <button onClick={() => deleteItem('recurring', r.id)} className="text-gray-300 hover:text-red-500"><Trash2 size={14}/></button>
-                                                </div>
-                                            </li>
-                                        )})}
-                                    </ul>
-                                </div>
+                        <BudgetDashboardTab
+                            accounts={accounts}
+                            transactions={transactionsList}
+                            scheduled={scheduledList}
+                            recurring={recurringList}
+                            safetyBases={planner.safetyBases}
+                            budgetConfig={budgetConfig}
+                            onUpdateSettings={updateBudgetSettings}
+                            onValidateFutureItem={handleValidateFutureItem}
+                            onNavigateTab={setActiveTab}
+                            onSelectTag={(tag) => {
+                                setTagFilter(tag);
+                                setActiveTab('transactions');
+                            }}
+                        />
+                    </div>
+                )}
 
-                                {/* PLANIFIÉS */}
-                                <div className="bg-zinc-50 dark:bg-[#09090b] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                                    <h3 className="font-bold text-zinc-900 dark:text-white mb-4 flex items-center gap-2 text-sm uppercase tracking-wider">
-                                        <CalendarClock size={16} className="text-zinc-500"/> Planifié (Futur)
-                                    </h3>
-                                    {(!visibleScheduled || visibleScheduled.length === 0) && (
-                                        <p className="text-gray-400 text-sm text-center py-4">Rien de prévu.</p>
-                                    )}
-                                    <ul className="space-y-3">
-                                        {visibleScheduled.map(s => {
-                                            const catDef = CATEGORIES.find(c => c.id === s.category) || CATEGORIES.find(c => c.id === 'autre');
-                                            const CatIcon = catDef.icon;
-                                            return (
-                                            <li key={s.id} className="flex justify-between items-center text-sm p-3 bg-gray-50 dark:bg-zinc-800 rounded-lg">
-                                                <div className="flex items-center gap-3">
-                                                    <div className={`p-1.5 rounded-full ${s.type === 'income' ? 'bg-green-100 text-green-600' : s.type === 'transfer' ? 'bg-blue-100 text-blue-600' : 'bg-red-100 text-red-600'}`}>
-                                                        {s.type === 'income' ? <TrendingUp size={14}/> : s.type === 'transfer' ? <ArrowRightLeft size={14}/> : <TrendingDown size={14}/>}
-                                                    </div>
-                                                    <div>
-                                                        <span className="font-medium text-gray-700 dark:text-gray-200">{s.description}</span>
-                                                        <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                                                            <CatIcon size={10}/> {parseLocalDate(s.date).toLocaleDateString()}
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                                <div className="flex items-center gap-3">
-                                                    <span className="font-bold text-gray-700 dark:text-gray-200">{formatCurrency(parseFloat(s.amount))}</span>
-                                                    <button onClick={() => deleteItem('scheduled', s.id)} className="text-gray-300 hover:text-red-500"><Trash2 size={14}/></button>
-                                                </div>
-                                            </li>
-                                        )})}
-                                    </ul>
-                                </div>
-                            </div>
-
-                            {/* COLONNE DROITE : Historique */}
-                            <div className="bg-zinc-50 dark:bg-[#09090b] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 h-fit">
-                                <div className="flex justify-between items-center mb-4">
-                                    <h3 className="font-bold text-zinc-900 dark:text-white flex items-center gap-2 text-sm uppercase tracking-wider">
-                                        <List size={16} className="text-zinc-500"/> Historique
-                                    </h3>
-                                    <button onClick={() => { setShowArchived(!showArchived); setHistoryLimit(5); }} className={`text-xs font-mono px-2.5 py-1 rounded-lg border transition-colors ${showArchived ? 'bg-zinc-900 text-white dark:bg-white dark:text-[#09090b] border-transparent' : 'bg-white text-zinc-600 border-zinc-200 dark:bg-[#111113] dark:border-zinc-800 dark:text-zinc-400'}`}>
-                                        {showArchived ? 'Masquer archives' : 'Voir archives'}
-                                    </button>
-                                </div>
-                                
-                                {(!transactionsList || transactionsList.length === 0) && (
-                                    <p className="text-gray-400 text-sm text-center py-4">Aucune transaction.</p>
-                                )}
-
-                                <div className="max-h-[500px] overflow-y-auto pr-2 custom-scrollbar">
-                                    <ul className="space-y-3 mb-4">
-                                        {displayedTransactions.map(t => {
-                                            const catDef = CATEGORIES.find(c => c.id === t.category) || CATEGORIES.find(c => c.id === 'autre');
-                                            const CatIcon = catDef.icon;
-                                            return (
-                                            <li key={t.id} className={`flex justify-between items-center p-3 border-b border-gray-50 dark:border-zinc-800 last:border-0 ${t.archived ? 'opacity-50 grayscale' : ''}`}>
-                                                <div className="flex items-center gap-3">
-                                                    <div className={`p-2 rounded-full ${catDef.color}`}>
-                                                        <CatIcon size={14} />
-                                                    </div>
-                                                    <div>
-                                                        <span className="block font-medium text-gray-700 dark:text-gray-200 text-sm">{t.description} {t.archived && '(Archivé)'}</span>
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="text-xs text-gray-400">{parseLocalDate(t.date).toLocaleDateString()}</span>
-                                                            <span className="text-[10px] px-1.5 py-0.5 bg-gray-100 dark:bg-zinc-800 rounded text-gray-500 dark:text-gray-400">{accounts.find(a => a.id === t.accountId)?.name || 'Compte Inconnu'}</span>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div className="flex items-center gap-3">
-                                                    <span className={`font-bold text-sm ${t.type === 'income' ? 'text-green-600' : 'text-red-600'}`}>{t.type === 'income' ? '+' : '-'}{formatCurrency(parseFloat(t.amount))}</span>
-                                                    <div className="flex gap-1">
-                                                        <button onClick={() => archiveTransaction(t.id)} className="text-gray-400 hover:text-zinc-900 dark:text-white p-1" title={t.archived ? "Désarchiver" : "Archiver"}><Archive size={14}/></button>
-                                                        <button onClick={() => deleteItem('transactions', t.id)} className="text-gray-200 hover:text-red-400 p-1"><Trash2 size={14}/></button>
-                                                    </div>
-                                                </div>
-                                            </li>
-                                        )})}
-                                    </ul>
-                                </div>
-
-                                <div className="flex gap-2 mt-2">
-                                    {visibleTransactions.length > historyLimit && (
-                                        <button onClick={() => setHistoryLimit(prev => prev + 5)} className="flex-1 py-2 text-xs font-medium text-gray-500 hover:text-blue-600 hover:bg-gray-50 dark:hover:bg-zinc-800/50 rounded-lg transition-colors border border-dashed border-gray-200 dark:border-zinc-800">
-                                            Voir plus ({visibleTransactions.length - historyLimit} restantes)
-                                        </button>
-                                    )}
-                                    {historyLimit > 5 && (
-                                        <button onClick={() => setHistoryLimit(prev => Math.max(5, prev - 5))} className="flex-1 py-2 text-xs font-medium text-gray-500 hover:text-orange-600 hover:bg-orange-50 dark:hover:bg-zinc-800/50 rounded-lg transition-colors border border-dashed border-gray-200 dark:border-zinc-800">
-                                            Voir moins
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
+                {/* --- TRANSACTIONS (02 // TRANSACTIONS) --- */}
+                {activeTab === 'transactions' && (
+                    <div className="p-6">
+                        <BudgetTransactionsTab
+                            accounts={accounts}
+                            transactions={transactionsList}
+                            scheduled={scheduledList}
+                            budgetConfig={budgetConfig}
+                            initialTagFilter={tagFilter}
+                            onClearTagFilter={() => setTagFilter('')}
+                            onAddTransaction={handleAddTxFromTab}
+                            onAddScheduled={handleAddScheduledFromTab}
+                            onDeleteTransaction={(id) => deleteItem('transactions', id)}
+                            onArchiveTransaction={archiveTransaction}
+                            onDeleteScheduled={(id) => deleteItem('scheduled', id)}
+                            onValidateScheduled={(s) => handleValidateFutureItem({ ...s, source: 'PLANIFIÉ' })}
+                        />
                     </div>
                 )}
 
@@ -928,320 +1043,86 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                     </div>
                 )}
 
-                {/* --- PLANIFICATEUR --- */}
+                {/* --- PLANIFICATEUR (05 // PLANIFICATEUR) --- */}
                 {activeTab === 'planner' && (
-                    <div className="p-6 bg-zinc-50 dark:bg-[#09090b]">
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                            <div className="space-y-6 lg:col-span-1">
-                                <div className="bg-white dark:bg-[#141416] p-5 rounded-xl border border-purple-100 dark:border-zinc-800 shadow-sm">
-                                    <h3 className="font-bold text-gray-800 dark:text-white mb-3 flex items-center gap-2"><ShieldCheck size={18} className="text-purple-600"/> Base de sécurité</h3>
-                                    <div className="mb-3">
-                                        <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1 block uppercase">Compte</label>
-                                        <select value={plannerTargetId} onChange={(e) => setPlannerTargetId(e.target.value)} className="w-full px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-purple-500 dark:bg-zinc-800 dark:text-white text-sm">
-                                            {accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name} ({formatCurrency(getBalanceForAccount(acc.id))})</option>)}
-                                        </select>
-                                    </div>
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">Montant minimum à garder sur <strong>ce compte spécifique</strong>. Les envies liées à ce compte utiliseront le surplus.</p>
-                                    <div className="flex gap-2">
-                                        <input type="text" value={plannerBaseInput} onChange={e => setPlannerBaseInput(e.target.value)} className="flex-1 min-w-0 px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-purple-500 dark:bg-zinc-800 dark:text-white" placeholder="0" />
-                                        <button onClick={savePlannerBase} className="shrink-0 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 text-sm">Sauvegarder</button>
-                                    </div>
-                                    <div className={`mt-3 p-2 rounded-lg text-xs ${neededToReachBase > 0 ? 'bg-red-50 text-red-600 dark:bg-red-900/20' : 'bg-green-50 text-green-600 dark:bg-green-900/20'}`}>
-                                        {neededToReachBase > 0 ? `⚠️ Manque ${formatCurrency(neededToReachBase)} sur ce compte` : "✅ Sécurité atteinte sur ce compte"}
-                                    </div>
-                                </div>
-                                <div className="bg-white dark:bg-[#141416] p-5 rounded-xl border border-purple-100 dark:border-zinc-800 shadow-sm">
-                                    <h3 className="font-bold text-gray-800 dark:text-white mb-3 flex items-center gap-2"><Plus size={18} className="text-purple-600"/> Ajouter une envie</h3>
-                                    <div className="space-y-3">
-                                        <input type="text" value={plannerItemName} onChange={e => setPlannerItemName(e.target.value)} className="w-full px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white text-sm" placeholder="Nom du projet ou de l'objectif" />
-                                        <input type="text" value={plannerItemCost} onChange={e => setPlannerItemCost(e.target.value)} className="w-full px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white text-sm" placeholder="Coût (€)" />
-                                        <div>
-                                            <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1 block uppercase">Compte à débiter</label>
-                                            <select value={plannerItemAccount} onChange={(e) => setPlannerItemAccount(e.target.value)} className="w-full px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-purple-500 dark:bg-zinc-800 dark:text-white text-sm">
-                                                {accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}
-                                            </select>
-                                        </div>
-                                        <button onClick={addPlannerItem} className="w-full py-2 bg-slate-800 text-white rounded-lg hover:bg-slate-900 text-sm">Ajouter à la liste</button>
-                                    </div>
-                                </div>
-                            </div>
-                            <div className="space-y-4 lg:col-span-2">
-                                <h3 className="font-bold text-gray-800 dark:text-white text-lg">Liste de souhaits (Par priorité)</h3>
-                                {processedPlannerItems.length === 0 ? (
-                                    <div className="text-center py-12 bg-white dark:bg-[#141416] rounded-xl border border-dashed border-gray-300 dark:border-zinc-800">
-                                        <p className="text-gray-400">Aucune envie pour le moment.</p>
-                                    </div>
-                                ) : (
-                                    processedPlannerItems.map((item, index) => (
-                                        <div key={item.id} className="bg-white dark:bg-[#141416] p-4 rounded-xl shadow-sm border border-gray-200 dark:border-zinc-800 flex flex-col sm:flex-row gap-4 items-center">
-                                            <div className="flex flex-col gap-1">
-                                                <button onClick={() => movePlannerItem(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-purple-600 disabled:opacity-30"><ChevronUp size={18}/></button>
-                                                <button onClick={() => movePlannerItem(index, 'down')} disabled={index === processedPlannerItems.length - 1} className="p-1 text-gray-400 hover:text-purple-600 disabled:opacity-30"><ChevronDown size={18}/></button>
-                                            </div>
-                                            <div className="flex-1 w-full">
-                                                <div className="flex justify-between items-center mb-1">
-                                                    <h4 className="font-bold text-gray-800 dark:text-white">{item.name}</h4>
-                                                    <span className="font-bold text-gray-600 dark:text-gray-300">{formatCurrency(item.cost)}</span>
-                                                </div>
-                                                <div className="flex items-center gap-2 mb-2 text-xs text-gray-400">
-                                                    <Wallet size={12}/> <span>Sur : <strong>{item.targetAccName}</strong></span>
-                                                </div>
-                                                <div className="relative w-full h-3 bg-gray-100 dark:bg-zinc-800 rounded-full overflow-hidden mb-2">
-                                                    <div className={`absolute top-0 left-0 h-full transition-all duration-500 ${item.pct >= 100 ? 'bg-green-500' : 'bg-purple-500'}`} style={{ width: `${item.pct}%` }}></div>
-                                                </div>
-                                                <div className="flex justify-between items-center text-xs">
-                                                    <span className="text-gray-500 dark:text-gray-400">Dispo : <strong>{formatCurrency(item.allocated)}</strong></span>
-                                                    <span className={`font-medium px-2 py-0.5 rounded ${item.pct >= 100 ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-300'}`}>{item.dateStr}</span>
-                                                </div>
-                                            </div>
-                                            <div className="flex gap-2">
-                                                {item.pct >= 100 ? (
-                                                    <button onClick={() => buyPlannerItem(item)} className="flex items-center gap-2 px-3 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 shadow-sm transition-all active:scale-95" title="Acheter maintenant">
-                                                        <ShoppingCart size={18} /> <span className="text-sm font-bold">Acheter</span>
-                                                    </button>
-                                                ) : (
-                                                    <div className="w-[90px] flex justify-center items-center text-xs text-gray-400 italic">En attente...</div>
-                                                )}
-                                                <button onClick={() => deletePlannerItem(item.id)} className="p-2 text-gray-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"><Trash2 size={18}/></button>
-                                            </div>
-                                        </div>
-                                    ))
-                                )}
-                            </div>
-                        </div>
+                    <div className="p-6">
+                        <BudgetPlannerTab
+                            accounts={accounts}
+                            transactions={transactionsList}
+                            scheduled={scheduledList}
+                            recurring={recurringList}
+                            plannerItems={planner.items || []}
+                            safetyBases={planner.safetyBases}
+                            budgetConfig={budgetConfig}
+                            plannerCategories={(data?.profile?.settings || data?.settings || {})?.plannerCategories || {}}
+                            onUpdateSettings={updateBudgetSettings}
+                            onSaveSafetyBase={handleSaveSafetyBaseFromTab}
+                            onAddPlannerItem={handleAddPlannerItemFromTab}
+                            onDeletePlannerItem={deletePlannerItem}
+                            onBuyPlannerItem={(item) => buyPlannerItem(item)}
+                            onNavigateTab={setActiveTab}
+                        />
                     </div>
                 )}
 
-                {/* --- ONGLET ANALYSES ET STATISTIQUES --- */}
+                {/* --- ONGLET ANALYSES ET STATISTIQUES (03 // ANALYSE) --- */}
                 {activeTab === 'analytics' && (
-                    <div className="p-6 bg-zinc-50 dark:bg-[#09090b]">
-                        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
-                            <h3 className="font-bold text-zinc-900 dark:text-white flex items-center gap-2 text-lg">
-                                <PieChart size={20}/> Statistiques Financières
-                            </h3>
-                            <div className="flex flex-wrap gap-3">
-                                <select value={statsPeriod} onChange={(e) => setStatsPeriod(parseInt(e.target.value))} className="px-3 py-2 border border-rose-200 dark:border-zinc-700 rounded-lg text-sm bg-white dark:bg-zinc-800 dark:text-white outline-none focus:border-rose-500 shadow-sm cursor-pointer">
-                                    <option value={30}>30 derniers jours</option>
-                                    <option value={60}>60 derniers jours</option>
-                                    <option value={90}>90 derniers jours</option>
-                                    <option value={365}>Cette année</option>
-                                </select>
-                                <select value={statsAccountId} onChange={(e) => setStatsAccountId(e.target.value)} className="px-3 py-2 border border-rose-200 dark:border-zinc-700 rounded-lg text-sm bg-white dark:bg-zinc-800 dark:text-white outline-none focus:border-rose-500 shadow-sm cursor-pointer">
-                                    <option value="total">Total (Tous les comptes)</option>
-                                    {accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}
-                                </select>
-                            </div>
-                        </div>
-
-                        {/* GRAPHIQUE VECTORIEL : Évolution -30j / +30j */}
-                        <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 mb-6 text-zinc-900 dark:text-white">
-                            <h4 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest mb-6 flex items-center gap-2">
-                                <LineChart size={15} className="text-zinc-900 dark:text-white"/>
-                                Évolution de la trésorerie (60 jours)
-                            </h4>
-                            {evolutionChartData.points.length > 0 && (
-                                <div className="w-full relative h-[240px] select-none">
-                                    {/* Grille de fond (Lignes verticales pour marquer les semaines) */}
-                                    <div className="absolute inset-0 flex justify-between pointer-events-none opacity-10">
-                                        {[...Array(9)].map((_, i) => (
-                                            <div key={i} className="h-full border-l border-zinc-500 border-dashed"></div>
-                                        ))}
-                                    </div>
-                                    
-                                    <svg viewBox="0 0 800 200" className="w-full h-full overflow-visible" preserveAspectRatio="none">
-                                        {/* Ligne Zéro (si le solde est passé dans le négatif) */}
-                                        {evolutionChartData.min < 0 && evolutionChartData.max > 0 && (
-                                            <line x1="0" y1={200 - ((0 - evolutionChartData.min) / (evolutionChartData.max - evolutionChartData.min)) * 200} x2="800" y2={200 - ((0 - evolutionChartData.min) / (evolutionChartData.max - evolutionChartData.min)) * 200} stroke="#ef4444" strokeWidth="1.5" strokeDasharray="4 4" className="opacity-40"/>
-                                        )}
-                                        
-                                        {/* Dégradé lissé pour le passé */}
-                                        <defs>
-                                            <linearGradient id="pastGradient" x1="0" y1="0" x2="0" y2="1">
-                                                <stop offset="0%" stopColor="currentColor" stopOpacity="0.22"/>
-                                                <stop offset="70%" stopColor="currentColor" stopOpacity="0.04"/>
-                                                <stop offset="100%" stopColor="currentColor" stopOpacity="0"/>
-                                            </linearGradient>
-                                        </defs>
-                                        
-                                        {(() => {
-                                            const range = evolutionChartData.max - evolutionChartData.min;
-                                            const getX = (i) => (i / 60) * 800;
-                                            const getY = (val) => range === 0 ? 100 : 200 - ((val - evolutionChartData.min) / range) * 200;
-                                            
-                                            const pastPoints = evolutionChartData.points.slice(0, 31).map((p, i) => [getX(i), getY(p.balance)]);
-                                            const futurePoints = evolutionChartData.points.slice(30).map((p, i) => [getX(i + 30), getY(p.balance)]);
-
-                                            // Construction des courbes de Bézier
-                                            let pastPath = `M ${pastPoints[0][0]},${pastPoints[0][1]} `;
-                                            for(let i = 1; i < pastPoints.length; i++) pastPath += bezierCommand(pastPoints[i], i, pastPoints);
-
-                                            let futurePath = `M ${futurePoints[0][0]},${futurePoints[0][1]} `;
-                                            for(let i = 1; i < futurePoints.length; i++) futurePath += bezierCommand(futurePoints[i], i, futurePoints);
-
-                                            const pastFill = `${pastPath} L ${getX(30)},200 L 0,200 Z`;
-
-                                            return (
-                                                <>
-                                                    <path d={pastFill} fill="url(#pastGradient)" />
-                                                    <path d={pastPath} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-                                                    <path d={futurePath} fill="none" stroke="#71717a" strokeWidth="2" strokeDasharray="6 6" strokeLinecap="round" strokeLinejoin="round" className="opacity-70" />
-                                                </>
-                                            );
-                                        })()}
-                                    </svg>
-                                    
-                                    <div className="absolute top-0 left-0 text-[10px] text-slate-500 dark:text-gray-400 -translate-y-6 flex items-center gap-2">
-                                        <div className="w-4 h-px bg-gray-300 dark:bg-slate-600"></div>
-                                        Max: {formatCurrency(evolutionChartData.max)}
-                                    </div>
-                                    <div className="absolute top-1/2 left-0 text-[10px] text-slate-500 dark:text-gray-400 -translate-y-1/2 flex items-center gap-2 opacity-50">
-                                        <div className="w-4 h-px bg-gray-300 dark:bg-slate-600"></div>
-                                        {formatCurrency((evolutionChartData.max + evolutionChartData.min) / 2)}
-                                    </div>
-                                    <div className="absolute bottom-0 left-0 text-[10px] text-slate-500 dark:text-gray-400 translate-y-4 flex items-center gap-2">
-                                        <div className="w-4 h-px bg-gray-300 dark:bg-slate-600"></div>
-                                        Min: {formatCurrency(evolutionChartData.min)}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                            {/* CASHFLOW */}
-                            <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col justify-center">
-                                <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest mb-6">Flux de trésorerie</h4>
-                                <div className="space-y-6">
-                                    <div>
-                                        <div className="flex justify-between items-end mb-2">
-                                            <span className="flex items-center gap-2 text-sm font-medium text-gray-600 dark:text-gray-300"><ArrowUpCircle size={16} className="text-green-500"/> Entrées</span>
-                                            <span className="font-bold text-green-600 text-xl">{formatCurrency(analyticsData.totalIn)}</span>
-                                        </div>
-                                        <div className="w-full h-3 bg-gray-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                            <div className="h-full bg-green-500 rounded-full" style={{ width: analyticsData.totalIn === 0 && analyticsData.totalOut === 0 ? '0%' : `${(analyticsData.totalIn / (analyticsData.totalIn + analyticsData.totalOut)) * 100}%` }}></div>
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <div className="flex justify-between items-end mb-2">
-                                            <span className="flex items-center gap-2 text-sm font-medium text-gray-600 dark:text-gray-300"><ArrowDownCircle size={16} className="text-red-500"/> Sorties</span>
-                                            <span className="font-bold text-red-600 text-xl">{formatCurrency(analyticsData.totalOut)}</span>
-                                        </div>
-                                        <div className="w-full h-3 bg-gray-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                            <div className="h-full bg-red-500 rounded-full" style={{ width: analyticsData.totalIn === 0 && analyticsData.totalOut === 0 ? '0%' : `${(analyticsData.totalOut / (analyticsData.totalIn + analyticsData.totalOut)) * 100}%` }}></div>
-                                        </div>
-                                    </div>
-                                    <div className={`mt-4 p-4 rounded-xl text-center border ${analyticsData.totalIn >= analyticsData.totalOut ? 'bg-green-50 border-green-200 dark:bg-green-900/20 dark:border-green-800' : 'bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800'}`}>
-                                        <p className="text-xs uppercase tracking-wide mb-1 font-bold opacity-70">Bilan sur {statsPeriod} jours</p>
-                                        <p className={`text-2xl font-black ${analyticsData.totalIn >= analyticsData.totalOut ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>
-                                            {analyticsData.totalIn >= analyticsData.totalOut ? '+' : ''}{formatCurrency(analyticsData.totalIn - analyticsData.totalOut)}
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* JAUGE RUNWAY (Corrigée pour le mode clair) */}
-                            <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white flex flex-col justify-center items-center text-center relative overflow-hidden">
-                                <h4 className="text-sm font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-6 w-full text-left z-10">Jauge de Survie (Runway)</h4>
-                                
-                                <div className="w-32 h-32 rounded-full border-8 border-slate-100 dark:border-zinc-800 flex items-center justify-center mb-4 relative z-10"
-                                     style={{ borderColor: analyticsData.runwayMonths < 1 ? '#ef4444' : analyticsData.runwayMonths < 3 ? '#f59e0b' : '#10b981' }}>
-                                    <div className="flex flex-col items-center">
-                                        <span className="text-4xl font-black">{analyticsData.runwayMonths === 999 ? '∞' : Math.floor(analyticsData.runwayMonths)}</span>
-                                        <span className="text-xs text-slate-500 dark:text-slate-400 uppercase font-bold tracking-widest">{analyticsData.runwayMonths === 999 ? 'Infini' : 'Mois'}</span>
-                                    </div>
-                                </div>
-                                <p className="text-sm text-slate-600 dark:text-slate-300 z-10">
-                                    Si vos revenus s'arrêtent, vous tenez <strong className="text-slate-900 dark:text-white">{analyticsData.runwayMonths === 999 ? 'indéfiniment' : `${Math.floor(analyticsData.runwayMonths)} mois`}</strong> au rythme actuel.
-                                </p>
-                                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-4 z-10 uppercase tracking-wide">Basé sur une dépense de {formatCurrency(analyticsData.monthlyBurnRate)} / mois</p>
-                            </div>
-
-                            {/* TOP 5 GOUFFRES */}
-                            <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                                <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest mb-6">Top 5 Dépenses</h4>
-                                {analyticsData.top5.length === 0 ? (
-                                    <p className="text-sm text-gray-400 text-center py-4">Aucune dépense sur la période.</p>
-                                ) : (
-                                    <ul className="space-y-4">
-                                        {analyticsData.top5.map((t, i) => {
-                                            const catDef = CATEGORIES.find(c => c.id === t.category) || CATEGORIES.find(c => c.id === 'autre');
-                                            const CatIcon = catDef.icon;
-                                            return (
-                                                <li key={t.id} className="flex items-center justify-between">
-                                                    <div className="flex items-center gap-3 overflow-hidden">
-                                                        <div className={`p-2 rounded-full font-bold text-xs ${i === 0 ? 'bg-red-100 text-red-600' : 'bg-gray-100 text-gray-500 dark:bg-zinc-800'}`}>#{i+1}</div>
-                                                        <div className="truncate">
-                                                            <p className="text-sm font-bold text-gray-800 dark:text-gray-200 truncate">{t.description}</p>
-                                                            <p className="text-xs text-gray-400 flex items-center gap-1"><CatIcon size={10}/> {catDef.label}</p>
-                                                        </div>
-                                                    </div>
-                                                    <span className="font-bold text-red-600 shrink-0 ml-2">{formatCurrency(parseFloat(t.amount))}</span>
-                                                </li>
-                                            );
-                                        })}
-                                    </ul>
-                                )}
-                            </div>
-
-                            {/* RÉPARTITION PAR CATÉGORIE */}
-                            <div className="lg:col-span-3 bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                                <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest mb-6">Répartition des sorties</h4>
-                                {analyticsData.totalOut === 0 ? (
-                                    <p className="text-sm text-gray-400 text-center py-8">Aucune donnée à analyser.</p>
-                                ) : (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                        {analyticsData.sortedCategories.map(cat => {
-                                            const pct = (cat.amount / analyticsData.totalOut) * 100;
-                                            const CatIcon = cat.icon;
-                                            return (
-                                                <div key={cat.id} className="space-y-2">
-                                                    <div className="flex justify-between items-end">
-                                                        <span className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                                                            <div className={`p-1.5 rounded-lg ${cat.color}`}><CatIcon size={14}/></div>
-                                                            {cat.label}
-                                                        </span>
-                                                        <div className="text-right">
-                                                            <span className="block font-bold text-gray-800 dark:text-white">{formatCurrency(cat.amount)}</span>
-                                                            <span className="text-xs text-gray-400">{round2(pct)}%</span>
-                                                        </div>
-                                                    </div>
-                                                    <div className="w-full h-2 bg-gray-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                        <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: cat.hex }}></div>
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
+                    <div className="p-6">
+                        <BudgetAnalyticsTab
+                            accounts={accounts}
+                            transactions={transactionsList}
+                            scheduled={scheduledList}
+                            recurring={recurringList}
+                            safetyBases={planner.safetyBases}
+                            budgetConfig={budgetConfig}
+                            onUpdateSettings={updateBudgetSettings}
+                            onNavigateTab={setActiveTab}
+                            onSelectTag={(tag) => {
+                                setTagFilter(tag);
+                                setActiveTab('transactions');
+                            }}
+                        />
                     </div>
                 )}
 
-                {/* --- PRÉVISIONS (RESTAURÉ EXACTEMENT COMME L'ORIGINAL) --- */}
+                {/* --- PRÉVISIONS 12 MOIS, WHAT-IF & CALENDRIER (04 // PRÉVISION) --- */}
                 {activeTab === 'forecast' && (
-                    <div className="p-6 bg-zinc-50 dark:bg-[#09090b]">
-                        <div className="flex justify-between items-center mb-6">
-                            <h3 className="font-bold text-zinc-900 dark:text-white flex items-center gap-2"><LineChart size={18}/> Projection sur 1 an</h3>
-                            <select value={forecastAccount} onChange={(e) => setForecastAccount(e.target.value)} className="px-3 py-1.5 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm bg-white dark:bg-[#111113] dark:text-white outline-none">
-                                <option value="total">Total (Tous les comptes)</option>
-                                {accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}
-                            </select>
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            {forecastData.map((data, index) => (
-                                <div key={index} className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all">
-                                    <div className="flex justify-between items-center mb-3">
-                                        <span className="font-bold text-gray-700 dark:text-gray-200 capitalize">{data.label}</span>
-                                        <span className={`text-xs px-2 py-1 rounded-full font-medium ${data.change >= 0 ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'}`}>{data.change >= 0 ? '+' : ''}{formatCurrency(data.change)}</span>
-                                    </div>
-                                    <div className="flex flex-col">
-                                        <span className="text-xs text-gray-400 uppercase tracking-wide">Solde fin de mois</span>
-                                        <span className={`text-2xl font-bold ${data.endBalance >= 0 ? 'text-gray-800 dark:text-white' : 'text-red-600 dark:text-red-400'}`}>{formatCurrency(data.endBalance)}</span>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                        <p className="text-xs text-gray-400 dark:text-gray-500 mt-6 text-center italic">* Cette projection est basée sur votre solde actuel, vos opérations récurrentes mensuelles et les opérations planifiées uniques.</p>
+                    <div className="p-6">
+                        <BudgetForecastTab
+                            accounts={accounts}
+                            transactions={transactionsList}
+                            scheduled={scheduledList}
+                            recurring={recurringList}
+                            safetyBases={planner.safetyBases}
+                            budgetConfig={budgetConfig}
+                        />
+                    </div>
+                )}
+
+                {/* --- CHARGES FIXES & ABONNEMENTS (06 // CHARGES FIXES) --- */}
+                {activeTab === 'recurring' && (
+                    <div className="p-6">
+                        <BudgetRecurringTab
+                            accounts={accounts}
+                            recurring={recurringList}
+                            budgetConfig={budgetConfig}
+                            onAddRecurring={handleAddRecurringFromTab}
+                            onUpdateRecurringAmount={handleUpdateRecurringAmount}
+                            onTogglePauseRecurring={handleTogglePauseRecurring}
+                            onDeleteRecurring={(id) => deleteItem('recurring', id)}
+                        />
+                    </div>
+                )}
+
+                {/* --- DETTES, AVANCES & 3X/4X (07 // DETTES) --- */}
+                {activeTab === 'debts' && (
+                    <div className="p-6">
+                        <BudgetDebtsTab
+                            accounts={accounts}
+                            budgetConfig={budgetConfig}
+                            onUpdateSettings={updateBudgetSettings}
+                            onCreateDebtTransaction={(tx) => handleAddTxFromTab({ ...tx, date: getTodayISO() })}
+                        />
                     </div>
                 )}
 
@@ -1249,75 +1130,6 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 {activeTab === 'calendar' && (
                     <div className="p-6">
                         <CalendarView data={data} updateData={updateData} />
-                    </div>
-                )}
-
-                {/* --- FORMULAIRES DE SAISIE AVEC CATÉGORIES --- */}
-                {['add-transaction', 'add-scheduled', 'add-recurring'].includes(activeTab) && (
-                    <div className="p-6 bg-zinc-50 dark:bg-[#09090b]">
-                        <h3 className="font-bold text-gray-700 dark:text-gray-200 mb-4">{activeTab === 'add-transaction' && "Transaction immédiate"}{activeTab === 'add-scheduled' && "Planifié"}{activeTab === 'add-recurring' && "Récurrent"}</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                            <div className="flex gap-2 p-1 bg-white dark:bg-zinc-800 rounded-lg border border-gray-200 dark:border-zinc-700 w-fit h-fit">
-                                <button onClick={() => setType('expense')} className={`px-4 py-1 rounded-md text-sm font-medium transition-colors ${type === 'expense' ? 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200' : 'text-gray-500 dark:text-gray-400'}`}>Dépense</button>
-                                <button onClick={() => setType('income')} className={`px-4 py-1 rounded-md text-sm font-medium transition-colors ${type === 'income' ? 'bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-200' : 'text-gray-500 dark:text-gray-400'}`}>Revenu</button>
-                                <button onClick={() => setType('transfer')} className={`px-4 py-1 rounded-md text-sm font-medium transition-colors ${type === 'transfer' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-200' : 'text-gray-500 dark:text-gray-400'}`}>Virement</button>
-                            </div>
-                            
-                            <div className="space-y-4">
-                                <div>
-                                    {type === 'transfer' ? (
-                                        <div className="grid grid-cols-2 gap-2">
-                                            <div className="space-y-1">
-                                                <label className="text-[10px] text-gray-400 uppercase font-bold dark:text-gray-500">De</label>
-                                                <select value={selectedAccountId} onChange={e => setSelectedAccountId(e.target.value)} className="w-full px-2 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-zinc-500 bg-white dark:bg-zinc-800 dark:text-white text-sm">{accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}</select>
-                                            </div>
-                                            <div className="space-y-1">
-                                                <label className="text-[10px] text-gray-400 uppercase font-bold dark:text-gray-500">Vers</label>
-                                                <select value={targetAccountId} onChange={e => setTargetAccountId(e.target.value)} className="w-full px-2 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-zinc-500 bg-white dark:bg-zinc-800 dark:text-white text-sm">{accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}</select>
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        <div className="space-y-1">
-                                            <label className="text-[10px] text-gray-400 uppercase font-bold dark:text-gray-500">Compte cible</label>
-                                            <select value={selectedAccountId} onChange={e => setSelectedAccountId(e.target.value)} className="w-full px-4 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-zinc-500 bg-white dark:bg-zinc-800 dark:text-white text-sm">{accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}</select>
-                                        </div>
-                                    )}
-                                </div>
-
-                                {type !== 'transfer' && (
-                                    <div className="space-y-1">
-                                        <label className="text-[10px] text-gray-400 uppercase font-bold dark:text-gray-500">Catégorie</label>
-                                        <select value={category} onChange={e => setCategory(e.target.value)} className="w-full px-4 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-zinc-500 bg-white dark:bg-zinc-800 dark:text-white text-sm cursor-pointer">
-                                            {CATEGORIES.filter(c => type === 'income' ? c.id === 'salaire' || c.id === 'autre' : c.id !== 'salaire').map(c => (
-                                                <option key={c.id} value={c.id}>{c.label}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <input type="text" placeholder="Description" value={desc} onChange={e => setDesc(e.target.value)} className="px-4 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white" />
-                            <input type="text" placeholder="Montant (€)" value={amount} onChange={e => setAmount(e.target.value)} className="px-4 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white" />
-                            {activeTab === 'add-scheduled' && <input type="date" value={scheduleDate} onChange={e => setScheduleDate(e.target.value)} className="px-4 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white" />}
-                            {activeTab === 'add-recurring' && (
-                                <div className="space-y-3">
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-gray-600 dark:text-gray-400 text-sm">Le</span>
-                                        <input type="number" min="1" max="31" value={recurDay} onChange={e => setRecurDay(e.target.value)} className="w-16 px-2 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white" />
-                                        <span className="text-gray-600 dark:text-gray-400 text-sm">du mois</span>
-                                    </div>
-                                    <div className="flex flex-col">
-                                        <label className="text-xs text-gray-500 dark:text-gray-400 mb-1">Date de fin (Optionnel)</label>
-                                        <input type="date" value={recurEndDate} onChange={e => setRecurEndDate(e.target.value)} className="px-4 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none text-sm text-gray-600 dark:text-gray-300 dark:bg-zinc-800" />
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                        <div className="mt-4 text-right">
-                            <button onClick={activeTab === 'add-transaction' ? addTransaction : activeTab === 'add-scheduled' ? addScheduled : activeTab === 'add-recurring' ? addRecurring : () => {}} className="px-6 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl hover:opacity-90 font-semibold text-sm">Confirmer</button>
-                        </div>
                     </div>
                 )}
             </div>

@@ -4,6 +4,7 @@ import {
   RefreshCw, CheckCircle2, Building2, Image as ImageIcon, Trash2,
   Palette, LayoutDashboard
 } from 'lucide-react';
+import BudgetSettingsSection from './components/budget/BudgetSettingsSection';
 
 export default function DataSettings({ data, loadExternalData, toggleTheme, darkMode }) {
     // --- ETATS LOCAUX ---
@@ -369,6 +370,9 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                     </div>
                 </div>
             </div>
+
+            {/* --- SECTION BUDGET & FINANCE --- */}
+            <BudgetSettingsSection data={data} onSaveData={loadExternalData} />
         </div>
     );
 }
