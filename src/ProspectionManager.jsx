@@ -158,7 +158,7 @@ export default function ProspectionManager({ currentUser }) {
                 type: 'broadcast',
                 event: 'board_patch',
                 payload: { boardId, data: nextData, senderId: clientIdRef.current },
-            }).catch(() => {});
+            }).catch(() => { });
         }
 
         const { error } = await supabase
@@ -398,7 +398,8 @@ export default function ProspectionManager({ currentUser }) {
                             const isOwner = board.user_id === currentUser?.id;
                             const boardShares = shares.filter(s => s.board_id === board.id);
                             const openLeads = bData.companies.filter(c => c.status === 'À voir (Piste ouverte)' || c.status === 'Offre reçue').length;
-                            const totalCalls = bData.companies.reduce((sum, c) => sum + (Number(c.calls) || 0), 0);
+                            const todayISO = new Date().toLocaleDateString('fr-CA');
+                            const toRecall = bData.companies.filter(c => c.status === 'À rappeler' || (c.followUpDate && c.followUpDate <= todayISO)).length;
 
                             return (
                                 <div
@@ -424,13 +425,12 @@ export default function ProspectionManager({ currentUser }) {
                                                 <h3 className="text-base font-bold text-zinc-900 dark:text-white truncate">{board.title}</h3>
                                             )}
 
-                                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border shrink-0 ${
-                                                isOwner
+                                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border shrink-0 ${isOwner
                                                     ? boardShares.length > 0
                                                         ? 'border-emerald-500/40 text-emerald-500'
                                                         : 'border-zinc-300 dark:border-zinc-700 text-zinc-500'
                                                     : 'border-sky-500/40 text-sky-400'
-                                            }`}>
+                                                }`}>
                                                 {isOwner ? (boardShares.length > 0 ? `PARTAGÉ (${boardShares.length})` : 'PERSO') : 'INVITÉ'}
                                             </span>
                                         </div>
@@ -445,8 +445,8 @@ export default function ProspectionManager({ currentUser }) {
                                                 <p className="text-[10px] font-mono text-zinc-500">Pistes</p>
                                             </div>
                                             <div className="p-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
-                                                <p className="text-sm font-mono font-bold text-zinc-900 dark:text-white">{totalCalls}</p>
-                                                <p className="text-[10px] font-mono text-zinc-500">Appels</p>
+                                                <p className="text-sm font-mono font-bold text-amber-500">{toRecall}</p>
+                                                <p className="text-[10px] font-mono text-zinc-500">À rappeler</p>
                                             </div>
                                         </div>
                                     </div>
@@ -585,9 +585,8 @@ export default function ProspectionManager({ currentUser }) {
                                     key={v.id}
                                     type="button"
                                     onClick={() => setActiveView(v.id)}
-                                    className={`px-3 py-1 rounded flex items-center gap-1.5 font-bold transition-colors ${
-                                        activeView === v.id ? 'bg-white text-black' : 'text-zinc-500 hover:text-zinc-200'
-                                    }`}
+                                    className={`px-3 py-1 rounded flex items-center gap-1.5 font-bold transition-colors ${activeView === v.id ? 'bg-white text-black' : 'text-zinc-500 hover:text-zinc-200'
+                                        }`}
                                 >
                                     <Icon size={13} /> {v.label}
                                 </button>
@@ -598,9 +597,8 @@ export default function ProspectionManager({ currentUser }) {
                     <button
                         type="button"
                         onClick={() => setIsScriptOpen(p => !p)}
-                        className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-bold flex items-center gap-1.5 ${
-                            isScriptOpen ? 'bg-white text-black border-white' : 'border-zinc-800 bg-[#09090b] text-zinc-200'
-                        }`}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-bold flex items-center gap-1.5 ${isScriptOpen ? 'bg-white text-black border-white' : 'border-zinc-800 bg-[#09090b] text-zinc-200'
+                            }`}
                     >
                         <FileText size={13} /> Script
                     </button>
