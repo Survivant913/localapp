@@ -10,9 +10,12 @@ export default function Login() {
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
+
+    const rawIdentifier = email.trim();
+    const loginEmail = rawIdentifier.includes('@') ? rawIdentifier : `${rawIdentifier}@gmail.com`;
     
     const { error } = await supabase.auth.signInWithPassword({ 
-        email, 
+        email: loginEmail, 
         password 
     });
 
@@ -46,8 +49,9 @@ export default function Login() {
                         <Mail size={17} />
                     </div>
                     <input
-                        type="email"
-                        placeholder="Identifiant"
+                        type="text"
+                        autoComplete="username"
+                        placeholder="Nom d'utilisateur"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         className="w-full bg-[#09090b] border border-zinc-800 focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500 text-white placeholder-zinc-600 rounded-xl pl-11 pr-4 py-3 outline-none transition-all text-sm"
