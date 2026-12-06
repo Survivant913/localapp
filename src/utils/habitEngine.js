@@ -308,3 +308,33 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
         catchupItems,
     };
 }
+
+/**
+ * Calcule la série (streak) actuelle d'une habitude en tenant compte de ses jours prévus.
+ */
+export function calculateHabitStreak(habit, logs = null, realToday = new Date()) {
+    const doneSet = getHabitDoneSet(habit, logs);
+    if (doneSet.size === 0) return 0;
+
+    const scheduledDays = getHabitDays(habit);
+    const d = new Date(realToday);
+    d.setHours(12, 0, 0, 0);
+
+    let streak = 0;
+    const todayStr = toLocalISO(d);
+    if (doneSet.has(todayStr)) {
+        streak++;
+    }
+
+    for (let i = 1; i <= 365; i++) {
+        const check = new Date(d);
+        check.setDate(d.getDate() - i);
+        const iso = toLocalISO(check);
+        if (doneSet.has(iso)) {
+            streak++;
+        } else if (scheduledDays.includes(check.getDay())) {
+            break;
+        }
+    }
+    return streak;
+}

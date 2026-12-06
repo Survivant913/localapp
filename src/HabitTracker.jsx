@@ -13,6 +13,7 @@ import {
     getHabitImportance,
     isHabitCatchup,
     computeWeeklySummary,
+    calculateHabitStreak,
 } from './utils/habitEngine';
 
 const PREMIUM_ICONS = [
@@ -243,17 +244,26 @@ export default function HabitTracker({ }) {
 
     const stats = useMemo(() => {
         const today = new Date();
-        today.setHours(0,0,0,0); 
-        
+        today.setHours(12, 0, 0, 0);
+
         const dates = [];
-        for(let i = statRange - 1; i >= 0; i--) {
+        for (let i = statRange - 1; i >= 0; i--) {
             const d = new Date(today);
             d.setDate(d.getDate() - i);
             dates.push({
                 str: getLocalYYYYMMDD(d),
-                dayIndex: d.getDay() 
+                dayIndex: d.getDay(),
             });
         }
+
+        const logSetByHabit = {};
+        logs.forEach(l => {
+            if (!logSetByHabit[l.habit_id]) logSetByHabit[l.habit_id] = new Set();
+            logSetByHabit[l.habit_id].add(l.date);
+        });
+
+        let totalGlobalPossible = 0;
+        let totalGlobalDone = 0;
 
         const domainStats = categories.map(cat => {
             const catHabits = habits.filter(h => h.category_id === cat.id);
@@ -263,12 +273,12 @@ export default function HabitTracker({ }) {
             let totalDone = 0;
 
             catHabits.forEach(h => {
+                const hLogs = logSetByHabit[h.id] || new Set();
+                const scheduledDays = getHabitDays(h);
+                const imp = getHabitImportance(h);
                 dates.forEach(d => {
-                    const isDone = logs.some(l => l.habit_id === h.id && l.date === d.str);
-                    const scheduledDays = getHabitDays(h);
+                    const isDone = hLogs.has(d.str);
                     const isScheduled = scheduledDays.includes(d.dayIndex);
-                    const imp = getHabitImportance(h);
-                    
                     if (isDone) {
                         totalDone += imp;
                         totalPossible += imp;
@@ -281,44 +291,67 @@ export default function HabitTracker({ }) {
             return {
                 ...cat,
                 type: 'category',
-                percent: totalPossible === 0 ? 0 : Math.round((totalDone / totalPossible) * 100)
+                percent: totalPossible === 0 ? 0 : Math.round((totalDone / totalPossible) * 100),
             };
         }).filter(Boolean);
 
-        const orphanHabits = habits.filter(h => !h.category_id);
-        const orphanStats = orphanHabits.map(h => {
+        const habitStats = habits.map(h => {
+            const hLogs = logSetByHabit[h.id] || new Set();
+            const scheduledDays = getHabitDays(h);
+            const imp = getHabitImportance(h);
             let totalPossible = 0;
             let totalDone = 0;
+            let doneSessions = 0;
+            let plannedSessions = 0;
 
             dates.forEach(d => {
-                const isDone = logs.some(l => l.habit_id === h.id && l.date === d.str);
-                const scheduledDays = getHabitDays(h);
+                const isDone = hLogs.has(d.str);
                 const isScheduled = scheduledDays.includes(d.dayIndex);
-                const imp = getHabitImportance(h);
-
                 if (isDone) {
+                    doneSessions++;
+                    plannedSessions++;
                     totalDone += imp;
                     totalPossible += imp;
-                } else if (isScheduled) {
+                } else if (isScheduled && !h.is_archived) {
+                    plannedSessions++;
                     totalPossible += imp;
                 }
             });
+
+            const catName = categories.find(c => c.id === h.category_id)?.name || 'Sans domaine';
+            const streak = calculateHabitStreak(h, logs, today);
 
             return {
                 id: h.id,
                 name: h.name,
                 icon: h.icon,
-                type: 'habit',
-                percent: totalPossible === 0 ? 0 : Math.round((totalDone / totalPossible) * 100)
+                categoryName: catName,
+                catchup: isHabitCatchup(h),
+                importance: imp,
+                streak,
+                doneSessions,
+                plannedSessions,
+                percent: totalPossible === 0 ? 0 : Math.round((totalDone / totalPossible) * 100),
             };
-        });
+        }).sort((a, b) => b.percent - a.percent);
+
+        let perfectDaysCount = 0;
+        const weekdayBuckets = [
+            { dayIndex: 1, label: 'Lun', done: 0, possible: 0 },
+            { dayIndex: 2, label: 'Mar', done: 0, possible: 0 },
+            { dayIndex: 3, label: 'Mer', done: 0, possible: 0 },
+            { dayIndex: 4, label: 'Jeu', done: 0, possible: 0 },
+            { dayIndex: 5, label: 'Ven', done: 0, possible: 0 },
+            { dayIndex: 6, label: 'Sam', done: 0, possible: 0 },
+            { dayIndex: 0, label: 'Dim', done: 0, possible: 0 },
+        ];
 
         const consistencyData = dates.map(dObj => {
             let activeHabitsCount = 0;
             let doneCount = 0;
 
             habits.forEach(h => {
-                const isDone = logs.some(l => l.habit_id === h.id && l.date === dObj.str);
+                const isDone = (logSetByHabit[h.id] || new Set()).has(dObj.str);
                 const scheduledDays = getHabitDays(h);
                 const isScheduled = scheduledDays.includes(dObj.dayIndex);
                 const imp = getHabitImportance(h);
@@ -326,16 +359,44 @@ export default function HabitTracker({ }) {
                 if (isDone) {
                     doneCount += imp;
                     activeHabitsCount += imp;
-                } else if (isScheduled) {
+                } else if (isScheduled && !h.is_archived) {
                     activeHabitsCount += imp;
                 }
             });
 
+            totalGlobalDone += doneCount;
+            totalGlobalPossible += activeHabitsCount;
+
+            const bucket = weekdayBuckets.find(b => b.dayIndex === dObj.dayIndex);
+            if (bucket) {
+                bucket.done += doneCount;
+                bucket.possible += activeHabitsCount;
+            }
+
             if (activeHabitsCount === 0) return 0;
-            return Math.round((doneCount / activeHabitsCount) * 100);
+            const pct = Math.round((doneCount / activeHabitsCount) * 100);
+            if (pct === 100) perfectDaysCount++;
+            return pct;
         });
 
-        return { domainStats, orphanStats, consistencyData, dates: dates.map(d => d.str) };
+        const weekdayStats = weekdayBuckets.map(b => ({
+            ...b,
+            percent: b.possible > 0 ? Math.round((b.done / b.possible) * 100) : 0,
+        }));
+
+        const globalPercent = totalGlobalPossible > 0 ? Math.round((totalGlobalDone / totalGlobalPossible) * 100) : 0;
+        const maxStreak = habitStats.reduce((m, h) => Math.max(m, h.streak), 0);
+
+        return {
+            domainStats,
+            habitStats,
+            consistencyData,
+            weekdayStats,
+            globalPercent,
+            perfectDaysCount,
+            maxStreak,
+            dates: dates.map(d => d.str),
+        };
     }, [statRange, categories, habits, logs]);
 
     const changeDate = (days) => {
@@ -576,7 +637,7 @@ export default function HabitTracker({ }) {
 
                 {/* VUE ANALYSE */}
                 {activeTab === 'stats' && (
-                    <div className="w-full max-w-[1600px] mx-auto space-y-8 animate-in fade-in duration-300">
+                    <div className="w-full max-w-[1600px] mx-auto space-y-6 animate-in fade-in duration-300">
                         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                             <div className="bg-zinc-200/70 dark:bg-[#111113] p-1 rounded-xl flex gap-1 border border-zinc-200 dark:border-zinc-800 flex-wrap">
                                 {[4, 7, 10, 15, 21, 30, 40, 50, 60].map(d => (
@@ -585,53 +646,128 @@ export default function HabitTracker({ }) {
                             </div>
                         </div>
 
-                        <div className="bg-white dark:bg-[#111113] p-8 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                            <div className="h-80 w-full flex items-end justify-between gap-1 md:gap-2">
-                                {stats.consistencyData.map((val, i) => (
-                                    <div key={i} className="flex-1 flex flex-col justify-end group relative h-full">
-                                        <div className={`w-full rounded-t-md transition-all duration-500 ease-out hover:brightness-110 ${val >= 80 ? 'bg-zinc-900 dark:bg-white' : val >= 50 ? 'bg-zinc-500 dark:bg-zinc-400' : val > 0 ? 'bg-zinc-300 dark:bg-zinc-700' : 'bg-zinc-100 dark:bg-zinc-900 h-2'}`} style={{ height: val > 0 ? `${Math.max(val, 5)}%` : '8px' }}></div>
-                                        <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 hidden group-hover:flex flex-col items-center z-20 pointer-events-none">
-                                            <div className="bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] px-2.5 py-1.5 rounded-lg shadow-xl whitespace-nowrap font-mono font-bold uppercase">
-                                                {new Date(stats.dates[i]).toLocaleDateString('fr-FR', {day: 'numeric', month: 'short'})} <span className="ml-1.5">{val}%</span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                ))}
+                        {/* 4 KPIs PÉRIODE */}
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                            <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
+                                <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Consistance ({statRange}j)</span>
+                                <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">{stats.globalPercent}%</p>
+                            </div>
+                            <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
+                                <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Jours Parfaits (100%)</span>
+                                <p className="text-2xl font-mono font-bold text-emerald-500 mt-1.5">{stats.perfectDaysCount} <span className="text-xs text-zinc-500 font-normal">/ {statRange}j</span></p>
+                            </div>
+                            <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
+                                <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Meilleure Série Active</span>
+                                <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">{stats.maxStreak}j</p>
+                            </div>
+                            <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
+                                <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Semaine en cours</span>
+                                <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">
+                                    {weeklySummary.percent}%
+                                    <span className="text-xs text-zinc-500 font-normal ml-2">{weeklySummary.totalSessionsDone}/{weeklySummary.totalSessionsTarget}</span>
+                                </p>
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                            {stats.domainStats.map(cat => {
-                                return (
-                                    <div key={'cat-'+cat.id} className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col items-center transition-all duration-200 group hover:border-zinc-400 dark:hover:border-zinc-600">
-                                        <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-4 text-center truncate w-full">{cat.name}</span>
-                                        <div className="relative w-20 h-20 flex items-center justify-center">
+                        {/* COURBE JOURNALIÈRE + PERFORMANCE PAR JOUR */}
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                            <div className="lg:col-span-2 bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
+                                <div className="flex items-center justify-between mb-5">
+                                    <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">Régularité quotidienne</span>
+                                    <span className="text-xs font-mono font-bold text-zinc-900 dark:text-white">Moyenne : {stats.globalPercent}%</span>
+                                </div>
+                                <div className="h-64 w-full flex items-end justify-between gap-1 md:gap-1.5">
+                                    {stats.consistencyData.map((val, i) => (
+                                        <div key={i} className="flex-1 flex flex-col justify-end group relative h-full">
+                                            <div className={`w-full rounded-t-md transition-all duration-500 ease-out hover:brightness-110 ${val >= 80 ? 'bg-zinc-900 dark:bg-white' : val >= 50 ? 'bg-zinc-500 dark:bg-zinc-400' : val > 0 ? 'bg-zinc-300 dark:bg-zinc-700' : 'bg-zinc-100 dark:bg-zinc-900 h-2'}`} style={{ height: val > 0 ? `${Math.max(val, 5)}%` : '8px' }}></div>
+                                            <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 hidden group-hover:flex flex-col items-center z-20 pointer-events-none">
+                                                <div className="bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] px-2.5 py-1.5 rounded-lg shadow-xl whitespace-nowrap font-mono font-bold uppercase">
+                                                    {new Date(`${stats.dates[i]}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} <span className="ml-1.5">{val}%</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between">
+                                <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500 mb-4">Performance par jour</span>
+                                <div className="space-y-3">
+                                    {stats.weekdayStats.map(w => (
+                                        <div key={w.dayIndex} className="flex items-center gap-3">
+                                            <span className="w-8 text-[11px] font-mono font-bold text-zinc-500 uppercase">{w.label}</span>
+                                            <div className="flex-1 h-2 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden">
+                                                <div
+                                                    className={`h-full rounded-full transition-all duration-500 ${w.percent >= 80 ? 'bg-zinc-900 dark:bg-white' : w.percent >= 50 ? 'bg-zinc-500' : 'bg-rose-500'}`}
+                                                    style={{ width: `${w.percent}%` }}
+                                                />
+                                            </div>
+                                            <span className="w-10 text-right text-[11px] font-mono font-bold text-zinc-900 dark:text-white">{w.percent}%</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* DOMAINES */}
+                        {stats.domainStats.length > 0 && (
+                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                                {stats.domainStats.map(cat => (
+                                    <div key={'cat-'+cat.id} className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col items-center transition-all duration-200 hover:border-zinc-400 dark:hover:border-zinc-600">
+                                        <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-3 text-center truncate w-full">{cat.name}</span>
+                                        <div className="relative w-16 h-16 flex items-center justify-center">
                                             <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
                                                 <path className="text-zinc-200 dark:text-zinc-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="4" />
                                                 <path className="text-zinc-900 dark:text-white transition-all duration-1000 ease-in-out" strokeDasharray={`${cat.percent}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
                                             </svg>
-                                            <span className="absolute text-base font-mono font-bold dark:text-white">{cat.percent}%</span>
+                                            <span className="absolute text-sm font-mono font-bold dark:text-white">{cat.percent}%</span>
                                         </div>
                                     </div>
-                                );
-                            })}
+                                ))}
+                            </div>
+                        )}
 
-                            {stats.orphanStats.map(hab => (
-                                <div key={'hab-'+hab.id} className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center transition-all duration-200 group relative overflow-hidden">
-                                     <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-tighter mb-4 text-center truncate w-full flex justify-center items-center gap-1.5">
-                                         <DynamicIcon name={hab.icon} size={13} className="text-zinc-400" />
-                                         {hab.name}
-                                     </span>
-                                     <div className="relative w-20 h-20 flex items-center justify-center">
-                                        <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
-                                            <path className="text-zinc-200 dark:text-zinc-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
-                                            <path className="text-zinc-900 dark:text-white transition-all duration-1000 ease-in-out" strokeDasharray={`${hab.percent}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                                        </svg>
-                                        <span className="absolute text-sm font-mono font-bold dark:text-white text-zinc-700">{hab.percent}%</span>
-                                     </div>
+                        {/* DÉTAIL DE TOUTES LES HABITUDES */}
+                        {stats.habitStats.length > 0 && (
+                            <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-4">
+                                <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500 block">Détail par habitude ({statRange} jours)</span>
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                    {stats.habitStats.map(hab => {
+                                        const ev = evalByHabitId[hab.id];
+                                        return (
+                                            <div key={hab.id} className="p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <DynamicIcon name={hab.icon} size={15} className="text-zinc-400 shrink-0" />
+                                                        <span className="font-semibold text-sm text-zinc-900 dark:text-white truncate">{hab.name}</span>
+                                                    </div>
+                                                    <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white shrink-0">{hab.percent}%</span>
+                                                </div>
+                                                <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-900 rounded-full overflow-hidden">
+                                                    <div
+                                                        className={`h-full rounded-full ${hab.percent >= 80 ? 'bg-zinc-900 dark:bg-white' : hab.percent >= 50 ? 'bg-zinc-500' : 'bg-rose-500'}`}
+                                                        style={{ width: `${hab.percent}%` }}
+                                                    />
+                                                </div>
+                                                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
+                                                    <span>{hab.doneSessions}/{hab.plannedSessions} séances • Série {hab.streak}j</span>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className={`px-1.5 py-0.5 rounded border ${hab.catchup ? 'border-amber-500/30 text-amber-500 bg-amber-500/10' : 'border-zinc-300 dark:border-zinc-800 text-zinc-500'}`}>
+                                                            {hab.catchup ? 'Rattrapable' : 'Strict'}
+                                                        </span>
+                                                        {ev && ev.missedCount > 0 && (
+                                                            <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-500">
+                                                                {ev.missedCount} raté(s)
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
-                            ))}
-                        </div>
+                            </div>
+                        )}
                     </div>
                 )}
 
