@@ -299,7 +299,7 @@ export default function BudgetTransactionsTab({
                         />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className={mode === 'recurring' ? '' : 'grid grid-cols-2 gap-3'}>
                         <div>
                             <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Montant (€)</label>
                             <input
@@ -313,16 +313,18 @@ export default function BudgetTransactionsTab({
                                 className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none"
                             />
                         </div>
-                        <div>
-                            <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Date</label>
-                            <input
-                                type="date"
-                                value={date}
-                                onChange={(e) => setDate(e.target.value)}
-                                required
-                                className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none"
-                            />
-                        </div>
+                        {mode !== 'recurring' && (
+                            <div>
+                                <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Date</label>
+                                <input
+                                    type="date"
+                                    value={date}
+                                    onChange={(e) => setDate(e.target.value)}
+                                    required
+                                    className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                />
+                            </div>
+                        )}
                     </div>
 
                     {mode === 'recurring' && (
@@ -361,9 +363,15 @@ export default function BudgetTransactionsTab({
                                     <input type="number" min="1" max="31" value={recurDay} onChange={(e) => setRecurDay(e.target.value)} className="w-full p-2 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white" />
                                 </div>
                             )}
-                            <div>
-                                <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Date de fin (opt.)</label>
-                                <input type="date" value={recurEndDate} onChange={(e) => setRecurEndDate(e.target.value)} className="w-full p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-900 dark:text-white" />
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Date de début</label>
+                                    <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required className="w-full p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-900 dark:text-white" />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Date de fin (opt.)</label>
+                                    <input type="date" value={recurEndDate} onChange={(e) => setRecurEndDate(e.target.value)} className="w-full p-1.5 rounded bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-900 dark:text-white" />
+                                </div>
                             </div>
                         </div>
                     )}
