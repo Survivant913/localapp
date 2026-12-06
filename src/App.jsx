@@ -500,6 +500,49 @@ export default function App() {
                 return { ...prev, budget: { ...prev.budget, transactions: currentTransactions } };
             });
         })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'recurring' }, (payload) => {
+            setData(prev => {
+                let currentRec = [...(prev.budget?.recurring || [])];
+                const mapRec = (r) => ({
+                    ...r,
+                    accountId: r.account_id,
+                    targetAccountId: r.target_account_id,
+                    nextDueDate: r.next_due_date,
+                    dayOfMonth: r.day_of_month,
+                    endDate: r.end_date,
+                });
+                if (payload.eventType === 'INSERT') {
+                    if (!currentRec.some(r => String(r.id) === String(payload.new.id))) currentRec.push(mapRec(payload.new));
+                } else if (payload.eventType === 'UPDATE') {
+                    const idx = currentRec.findIndex(r => String(r.id) === String(payload.new.id));
+                    if (idx !== -1) currentRec[idx] = mapRec(payload.new);
+                    else currentRec.push(mapRec(payload.new));
+                } else if (payload.eventType === 'DELETE') {
+                    currentRec = currentRec.filter(r => String(r.id) !== String(payload.old.id));
+                }
+                return { ...prev, budget: { ...prev.budget, recurring: currentRec } };
+            });
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'scheduled' }, (payload) => {
+            setData(prev => {
+                let currentSched = [...(prev.budget?.scheduled || [])];
+                const mapSched = (s) => ({
+                    ...s,
+                    accountId: s.account_id,
+                    targetAccountId: s.target_account_id,
+                });
+                if (payload.eventType === 'INSERT') {
+                    if (!currentSched.some(s => String(s.id) === String(payload.new.id))) currentSched.push(mapSched(payload.new));
+                } else if (payload.eventType === 'UPDATE') {
+                    const idx = currentSched.findIndex(s => String(s.id) === String(payload.new.id));
+                    if (idx !== -1) currentSched[idx] = mapSched(payload.new);
+                    else currentSched.push(mapSched(payload.new));
+                } else if (payload.eventType === 'DELETE') {
+                    currentSched = currentSched.filter(s => String(s.id) !== String(payload.old.id));
+                }
+                return { ...prev, budget: { ...prev.budget, scheduled: currentSched } };
+            });
+        })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'todo_list_shares' }, async (payload) => {
               if (payload.eventType === 'INSERT') {
                   // Fetch the missing list and its tasks
@@ -716,7 +759,12 @@ export default function App() {
 
  const toggleTheme = () => {
    const newTheme = data.settings?.theme === 'dark' ? 'light' : 'dark';
-   const newData = { ...data, settings: { ...data.settings, theme: newTheme } };
+   const nextSettings = { ...(data.settings || {}), theme: newTheme };
+   const newData = {
+     ...data,
+     settings: nextSettings,
+     profile: { ...(data.profile || {}), settings: { ...(data.profile?.settings || {}), theme: newTheme } },
+   };
    setData(newData);
    localStorage.setItem('freelanceCockpitTheme', newTheme);
    if (newTheme === 'dark') document.documentElement.classList.add('dark'); else document.documentElement.classList.remove('dark');
@@ -1006,7 +1054,14 @@ export default function App() {
        if (action === 'insert' && table && payload) {
            const { data: { session } } = await supabase.auth.getSession();
            const sanitize = (item) => {
-               const copy = { ...item }; delete copy.accountId; delete copy.targetAccountId; delete copy.listId; delete copy.linkedProjectId;
+               const copy = { ...item };
+               delete copy.accountId;
+               delete copy.targetAccountId;
+               delete copy.listId;
+               delete copy.linkedProjectId;
+               delete copy.dayOfMonth;
+               delete copy.endDate;
+               delete copy.nextDueDate;
                if (table === 'account_shares') copy.owner_id = session?.user?.id;
                else if (table !== 'journal_shares' && table !== 'todo_list_shares') copy.user_id = session?.user?.id;
                return copy;

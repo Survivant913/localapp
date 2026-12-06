@@ -12,9 +12,14 @@ const PRESET_POLE_COLORS = [
 ];
 
 export default function BudgetSettingsSection({ data, onSaveData }) {
-    const budgetConfig = useMemo(
-        () => normalizeBudgetConfig(data?.profile?.settings || data?.settings || {}),
+    const baseSettings = useMemo(
+        () => ({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) }),
         [data?.profile?.settings, data?.settings]
+    );
+
+    const budgetConfig = useMemo(
+        () => normalizeBudgetConfig(baseSettings),
+        [baseSettings]
     );
 
     const [newExpCat, setNewExpCat] = useState('');
@@ -29,7 +34,7 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
 
     const saveBudgetPatch = (patch) => {
         const mergedSettings = {
-            ...(data?.profile?.settings || data?.settings || {}),
+            ...baseSettings,
             ...patch,
         };
         onSaveData({

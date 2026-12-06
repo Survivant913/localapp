@@ -90,14 +90,19 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     const [statsAccountId, setStatsAccountId] = useState('total');
     const [tagFilter, setTagFilter] = useState('');
 
-    const budgetConfig = useMemo(
-        () => normalizeBudgetConfig(data?.profile?.settings || data?.settings || {}),
+    const baseSettings = useMemo(
+        () => ({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) }),
         [data?.profile?.settings, data?.settings]
+    );
+
+    const budgetConfig = useMemo(
+        () => normalizeBudgetConfig(baseSettings),
+        [baseSettings]
     );
 
     const updateBudgetSettings = (patch) => {
         const mergedSettings = {
-            ...(data?.profile?.settings || data?.settings || {}),
+            ...baseSettings,
             ...patch,
         };
         updateData({
@@ -735,7 +740,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         }
         const nextPayload = { ...data, budget: { ...budgetData, transactions: [...newTransactions, ...transactionsList] } };
         if (settingsPatch) {
-            const mergedSettings = { ...(data?.profile?.settings || data?.settings || {}), ...settingsPatch };
+            const mergedSettings = { ...baseSettings, ...settingsPatch };
             nextPayload.settings = mergedSettings;
             nextPayload.profile = { ...(data?.profile || {}), settings: mergedSettings };
         }
@@ -825,9 +830,9 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         if (!pName || !parsed || !pAccId) return;
         const newItem = { id: Date.now(), name: pName, cost: parsed, targetAccountId: pAccId };
         const mergedSettings = {
-            ...(data?.profile?.settings || data?.settings || {}),
+            ...baseSettings,
             plannerCategories: {
-                ...((data?.profile?.settings || data?.settings || {})?.plannerCategories || {}),
+                ...(baseSettings?.plannerCategories || {}),
                 [newItem.id]: pCat || 'Autre dépense',
             },
         };
@@ -864,11 +869,11 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             nextDueDate: rNext,
         };
         const mergedMeta = {
-            ...((data?.profile?.settings || data?.settings || {})?.recurringMeta || {}),
+            ...(baseSettings?.recurringMeta || {}),
             [newRec.id]: { paused: false, periodicity },
         };
         const mergedSettings = {
-            ...(data?.profile?.settings || data?.settings || {}),
+            ...baseSettings,
             recurringMeta: mergedMeta,
         };
         updateData(
@@ -1114,7 +1119,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                             plannerItems={planner.items || []}
                             safetyBases={planner.safetyBases}
                             budgetConfig={budgetConfig}
-                            plannerCategories={(data?.profile?.settings || data?.settings || {})?.plannerCategories || {}}
+                            plannerCategories={baseSettings?.plannerCategories || {}}
                             onUpdateSettings={updateBudgetSettings}
                             onSaveSafetyBase={handleSaveSafetyBaseFromTab}
                             onAddPlannerItem={handleAddPlannerItemFromTab}
