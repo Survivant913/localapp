@@ -21,36 +21,17 @@ export const DEFAULT_DEPARTMENTS = [
     { code: '13', name: 'Bouches-du-Rhône' },
 ];
 
-export const DEFAULT_MATERIALS = [
-    'Étais',
-    'Échafaudage',
-    'Grue',
-    'Poids lourd',
-    'Banches',
-];
+export const DEFAULT_MATERIALS = [];
 
-export const DEFAULT_SCRIPT = [
-    {
-        title: '1. Passer le standard (30 sec)',
-        body: '« Bonjour, je cherche à joindre le responsable de parc ou le chef de dépôt concernant le rachat en lot de matériel de chantier réformé ou dormant (étais, échafaudages, coffrage). Qui gère le parc chez vous ? »',
-    },
-    {
-        title: '2. Accroche Chef de Dépôt',
-        body: '« Bonjour, je rachète en grosse quantité directement aux entreprises de gros œuvre pour débarrasser vos dépôts : lots d\'étais, échafaudages, banches, grues ou poids lourds en fin d\'amortissement. On paie comptant avant enlèvement et je viens charger avec mes propres camions. Est-ce que vous avez du matériel qui dort au fond du dépôt ou prévu à la réforme ? »',
-    },
-    {
-        title: '3. Réponses aux objections',
-        body: '« On n\'a rien à vendre » :\n« Pas de souci. À quelle période vous faites l\'inventaire ou le tri de fin de gros chantier ? Et si je vous laisse un mail pour le dépôt, vous le gardez sous le coude ? »\n\n« On vend au fur et à mesure » :\n« Justement, je prends le lot complet d\'un coup, même s\'il y a du tri à faire ou des pièces abîmées mélangées, ça vous évite de gérer 15 petits acheteurs. »',
-    },
-];
+export const DEFAULT_SCRIPT = [];
 
 export function createDefaultBoardData() {
     return {
         companies: [],
         lots: [],
         departments: [...DEFAULT_DEPARTMENTS],
-        materials: [...DEFAULT_MATERIALS],
-        script: DEFAULT_SCRIPT.map(s => ({ ...s })),
+        materials: [],
+        script: [],
     };
 }
 
@@ -59,8 +40,8 @@ export function normalizeBoardData(raw = {}) {
         companies: Array.isArray(raw.companies) ? raw.companies : [],
         lots: Array.isArray(raw.lots) ? raw.lots : [],
         departments: Array.isArray(raw.departments) ? raw.departments : [...DEFAULT_DEPARTMENTS],
-        materials: Array.isArray(raw.materials) ? raw.materials : [...DEFAULT_MATERIALS],
-        script: Array.isArray(raw.script) && raw.script.length > 0 ? raw.script : DEFAULT_SCRIPT.map(s => ({ ...s })),
+        materials: Array.isArray(raw.materials) ? raw.materials : [],
+        script: Array.isArray(raw.script) ? raw.script : [],
     };
 }
 

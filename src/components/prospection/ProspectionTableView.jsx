@@ -52,7 +52,7 @@ export default function ProspectionTableView({
                             <th className="py-3 px-3">Statut</th>
                             <th className="py-3 px-3">Action à suivre</th>
                             <th className="py-3 px-3">Période / Relance</th>
-                            <th className="py-3 px-3">Notes & Matériel</th>
+                            <th className="py-3 px-3">Notes & Tags</th>
                             <th className="py-3 px-3 text-right">Outils</th>
                         </tr>
                     </thead>

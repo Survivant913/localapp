@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { X, Plus, Trash2, Edit3, RotateCcw, Check } from 'lucide-react';
-import { DEFAULT_SCRIPT } from '../../utils/prospectionDefaults';
 
 export default function ScriptSidePanel({ script, onSaveScript, onClose }) {
     const [isEditing, setIsEditing] = useState(false);
@@ -19,8 +18,8 @@ export default function ScriptSidePanel({ script, onSaveScript, onClose }) {
     };
 
     const resetDefault = () => {
-        if (!window.confirm('Réinitialiser le script par défaut ?')) return;
-        onSaveScript(DEFAULT_SCRIPT.map(s => ({ ...s })));
+        if (!window.confirm('Vider tout le script ?')) return;
+        onSaveScript([]);
     };
 
     return (
@@ -44,6 +43,18 @@ export default function ScriptSidePanel({ script, onSaveScript, onClose }) {
             </div>
 
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+                {script.length === 0 && (
+                    <div className="bg-[#09090b] border border-dashed border-zinc-800 rounded-xl p-5 text-center space-y-3">
+                        <p className="text-zinc-500 font-mono text-[11px]">Script vierge.</p>
+                        <button
+                            type="button"
+                            onClick={() => { setIsEditing(true); addSection(); }}
+                            className="px-3 py-1.5 rounded-lg bg-white text-black font-mono font-bold text-[11px] inline-flex items-center gap-1.5"
+                        >
+                            <Plus size={12} /> Ajouter une section
+                        </button>
+                    </div>
+                )}
                 {script.map((sec, idx) => (
                     <div key={idx} className="bg-[#09090b] border border-zinc-800 rounded-xl p-3 space-y-2">
                         {isEditing ? (

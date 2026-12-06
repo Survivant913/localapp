@@ -9,6 +9,7 @@ export default function CompanyDrawer({
     onSave,
     onDelete,
     onAddMaterialTag,
+    onRemoveMaterialTag,
     onClose,
 }) {
     const [form, setForm] = useState({
@@ -114,28 +115,49 @@ export default function CompanyDrawer({
                         </div>
                     </div>
 
-                    {/* Tags matériel */}
+                    {/* Tags */}
                     <div className="space-y-2">
-                        <label className="block text-[10px] font-mono uppercase text-zinc-500">Matériel repéré</label>
+                        <label className="block text-[10px] font-mono uppercase text-zinc-500">Tags</label>
                         <div className="flex flex-wrap gap-1.5">
+                            {materials.length === 0 && (
+                                <span className="text-[11px] font-mono text-zinc-600">Aucun tag créé.</span>
+                            )}
                             {materials.map(mat => {
                                 const active = form.materials.includes(mat);
                                 return (
-                                    <button
+                                    <div
                                         key={mat}
-                                        type="button"
-                                        onClick={() => toggleMaterial(mat)}
-                                        className={`px-2 py-1 rounded text-[11px] font-mono border ${
+                                        className={`inline-flex items-center gap-1 rounded text-[11px] font-mono border ${
                                             active ? 'bg-white text-black border-white font-bold' : 'bg-[#09090b] text-zinc-400 border-zinc-800'
                                         }`}
                                     >
-                                        {mat}
-                                    </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => toggleMaterial(mat)}
+                                            className="pl-2 py-1 pr-1"
+                                        >
+                                            {mat}
+                                        </button>
+                                        {onRemoveMaterialTag && (
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setForm(prev => ({ ...prev, materials: prev.materials.filter(m => m !== mat) }));
+                                                    onRemoveMaterialTag(mat);
+                                                }}
+                                                className={`pr-1.5 py-1 hover:text-rose-500 ${active ? 'text-zinc-600' : 'text-zinc-600'}`}
+                                                title={`Supprimer le tag "${mat}"`}
+                                            >
+                                                <X size={11} />
+                                            </button>
+                                        )}
+                                    </div>
                                 );
                             })}
                         </div>
                         <div className="flex gap-1.5">
-                            <input type="text" value={newTag} onChange={e => setNewTag(e.target.value)} placeholder="Nouveau tag matériel..." className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#09090b] border border-zinc-800 text-white outline-none" />
+                            <input type="text" value={newTag} onChange={e => setNewTag(e.target.value)} placeholder="Nouveau tag..." className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#09090b] border border-zinc-800 text-white outline-none" />
                             <button type="button" onClick={handleAddCustomTag} className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-zinc-200 font-mono flex items-center gap-1">
                                 <Plus size={12} /> Tag
                             </button>

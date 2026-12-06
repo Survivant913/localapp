@@ -664,7 +664,7 @@ export default function ProspectionManager({ currentUser }) {
                             {PROSPECTION_STATUSES.map(st => <option key={st} value={st}>{st}</option>)}
                         </select>
                         <select value={materialFilter} onChange={(e) => setMaterialFilter(e.target.value)} className="bg-[#09090b] border border-zinc-800 text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
-                            <option value="ALL">Matériel : Tous</option>
+                            <option value="ALL">Tags : Tous</option>
                             {activeBoardData.materials.map(m => <option key={m} value={m}>{m}</option>)}
                         </select>
                         <select value={contactFilter} onChange={(e) => setContactFilter(e.target.value)} className="bg-[#09090b] border border-zinc-800 text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
@@ -773,6 +773,15 @@ export default function ProspectionManager({ currentUser }) {
                             if (!activeBoardData.materials.includes(tag)) {
                                 updateBoardData(activeBoard.id, { ...activeBoardData, materials: [...activeBoardData.materials, tag] });
                             }
+                        }}
+                        onRemoveMaterialTag={(tag) => {
+                            const nextMaterials = activeBoardData.materials.filter(m => m !== tag);
+                            const nextCompanies = activeBoardData.companies.map(c => ({
+                                ...c,
+                                materials: Array.isArray(c.materials) ? c.materials.filter(m => m !== tag) : [],
+                            }));
+                            if (materialFilter === tag) setMaterialFilter('ALL');
+                            updateBoardData(activeBoard.id, { ...activeBoardData, materials: nextMaterials, companies: nextCompanies });
                         }}
                         onClose={() => setDrawerCompanyId(null)}
                     />
