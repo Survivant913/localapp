@@ -70,6 +70,8 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     const [plannerItemCost, setPlannerItemCost] = useState('');
     const [plannerItemAccount, setPlannerItemAccount] = useState(accounts[0]?.id || '');
     const [newAccountName, setNewAccountName] = useState('');
+    const [newAccountSafetyBase, setNewAccountSafetyBase] = useState('');
+    const [accountSafetyDrafts, setAccountSafetyDrafts] = useState({});
     const [editingAccountId, setEditingAccountId] = useState(null);
     const [editingAccountName, setEditingAccountName] = useState('');
     const [deletingAccountId, setDeletingAccountId] = useState(null);
@@ -483,9 +485,15 @@ export default function BudgetManager({ data, updateData, initialTab }) {
 
     const addAccount = () => { 
         if(!newAccountName.trim()) return;
-        const newAcc = { id: Date.now().toString(), name: newAccountName };
-        updateData({ ...data, budget: { ...budgetData, accounts: [...accounts, newAcc] } }, { table: 'accounts', data: newAcc, action: 'insert' }); 
-        setNewAccountName(''); 
+        const newAcc = { id: Date.now().toString(), name: newAccountName.trim() };
+        const initSecu = parseAmount(newAccountSafetyBase) || 0;
+        const nextSafetyBases = initSecu > 0 ? { ...planner.safetyBases, [newAcc.id]: initSecu } : planner.safetyBases;
+        updateData(
+            { ...data, budget: { ...budgetData, accounts: [...accounts, newAcc], planner: { ...planner, safetyBases: nextSafetyBases } } },
+            { table: 'accounts', data: newAcc, action: 'insert' }
+        ); 
+        setNewAccountName('');
+        setNewAccountSafetyBase('');
     };
 
     const deleteAccount = (id) => { 
@@ -1021,42 +1029,76 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 {/* --- COMPTES --- */}
                 {activeTab === 'accounts' && (
                     <div className="p-6 bg-zinc-50 dark:bg-[#09090b]">
-                        <div className="max-w-xl mx-auto space-y-6">
+                        <div className="max-w-3xl mx-auto space-y-6">
                             <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                                <h3 className="font-bold text-zinc-900 dark:text-white mb-4 flex items-center gap-2"><CreditCard size={18}/> Mes Comptes</h3>
+                                <h3 className="font-bold text-zinc-900 dark:text-white mb-4 flex items-center gap-2"><CreditCard size={18}/> Mes Comptes & Seuils de Sécurité</h3>
                                 <ul className="space-y-3 mb-6">
-                                    {accounts.map(acc => (
-                                        <li key={acc.id} className="flex justify-between items-center p-3 bg-gray-50 dark:bg-zinc-800 rounded-lg border border-gray-100 dark:border-zinc-700">
-                                            {editingAccountId === acc.id ? (
-                                                <div className="flex gap-2 flex-1 mr-2"><input type="text" value={editingAccountName} onChange={e => setEditingAccountName(e.target.value)} className="flex-1 px-2 py-1 border border-blue-300 rounded outline-none dark:bg-slate-600 dark:text-white" /><button onClick={saveEditAccount} className="text-green-600 hover:bg-green-50 p-1 rounded"><CheckCircle2 size={16}/></button></div>
-                                            ) : (<span className="font-medium text-gray-700 dark:text-gray-200">{acc.name}</span>)}
-                                            <div className="flex items-center gap-3">
-                                                <span className="font-bold text-gray-500 dark:text-gray-400 text-sm">{formatCurrency(getBalanceForAccount(acc.id))}</span>
-                                                <div className="flex gap-1">
-                                                      <button onClick={() => toggleHiddenAccount(acc.id)} className="text-gray-400 hover:text-slate-600 p-1" title={(data.profile?.settings?.hidden_accounts || []).includes(String(acc.id)) ? "Afficher dans les totaux globaux" : "Masquer des totaux globaux"}>
-                                                          {(data.profile?.settings?.hidden_accounts || []).includes(String(acc.id)) ? <EyeOff size={14}/> : <Eye size={14}/>}
-                                                      </button>
-                                                      {(acc.user_id && data.profile?.id && acc.user_id !== data.profile.id) ? (
-                                                        <button onClick={() => leaveAccount(acc.id)} className="text-gray-400 hover:text-red-600 p-1 text-xs font-bold bg-gray-100 dark:bg-zinc-800 rounded transition-colors" title="Quitter le compte partagé">Quitter</button>
+                                    {accounts.map(acc => {
+                                        const bal = getBalanceForAccount(acc.id);
+                                        const secu = Number(planner.safetyBases?.[acc.id]) || 0;
+                                        const horsSecu = round2(bal - secu);
+                                        const draftSecu = accountSafetyDrafts[acc.id] !== undefined ? accountSafetyDrafts[acc.id] : String(secu);
+                                        return (
+                                            <li key={acc.id} className="flex flex-wrap justify-between items-center gap-3 p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800">
+                                                <div className="min-w-[160px] flex-1">
+                                                    {editingAccountId === acc.id ? (
+                                                        <div className="flex gap-2"><input type="text" value={editingAccountName} onChange={e => setEditingAccountName(e.target.value)} className="flex-1 px-2 py-1 border border-zinc-500 rounded outline-none dark:bg-zinc-800 dark:text-white text-sm" /><button onClick={saveEditAccount} className="text-emerald-500 hover:bg-emerald-500/10 p-1 rounded"><CheckCircle2 size={16}/></button></div>
                                                     ) : (
-                                                        <>
-                                                            <button onClick={() => setSharingAccountId(acc.id)} className="text-gray-400 hover:text-purple-600 p-1" title="Partager"><Users size={14}/></button>
-                                                            <button onClick={() => startEditAccount(acc)} className="text-gray-400 hover:text-blue-600 p-1"><Edit size={14}/></button>
-                                                            {deletingAccountId === acc.id ? (
-                                                                <button onClick={() => deleteAccount(acc.id)} className="text-white bg-red-600 px-2 rounded text-xs hover:bg-red-700 transition-colors">Confirmer ?</button>
-                                                            ) : (
-                                                                <button onClick={() => setDeletingAccountId(acc.id)} className="text-gray-400 hover:text-red-600 p-1"><Trash2 size={14}/></button>
-                                                            )}
-                                                        </>
+                                                        <span className="font-bold text-zinc-900 dark:text-white text-sm">{acc.name}</span>
                                                     )}
+                                                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono mt-1">
+                                                        <span className="text-zinc-500">Solde : <strong className={bal >= 0 ? 'text-emerald-500' : 'text-rose-500'}>{formatCurrency(bal)}</strong></span>
+                                                        <span className="text-zinc-500">Hors sécu : <strong className={horsSecu >= 0 ? 'text-emerald-500' : 'text-rose-500'}>{horsSecu >= 0 ? '+' : ''}{formatCurrency(horsSecu)}</strong></span>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </li>
-                                    ))}
+
+                                                <div className="flex flex-wrap items-center gap-3">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-[10px] font-mono uppercase text-zinc-500">Seuil (€)</span>
+                                                        <input
+                                                            type="number"
+                                                            step="10"
+                                                            min="0"
+                                                            value={draftSecu}
+                                                            onChange={(e) => setAccountSafetyDrafts(prev => ({ ...prev, [acc.id]: e.target.value }))}
+                                                            className="w-24 px-2 py-1 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleSaveSafetyBaseFromTab(acc.id, draftSecu)}
+                                                            className="px-2 py-1 rounded-lg border border-emerald-500/40 text-emerald-500 hover:bg-emerald-500 hover:text-black text-[10px] font-mono font-bold"
+                                                        >
+                                                            OK
+                                                        </button>
+                                                    </div>
+
+                                                    <div className="flex gap-1">
+                                                        <button onClick={() => toggleHiddenAccount(acc.id)} className="text-gray-400 hover:text-slate-600 p-1" title={(data.profile?.settings?.hidden_accounts || []).includes(String(acc.id)) ? "Afficher dans les totaux globaux" : "Masquer des totaux globaux"}>
+                                                            {(data.profile?.settings?.hidden_accounts || []).includes(String(acc.id)) ? <EyeOff size={14}/> : <Eye size={14}/>}
+                                                        </button>
+                                                        {(acc.user_id && data.profile?.id && acc.user_id !== data.profile.id) ? (
+                                                            <button onClick={() => leaveAccount(acc.id)} className="text-gray-400 hover:text-red-600 p-1 text-xs font-bold bg-gray-100 dark:bg-zinc-800 rounded transition-colors" title="Quitter le compte partagé">Quitter</button>
+                                                        ) : (
+                                                            <>
+                                                                <button onClick={() => setSharingAccountId(acc.id)} className="text-gray-400 hover:text-purple-600 p-1" title="Partager"><Users size={14}/></button>
+                                                                <button onClick={() => startEditAccount(acc)} className="text-gray-400 hover:text-blue-600 p-1"><Edit size={14}/></button>
+                                                                {deletingAccountId === acc.id ? (
+                                                                    <button onClick={() => deleteAccount(acc.id)} className="text-white bg-red-600 px-2 rounded text-xs hover:bg-red-700 transition-colors">Confirmer ?</button>
+                                                                ) : (
+                                                                    <button onClick={() => setDeletingAccountId(acc.id)} className="text-gray-400 hover:text-red-600 p-1"><Trash2 size={14}/></button>
+                                                                )}
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </li>
+                                        );
+                                    })}
                                 </ul>
-                                <div className="flex gap-2 border-t border-gray-100 dark:border-zinc-800 pt-4">
-                                    <input type="text" placeholder="Nouveau compte..." value={newAccountName} onChange={e => setNewAccountName(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-lg outline-none focus:border-orange-500 dark:bg-zinc-800 dark:text-white" />
-                                    <button onClick={addAccount} className="px-4 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg hover:opacity-90 text-sm font-semibold flex items-center gap-2"><Plus size={16}/> Ajouter</button>
+                                <div className="flex flex-wrap gap-2 border-t border-zinc-200 dark:border-zinc-800 pt-4">
+                                    <input type="text" placeholder="Nouveau compte..." value={newAccountName} onChange={e => setNewAccountName(e.target.value)} className="flex-1 min-w-[160px] px-3 py-2 border border-zinc-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white text-xs" />
+                                    <input type="number" step="10" min="0" placeholder="Seuil sécurité (€)" value={newAccountSafetyBase} onChange={e => setNewAccountSafetyBase(e.target.value)} className="w-36 px-3 py-2 border border-zinc-300 dark:border-zinc-700 rounded-lg outline-none dark:bg-zinc-800 dark:text-white text-xs font-mono" />
+                                    <button onClick={addAccount} className="px-4 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg hover:opacity-90 text-xs font-mono font-bold flex items-center gap-2"><Plus size={15}/> Ajouter</button>
                                 </div>
                             </div>
                         </div>
