@@ -509,13 +509,17 @@ export default function Dashboard({ data, updateData, setView }) {
     const labels = data.customLabels || {};
 
     // --- FILTRES ---
+    const validAccountIds = new Set(accounts.map(a => String(a.id)));
+
     const isRelevantItem = (item) => {
         const hiddenAccounts = data.profile?.settings?.hidden_accounts || [];
-        const accId = String(item.accountId || item.account_id);
-        const targetId = String(item.targetAccountId || item.target_account_id);
-        
+        const accId = String(item.accountId || item.account_id || '');
+        const targetId = String(item.targetAccountId || item.target_account_id || '');
+
+        if (!validAccountIds.has(accId)) return false;
+
         if (dashboardFilter === 'total') {
-            return !hiddenAccounts.includes(accId) && !hiddenAccounts.includes(targetId);
+            return !hiddenAccounts.includes(accId) && (!targetId || !hiddenAccounts.includes(targetId));
         }
         return accId === String(dashboardFilter) || targetId === String(dashboardFilter);
     };
@@ -582,7 +586,10 @@ export default function Dashboard({ data, updateData, setView }) {
         return -amount;
     };
 
-    const currentBalanceRaw = transactions.filter(t => isRelevantItem(t)).reduce((acc, t) => acc + getFinancialImpact(t), 0);
+    const todayISO = toLocalISO(new Date());
+    const currentBalanceRaw = transactions
+        .filter(t => isRelevantItem(t) && toLocalISO(t.date) <= todayISO)
+        .reduce((acc, t) => acc + getFinancialImpact(t), 0);
     const currentBalance = Math.round(currentBalanceRaw * 100) / 100;
 
     const renderAmount = (val, withSign = false) => {

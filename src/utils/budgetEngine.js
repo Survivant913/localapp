@@ -385,7 +385,7 @@ export function calculateTotalBalance(accounts = [], transactions = [], hiddenAc
     let total = 0;
     (transactions || []).forEach(t => {
         const accId = String(t.accountId || t.account_id || '');
-        if (visibleIds.size > 0 && !visibleIds.has(accId)) return;
+        if (!visibleIds.has(accId)) return;
         const txDate = toISODate(t.date);
         if (txDate <= limit) {
             const amt = Number(t.amount) || 0;
@@ -417,7 +417,7 @@ export function getSimulatedFutureFlows(scheduled = [], recurring = [], recurrin
 
         if (item.type === 'transfer') {
             if (accountFilter === 'ALL') {
-                if (visibleIds.size > 0 && !visibleIds.has(srcId) && !visibleIds.has(dstId)) return;
+                if (!visibleIds.has(srcId) && !visibleIds.has(dstId)) return;
                 events.push({
                     id: item.id,
                     date: dateStr,
@@ -462,7 +462,7 @@ export function getSimulatedFutureFlows(scheduled = [], recurring = [], recurrin
             }
         } else {
             if (accountFilter !== 'ALL' && srcId !== String(accountFilter)) return;
-            if (accountFilter === 'ALL' && visibleIds.size > 0 && !visibleIds.has(srcId)) return;
+            if (accountFilter === 'ALL' && !visibleIds.has(srcId)) return;
             events.push({
                 id: item.id,
                 date: dateStr,

@@ -442,9 +442,16 @@ export default function App() {
                      ]);
                      if (accRes.data && shareRes.data) {
                          setData(prev => {
-                             const mappedTx = (txRes.data || []).map(t => ({ ...t, accountId: t.account_id }));
-                             const mappedRec = (recRes.data || []).map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
-                             const mappedSched = (schedRes.data || []).map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
+                             const validAccIds = new Set((accRes.data || []).map(a => String(a.id)));
+                             const mappedTx = (txRes.data || [])
+                                 .filter(t => validAccIds.has(String(t.account_id)))
+                                 .map(t => ({ ...t, accountId: t.account_id }));
+                             const mappedRec = (recRes.data || [])
+                                 .filter(r => validAccIds.has(String(r.account_id)))
+                                 .map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
+                             const mappedSched = (schedRes.data || [])
+                                 .filter(s => validAccIds.has(String(s.account_id)))
+                                 .map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
                              return { 
                                  ...prev, 
                                  account_shares: shareRes.data,
@@ -905,7 +912,10 @@ export default function App() {
          return 900000000000 + ((h >>> 0) % 90000000000) * 2 + leg;
      };
 
+     const validAccountIds = new Set(validAccounts.map(a => String(a.id)));
+
      (scheduled || []).forEach(s => {
+         if (!validAccountIds.has(String(s.account_id))) return;
          if (s.status === 'pending' && isDatePastOrToday(s.date)) {
              if (!isDuplicate(s.description, s.amount, s.date, s.account_id)) {
                  const baseId = makeDeterministicTxId('sched', s.id, s.date, 0);
@@ -924,6 +934,7 @@ export default function App() {
      });
 
      (recurring || []).forEach(r => {
+         if (!validAccountIds.has(String(r.account_id))) return;
          const recMeta = profile?.settings?.recurringMeta?.[r.id];
          if (recMeta?.paused) return;
          const periodicity = recMeta?.periodicity || {
@@ -983,11 +994,22 @@ export default function App() {
      const mergedRecurring = (recurring || []).map(r => updatedDBRecurring.find(ur => ur.id === r.id) || r);
      const mergedScheduled = (scheduled || []).map(s => updatedDBScheduled.find(us => us.id === s.id) || s);
 
-     const mappedTransactions = mergedTransactions.map(t => ({ ...t, accountId: t.account_id }));
-     const mappedRecurring = mergedRecurring.map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
-     const mappedScheduled = mergedScheduled.map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
-     const mappedPlannerItems = (plannerItems || []).map(i => ({ ...i, targetAccountId: i.target_account_id }));
-     const plannerBases = {}; (safetyBases || []).forEach(b => plannerBases[b.account_id] = b.amount);
+     const mappedTransactions = mergedTransactions
+         .filter(t => validAccountIds.has(String(t.account_id)))
+         .map(t => ({ ...t, accountId: t.account_id }));
+     const mappedRecurring = mergedRecurring
+         .filter(r => validAccountIds.has(String(r.account_id)))
+         .map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
+     const mappedScheduled = mergedScheduled
+         .filter(s => validAccountIds.has(String(s.account_id)))
+         .map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
+     const mappedPlannerItems = (plannerItems || [])
+         .filter(i => validAccountIds.has(String(i.target_account_id)))
+         .map(i => ({ ...i, targetAccountId: i.target_account_id }));
+     const plannerBases = {};
+     (safetyBases || []).forEach(b => {
+         if (validAccountIds.has(String(b.account_id))) plannerBases[b.account_id] = b.amount;
+     });
      const mappedProjects = (projects || []).map(p => ({ ...p, linkedAccountId: p.linked_account_id, notes: p.internal_notes || '' }));
      const mappedNotes = (notes || []).map(n => ({ ...n, linkedProjectId: n.linked_project_id, isPinned: n.is_pinned }));
      

@@ -490,9 +490,42 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     };
 
     const deleteAccount = (id) => { 
-        if (accounts.length <= 1) return; 
-        updateData({ ...data, budget: { ...budgetData, accounts: accounts.filter(a => a.id !== id) } }, { table: 'accounts', id: id, action: 'delete' }); 
-        setDeletingAccountId(null); 
+        if (accounts.length <= 1) return;
+        const idStr = String(id);
+        const nextAccounts = accounts.filter(a => String(a.id) !== idStr);
+        const nextTransactions = transactionsList.filter(t => String(t.accountId || t.account_id) !== idStr);
+        const nextRecurring = recurringList.filter(r => String(r.accountId || r.account_id) !== idStr);
+        const nextScheduled = scheduledList.filter(s => String(s.accountId || s.account_id) !== idStr);
+        const nextItems = (planner.items || []).filter(i => String(i.targetAccountId || i.target_account_id) !== idStr);
+        const nextSafetyBases = { ...(planner.safetyBases || {}) };
+        delete nextSafetyBases[id];
+        const nextShares = (data.account_shares || []).filter(s => String(s.account_id) !== idStr);
+
+        updateData(
+            {
+                ...data,
+                account_shares: nextShares,
+                budget: {
+                    ...budgetData,
+                    accounts: nextAccounts,
+                    transactions: nextTransactions,
+                    recurring: nextRecurring,
+                    scheduled: nextScheduled,
+                    planner: { ...planner, items: nextItems, safetyBases: nextSafetyBases },
+                },
+            },
+            [
+                { table: 'transactions', filter: { column: 'account_id', value: id }, action: 'delete' },
+                { table: 'recurring', filter: { column: 'account_id', value: id }, action: 'delete' },
+                { table: 'scheduled', filter: { column: 'account_id', value: id }, action: 'delete' },
+                { table: 'planner_items', filter: { column: 'target_account_id', value: id }, action: 'delete' },
+                { table: 'safety_bases', filter: { column: 'account_id', value: id }, action: 'delete' },
+                { table: 'account_shares', filter: { column: 'account_id', value: id }, action: 'delete' },
+                { table: 'accounts', id: id, action: 'delete' },
+            ]
+        );
+        if (String(forecastAccount) === idStr) setForecastAccount('total');
+        setDeletingAccountId(null);
     };
 
     const startEditAccount = (acc) => { setEditingAccountId(acc.id); setEditingAccountName(acc.name); };
@@ -919,11 +952,29 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     const leaveAccount = (accId) => {
         const share = data.account_shares?.find(s => String(s.account_id) === String(accId) && s.user_email?.toLowerCase() === data.profile?.email?.toLowerCase());
         if (share) {
+            const idStr = String(accId);
+            const nextSafetyBases = { ...(planner.safetyBases || {}) };
+            delete nextSafetyBases[accId];
             updateData(
-                { ...data, budget: { ...data.budget, accounts: data.budget.accounts.filter(a => String(a.id) !== String(accId)) } },
+                {
+                    ...data,
+                    account_shares: (data.account_shares || []).filter(s => s.id !== share.id),
+                    budget: {
+                        ...data.budget,
+                        accounts: data.budget.accounts.filter(a => String(a.id) !== idStr),
+                        transactions: transactionsList.filter(t => String(t.accountId || t.account_id) !== idStr),
+                        recurring: recurringList.filter(r => String(r.accountId || r.account_id) !== idStr),
+                        scheduled: scheduledList.filter(s => String(s.accountId || s.account_id) !== idStr),
+                        planner: {
+                            ...planner,
+                            items: (planner.items || []).filter(i => String(i.targetAccountId || i.target_account_id) !== idStr),
+                            safetyBases: nextSafetyBases,
+                        },
+                    },
+                },
                 { table: 'account_shares', id: share.id, action: 'delete' }
             );
-            if (String(forecastAccount) === String(accId)) {
+            if (String(forecastAccount) === idStr) {
                 setForecastAccount('total');
             }
         }

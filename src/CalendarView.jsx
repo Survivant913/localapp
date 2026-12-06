@@ -44,8 +44,15 @@ export default function CalendarView({ data }) {
     };
 
     // --- 1. INTELLIGENCE VISUELLE (FILTRAGE CORRIGÉ) ---
+    const validAccountIds = useMemo(() => {
+        const hidden = new Set((data.profile?.settings?.hidden_accounts || []).map(String));
+        return new Set(accounts.filter(a => a && a.id && !hidden.has(String(a.id))).map(a => String(a.id)));
+    }, [accounts, data.profile?.settings?.hidden_accounts]);
+
     const checkFilter = (itemId, targetId = null) => {
-        if (calendarFilter === 'total') return true;
+        if (calendarFilter === 'total') {
+            return validAccountIds.has(String(itemId || '')) || (targetId ? validAccountIds.has(String(targetId)) : false);
+        }
         // Comparaison souple String vs String
         if (itemId && String(itemId) === String(calendarFilter)) return true;
         if (targetId && String(targetId) === String(calendarFilter)) return true;
