@@ -214,6 +214,23 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
         d => d.isCatchupSlot && !d.isDone && d.dateStr >= todayISO
     ).length;
 
+    // Marquer les jours manqués ('deferred') qui ont effectivement été rattrapés ailleurs dans la semaine
+    const extraDoneCount = simulatedDays.filter(d => d.isDone && !d.isScheduled).length;
+    let remainingToCompensate = extraDoneCount;
+    simulatedDays.forEach(d => {
+        if (d.status === 'deferred') {
+            if (remainingToCompensate > 0) {
+                d.status = 'compensated';
+                d.isCompensated = true;
+                remainingToCompensate--;
+            } else {
+                d.isCompensated = false;
+            }
+        } else {
+            d.isCompensated = false;
+        }
+    });
+
     const targetSim = simulatedDays.find(d => d.dateStr === targetISO);
     const isScheduledTarget = scheduledDays.includes(targetDayObj.dayIndex);
     const isDoneOnTarget = doneSet.has(targetISO);
@@ -310,7 +327,9 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
 }
 
 /**
- * Calcule la série (streak) actuelle d'une habitude en tenant compte de ses jours prévus.
+ * Calcule la série (streak) actuelle d'une habitude :
+ * - Mode strict : s'arrête au premier jour prévu manqué.
+ * - Mode rattrapable : compte les séances accomplies tant que chaque semaine passée a été validée (0 raté).
  */
 export function calculateHabitStreak(habit, logs = null, realToday = new Date()) {
     const doneSet = getHabitDoneSet(habit, logs);
@@ -319,6 +338,26 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date())
     const scheduledDays = getHabitDays(habit);
     const d = new Date(realToday);
     d.setHours(12, 0, 0, 0);
+
+    if (isHabitCatchup(habit)) {
+        let streak = 0;
+        const curWeekEval = evaluateHabitWeek(habit, logs, d, d);
+        streak += curWeekEval.rawDoneCount ?? curWeekEval.doneCount;
+
+        // Parcourir les semaines précédentes (jusqu'à 52 semaines)
+        for (let w = 1; w <= 52; w++) {
+            const prevWeekRef = new Date(d);
+            prevWeekRef.setDate(d.getDate() - w * 7);
+            const ev = evaluateHabitWeek(habit, logs, prevWeekRef, d);
+            if (ev.targetCount === 0) continue;
+            if (ev.doneCount >= ev.targetCount || ev.missedCount === 0) {
+                streak += ev.rawDoneCount ?? ev.doneCount;
+            } else {
+                break;
+            }
+        }
+        return streak;
+    }
 
     let streak = 0;
     const todayStr = toLocalISO(d);

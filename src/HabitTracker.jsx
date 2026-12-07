@@ -2,8 +2,8 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 // CHEMIN CORRIGÉ : ./ car on est à la racine de src
 import { supabase } from './supabaseClient';
 import * as Icons from 'lucide-react';
-import { 
-    Plus, Trash2, Check, BarChart2, 
+import {
+    Plus, Trash2, Check, BarChart2,
     Settings, Target, ChevronLeft, ChevronRight, Zap, Loader2, List, CheckCircle2,
     Edit2, RotateCcw, RefreshCw, AlertTriangle
 } from 'lucide-react';
@@ -13,6 +13,7 @@ import {
     getHabitImportance,
     isHabitCatchup,
     getHabitDoneSet,
+    evaluateHabitWeek,
     computeWeeklySummary,
     calculateHabitStreak,
 } from './utils/habitEngine';
@@ -28,7 +29,7 @@ const DynamicIcon = ({ name, size = 24, className = "" }) => {
     if (!name) return null;
     const pascalName = name.charAt(0).toUpperCase() + name.slice(1);
     const IconComponent = Icons[pascalName] || Icons[name];
-    if (!IconComponent) return <span className="text-xs">?</span>; 
+    if (!IconComponent) return <span className="text-xs">?</span>;
     return <IconComponent size={size} className={className} />;
 };
 
@@ -46,10 +47,10 @@ export default function HabitTracker({ data, updateData }) {
             updateData({ ...data, habits: nextHabits });
         }
     };
-    const [activeTab, setActiveTab] = useState('daily'); 
+    const [activeTab, setActiveTab] = useState('daily');
     const [selectedDate, setSelectedDate] = useState(new Date());
-    const [statRange, setStatRange] = useState(7); 
-    
+    const [statRange, setStatRange] = useState(7);
+
     const [categories, setCategories] = useState([]);
     const [habits, setHabits] = useState([]);
     const [logs, setLogs] = useState([]);
@@ -68,13 +69,13 @@ export default function HabitTracker({ data, updateData }) {
             setLoading(true);
             const { data: cats } = await supabase.from('habit_categories').select('*').order('name');
             const { data: habs } = await supabase.from('habits').select('*').order('created_at');
-            
+
             const d = new Date(); d.setDate(d.getDate() - 365);
             const { data: lgs } = await supabase
                 .from('habit_logs')
                 .select('*')
                 .gte('date', getLocalYYYYMMDD(d))
-                .limit(10000); 
+                .limit(10000);
 
             const catsData = cats || [];
             const habsData = habs || [];
@@ -90,7 +91,7 @@ export default function HabitTracker({ data, updateData }) {
                 if (!logsByHabit[lg.habit_id]) logsByHabit[lg.habit_id] = [];
                 logsByHabit[lg.habit_id].push(lg.date);
             }
-            
+
             let repairedHabits = false;
             const syncedHabs = habsData.map(h => {
                 const existing = h.history || [];
@@ -124,10 +125,10 @@ export default function HabitTracker({ data, updateData }) {
             const dateStr = getLocalYYYYMMDD(selectedDate);
             const existingLog = logs.find(l => l.habit_id === habitId && l.date === dateStr);
             let newLogs = [...logs];
-            
+
             if (existingLog) {
                 newLogs = newLogs.filter(l => l.id !== existingLog.id);
-                setLogs(newLogs); 
+                setLogs(newLogs);
                 await supabase.from('habit_logs').delete().eq('id', existingLog.id);
 
                 // SYNC HISTORY FOR DASHBOARD
@@ -140,15 +141,15 @@ export default function HabitTracker({ data, updateData }) {
                     await supabase.from('habits').update({ history: newHistory }).eq('id', habitId);
                 }
             } else {
-                const tempId = Date.now(); 
+                const tempId = Date.now();
                 const newEntry = { id: tempId, habit_id: habitId, date: dateStr, completed: true };
                 newLogs.push(newEntry);
-                setLogs(newLogs); 
-                
-                const { data: inserted } = await supabase.from('habit_logs').insert({ 
-                    habit_id: habitId, date: dateStr, completed: true 
+                setLogs(newLogs);
+
+                const { data: inserted } = await supabase.from('habit_logs').insert({
+                    habit_id: habitId, date: dateStr, completed: true
                 }).select().single();
-                
+
                 if (inserted) {
                     setLogs(prev => prev.map(l => l.id === tempId ? inserted : l));
                 }
@@ -165,7 +166,7 @@ export default function HabitTracker({ data, updateData }) {
             }
         } catch (error) {
             console.error("Erreur toggle:", error);
-            loadHabitData(); 
+            loadHabitData();
         } finally {
             setProcessingHabits(prev => {
                 const next = new Set(prev);
@@ -177,12 +178,12 @@ export default function HabitTracker({ data, updateData }) {
 
     const addCategory = async (name, color) => {
         const { data: newCat } = await supabase.from('habit_categories').insert({ name, color }).select().single();
-        if (newCat) setCategories([...categories, newCat].sort((a,b) => a.name.localeCompare(b.name)));
+        if (newCat) setCategories([...categories, newCat].sort((a, b) => a.name.localeCompare(b.name)));
     };
 
     const deleteCategory = async (id) => {
         if (!window.confirm("⚠️ ATTENTION : Supprimer cette catégorie effacera DÉFINITIVEMENT toutes les habitudes et l'historique associés. Continuer ?")) return;
-        
+
         // Suppression locale
         setCategories(categories.filter(c => c.id !== id));
         setHabits(habits.filter(h => h.category_id !== id));
@@ -198,11 +199,11 @@ export default function HabitTracker({ data, updateData }) {
 
     // --- LOGIQUE AMÉLIORÉE : AJOUT / MODIFICATION ---
     const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup) => {
-        const payload = { 
-            name, 
-            category_id: (categoryId === "" || categoryId === "null") ? null : categoryId, 
+        const payload = {
+            name,
+            category_id: (categoryId === "" || categoryId === "null") ? null : categoryId,
             days_of_week: { days: daysOfWeek, importance: importance || 1, catchup: Boolean(catchup) },
-            icon: icon || null 
+            icon: icon || null
         };
 
         if (editingHabit) {
@@ -239,7 +240,7 @@ export default function HabitTracker({ data, updateData }) {
     // --- SUPPRESSION / RESET ---
     const deleteHabit = async (id) => {
         if (!window.confirm("Supprimer DÉFINITIVEMENT cette habitude et tout son historique ?")) return;
-        
+
         // Mise à jour de l'interface immédiatement
         const nextHabits = habits.filter(h => h.id !== id);
         setHabits(nextHabits);
@@ -277,8 +278,27 @@ export default function HabitTracker({ data, updateData }) {
         }
 
         const logSetByHabit = {};
+        const compensatedByHabit = {};
         habits.forEach(h => {
             logSetByHabit[h.id] = getHabitDoneSet(h, logs);
+            compensatedByHabit[h.id] = new Set();
+            if (isHabitCatchup(h)) {
+                const seenWeekKeys = new Set();
+                dates.forEach(d => {
+                    const dt = new Date(`${d.str}T12:00:00`);
+                    const jsDay = dt.getDay();
+                    const mon = new Date(dt);
+                    mon.setDate(dt.getDate() + (jsDay === 0 ? -6 : 1 - jsDay));
+                    const weekKey = getLocalYYYYMMDD(mon);
+                    if (!seenWeekKeys.has(weekKey)) {
+                        seenWeekKeys.add(weekKey);
+                        const ev = evaluateHabitWeek(h, logs, dt, today);
+                        ev.weekDays.forEach(wd => {
+                            if (wd.isCompensated) compensatedByHabit[h.id].add(wd.dateStr);
+                        });
+                    }
+                });
+            }
         });
 
         let totalGlobalPossible = 0;
@@ -298,10 +318,11 @@ export default function HabitTracker({ data, updateData }) {
                 dates.forEach(d => {
                     const isDone = hLogs.has(d.str);
                     const isScheduled = scheduledDays.includes(d.dayIndex);
+                    const isCompensated = compensatedByHabit[h.id]?.has(d.str);
                     if (isDone) {
                         totalDone += imp;
                         totalPossible += imp;
-                    } else if (isScheduled && !h.is_archived) {
+                    } else if (isScheduled && !h.is_archived && !isCompensated) {
                         totalPossible += imp;
                     }
                 });
@@ -326,12 +347,13 @@ export default function HabitTracker({ data, updateData }) {
             dates.forEach(d => {
                 const isDone = hLogs.has(d.str);
                 const isScheduled = scheduledDays.includes(d.dayIndex);
+                const isCompensated = compensatedByHabit[h.id]?.has(d.str);
                 if (isDone) {
                     doneSessions++;
                     plannedSessions++;
                     totalDone += imp;
                     totalPossible += imp;
-                } else if (isScheduled && !h.is_archived) {
+                } else if (isScheduled && !h.is_archived && !isCompensated) {
                     plannedSessions++;
                     totalPossible += imp;
                 }
@@ -373,12 +395,13 @@ export default function HabitTracker({ data, updateData }) {
                 const isDone = (logSetByHabit[h.id] || new Set()).has(dObj.str);
                 const scheduledDays = getHabitDays(h);
                 const isScheduled = scheduledDays.includes(dObj.dayIndex);
+                const isCompensated = compensatedByHabit[h.id]?.has(dObj.str);
                 const imp = getHabitImportance(h);
 
                 if (isDone) {
                     doneCount += imp;
                     activeHabitsCount += imp;
-                } else if (isScheduled && !h.is_archived) {
+                } else if (isScheduled && !h.is_archived && !isCompensated) {
                     activeHabitsCount += imp;
                 }
             });
@@ -449,23 +472,38 @@ export default function HabitTracker({ data, updateData }) {
             .map(ev => ({ ...ev.habit, _isCatchupTomorrow: ev.isCatchupTomorrow })),
         [weeklySummary]
     );
-    
+
     const uncategorizedVisibleHabits = visibleHabits.filter(h => !h.category_id);
     const categorizedVisibleHabits = categories.map(cat => ({
         ...cat,
         habits: visibleHabits.filter(h => h.category_id === cat.id)
     })).filter(c => c.habits.length > 0);
-    
+
     const activeHabitsForManagement = habits;
 
     const dailyProgress = useMemo(() => {
         if (visibleHabits.length === 0) return 0;
-        const totalImp = visibleHabits.reduce((acc, h) => acc + getHabitImportance(h), 0);
-        const doneImp = visibleHabits.filter(h => logs.some(l => l.habit_id === h.id && l.date === dateStr))
-                                     .reduce((acc, h) => acc + getHabitImportance(h), 0);
-        if (totalImp === 0) return 0;
+        let totalImp = 0;
+        let doneImp = 0;
+        let hasCompensated = false;
+
+        visibleHabits.forEach(h => {
+            const isDone = logs.some(l => l.habit_id === h.id && l.date === dateStr);
+            const dayInfo = evalByHabitId[h.id]?.weekDays?.find(w => w.dateStr === dateStr);
+            const imp = getHabitImportance(h);
+            if (isDone) {
+                doneImp += imp;
+                totalImp += imp;
+            } else if (dayInfo?.isCompensated) {
+                hasCompensated = true;
+            } else {
+                totalImp += imp;
+            }
+        });
+
+        if (totalImp === 0) return hasCompensated ? 100 : 0;
         return Math.round((doneImp / totalImp) * 100);
-    }, [visibleHabits, logs, dateStr]);
+    }, [visibleHabits, logs, dateStr, evalByHabitId]);
 
     return (
         <div className="flex flex-col h-full bg-zinc-100 dark:bg-[#09090b] transition-colors duration-200">
@@ -473,19 +511,19 @@ export default function HabitTracker({ data, updateData }) {
             <div className="bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-6 md:px-8 py-4 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 shrink-0 z-30">
                 <div className="flex bg-zinc-100 dark:bg-[#09090b] p-1 rounded-xl border border-zinc-200 dark:border-zinc-800">
                     <button onClick={() => setActiveTab('daily')} className={`flex items-center gap-2 px-5 py-2 rounded-lg text-xs font-mono font-bold transition-all ${activeTab === 'daily' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}>
-                        <CheckCircle2 size={15}/> AUJOURD'HUI
+                        <CheckCircle2 size={15} /> AUJOURD'HUI
                     </button>
                     <button onClick={() => setActiveTab('stats')} className={`flex items-center gap-2 px-5 py-2 rounded-lg text-xs font-mono font-bold transition-all ${activeTab === 'stats' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}>
-                        <BarChart2 size={15}/> ANALYSE
+                        <BarChart2 size={15} /> ANALYSE
                     </button>
                     <button onClick={() => setActiveTab('settings')} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-mono font-bold transition-all ${activeTab === 'settings' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}>
-                        <Settings size={16}/>
+                        <Settings size={16} />
                     </button>
                 </div>
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 md:px-6 py-6 custom-scrollbar">
-                
+
                 {/* VUE QUOTIDIENNE */}
                 {activeTab === 'daily' && (
                     <div className="w-full space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
@@ -501,11 +539,11 @@ export default function HabitTracker({ data, updateData }) {
                             </div>
                             <div className="flex-1 text-center md:text-left">
                                 <div className="flex items-center justify-center md:justify-start gap-3 mb-2">
-                                    <button onClick={() => changeDate(-1)} className="p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg transition-colors text-zinc-500"><ChevronLeft size={18}/></button>
+                                    <button onClick={() => changeDate(-1)} className="p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg transition-colors text-zinc-500"><ChevronLeft size={18} /></button>
                                     <h3 className="font-bold text-2xl capitalize dark:text-white">
                                         {selectedDate.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
                                     </h3>
-                                    <button onClick={() => changeDate(1)} className={`p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg transition-colors text-zinc-500 ${isToday ? 'invisible' : ''}`} disabled={isToday}><ChevronRight size={18}/></button>
+                                    <button onClick={() => changeDate(1)} className={`p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg transition-colors text-zinc-500 ${isToday ? 'invisible' : ''}`} disabled={isToday}><ChevronRight size={18} /></button>
                                 </div>
                                 <p className="text-zinc-500 font-mono text-sm">Focus du jour : {visibleHabits.filter(h => logs.some(l => l.habit_id === h.id && l.date === dateStr)).length} / {visibleHabits.length} tâches accomplies.</p>
                             </div>
@@ -575,7 +613,7 @@ export default function HabitTracker({ data, updateData }) {
 
                         {loading ? (
                             <div className="flex flex-col items-center justify-center py-20 gap-4">
-                                <Loader2 className="animate-spin text-zinc-900 dark:text-white w-10 h-10"/>
+                                <Loader2 className="animate-spin text-zinc-900 dark:text-white w-10 h-10" />
                             </div>
                         ) : visibleHabits.length === 0 ? (
                             <div className="text-center py-14 bg-white dark:bg-[#111113] rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800">
@@ -587,12 +625,13 @@ export default function HabitTracker({ data, updateData }) {
                                     <div className="animate-in fade-in duration-500">
                                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                             {uncategorizedVisibleHabits.map(h => (
-                                                 <HabitCard 
-                                                    key={h.id} 
+                                                <HabitCard
+                                                    key={h.id}
                                                     habit={h}
                                                     evalInfo={evalByHabitId[h.id]}
-                                                    isDone={logs.some(l => l.habit_id === h.id && l.date === dateStr)} 
-                                                    isProcessing={processingHabits.has(h.id)} 
+                                                    dateStr={dateStr}
+                                                    isDone={logs.some(l => l.habit_id === h.id && l.date === dateStr)}
+                                                    isProcessing={processingHabits.has(h.id)}
                                                     onToggle={() => toggleHabit(h.id)}
                                                 />
                                             ))}
@@ -613,12 +652,13 @@ export default function HabitTracker({ data, updateData }) {
                                         </div>
                                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                             {cat.habits.map(h => (
-                                                <HabitCard 
-                                                    key={h.id} 
+                                                <HabitCard
+                                                    key={h.id}
                                                     habit={h}
                                                     evalInfo={evalByHabitId[h.id]}
-                                                    isDone={logs.some(l => l.habit_id === h.id && l.date === dateStr)} 
-                                                    isProcessing={processingHabits.has(h.id)} 
+                                                    dateStr={dateStr}
+                                                    isDone={logs.some(l => l.habit_id === h.id && l.date === dateStr)}
+                                                    isProcessing={processingHabits.has(h.id)}
                                                     onToggle={() => toggleHabit(h.id)}
                                                 />
                                             ))}
@@ -627,7 +667,7 @@ export default function HabitTracker({ data, updateData }) {
                                 ))}
                             </div>
                         )}
-                        
+
                         {/* Aperçu Demain */}
                         {tomorrowHabits.length > 0 && isToday && (
                             <div className="mt-12 pt-8 pb-8 border-t border-zinc-200 dark:border-zinc-800">
@@ -731,7 +771,7 @@ export default function HabitTracker({ data, updateData }) {
                         {stats.domainStats.length > 0 && (
                             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
                                 {stats.domainStats.map(cat => (
-                                    <div key={'cat-'+cat.id} className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col items-center transition-all duration-200 hover:border-zinc-400 dark:hover:border-zinc-600">
+                                    <div key={'cat-' + cat.id} className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col items-center transition-all duration-200 hover:border-zinc-400 dark:hover:border-zinc-600">
                                         <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-3 text-center truncate w-full">{cat.name}</span>
                                         <div className="relative w-16 h-16 flex items-center justify-center">
                                             <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
@@ -793,7 +833,7 @@ export default function HabitTracker({ data, updateData }) {
                 {activeTab === 'settings' && (
                     <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in duration-300">
                         <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                            <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><List size={18}/> Domaines</h3>
+                            <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><List size={18} /> Domaines</h3>
                             <div className="space-y-2.5 mb-6">
                                 {categories.map(c => (
                                     <div key={c.id} className="flex justify-between items-center p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all">
@@ -801,12 +841,12 @@ export default function HabitTracker({ data, updateData }) {
                                             <div className={`w-2.5 h-2.5 rounded-full ${c.color || 'bg-zinc-400'}`}></div>
                                             <span className="font-semibold text-sm text-zinc-800 dark:text-zinc-200">{c.name}</span>
                                         </div>
-                                        <button onClick={() => deleteCategory(c.id)} className="p-1.5 text-zinc-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all"><Trash2 size={15}/></button>
+                                        <button onClick={() => deleteCategory(c.id)} className="p-1.5 text-zinc-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all"><Trash2 size={15} /></button>
                                     </div>
                                 ))}
                             </div>
-                            <form onSubmit={(e) => { e.preventDefault(); const name = e.target.catName.value; const color = e.target.catColor.value; if(name) { addCategory(name, color); e.target.reset(); } }} className="flex gap-2 pt-5 border-t border-zinc-200 dark:border-zinc-800">
-                                <input name="catName" placeholder="Nom..." className="flex-1 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 dark:text-white transition-all text-sm font-medium" required/>
+                            <form onSubmit={(e) => { e.preventDefault(); const name = e.target.catName.value; const color = e.target.catColor.value; if (name) { addCategory(name, color); e.target.reset(); } }} className="flex gap-2 pt-5 border-t border-zinc-200 dark:border-zinc-800">
+                                <input name="catName" placeholder="Nom..." className="flex-1 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 dark:text-white transition-all text-sm font-medium" required />
                                 <select name="catColor" className="p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 dark:text-white cursor-pointer text-sm font-medium">
                                     <option value="bg-blue-500">Bleu</option>
                                     <option value="bg-green-500">Vert</option>
@@ -814,12 +854,12 @@ export default function HabitTracker({ data, updateData }) {
                                     <option value="bg-orange-500">Orange</option>
                                     <option value="bg-red-500">Rouge</option>
                                 </select>
-                                <button type="submit" className="p-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl hover:opacity-90 transition-all"><Plus size={18}/></button>
+                                <button type="submit" className="p-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl hover:opacity-90 transition-all"><Plus size={18} /></button>
                             </form>
                         </div>
 
                         <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                            <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><Target size={18}/> Catalogue Habitudes</h3>
+                            <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><Target size={18} /> Catalogue Habitudes</h3>
                             <div className="space-y-2.5 mb-6 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
                                 {activeHabitsForManagement.map(h => (
                                     <div key={h.id} className="flex justify-between items-center p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all group">
@@ -832,26 +872,26 @@ export default function HabitTracker({ data, updateData }) {
                                                 )}
                                             </div>
                                             <div className="flex gap-1 mt-2">
-                                                {['D','L','M','M','J','V','S'].map((d, i) => (
+                                                {['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((d, i) => (
                                                     <span key={i} className={`text-[8px] w-4 h-4 flex items-center justify-center rounded font-mono font-bold ${(getHabitDays(h)).includes(i) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-400 dark:text-zinc-600'}`}>{d}</span>
                                                 ))}
                                             </div>
                                         </div>
                                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all">
-                                            <button onClick={() => resetHabitHistory(h.id)} className="p-2 text-zinc-400 hover:text-amber-500 hover:bg-amber-500/10 rounded-lg transition-all" title="Remettre à zéro l'historique"><RotateCcw size={15}/></button>
-                                            <button onClick={() => startEditingHabit(h)} className="p-2 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-all" title="Modifier"><Edit2 size={15}/></button>
-                                            <button onClick={() => deleteHabit(h.id)} className="p-2 text-zinc-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all" title="Supprimer complètement"><Trash2 size={15}/></button>
+                                            <button onClick={() => resetHabitHistory(h.id)} className="p-2 text-zinc-400 hover:text-amber-500 hover:bg-amber-500/10 rounded-lg transition-all" title="Remettre à zéro l'historique"><RotateCcw size={15} /></button>
+                                            <button onClick={() => startEditingHabit(h)} className="p-2 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-all" title="Modifier"><Edit2 size={15} /></button>
+                                            <button onClick={() => deleteHabit(h.id)} className="p-2 text-zinc-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all" title="Supprimer complètement"><Trash2 size={15} /></button>
                                         </div>
                                     </div>
                                 ))}
                             </div>
-                            
+
                             {/* COMPOSANT HABITCREATOR avec les props nécessaires */}
-                            <HabitCreator 
-                                categories={categories} 
-                                onAdd={addHabit} 
-                                editingHabit={editingHabit} 
-                                onCancelEdit={() => setEditingHabit(null)} 
+                            <HabitCreator
+                                categories={categories}
+                                onAdd={addHabit}
+                                editingHabit={editingHabit}
+                                onCancelEdit={() => setEditingHabit(null)}
                             />
                         </div>
                     </div>
@@ -861,15 +901,17 @@ export default function HabitTracker({ data, updateData }) {
     );
 }
 
-function HabitCard({ habit, evalInfo, isDone, isProcessing, onToggle, colorClass, iconColor }) {
+function HabitCard({ habit, evalInfo, dateStr, isDone, isProcessing, onToggle, colorClass, iconColor }) {
     const isCatchup = Boolean(evalInfo?.isCatchupOnTarget);
+    const dayInfo = evalInfo?.weekDays?.find(w => w.dateStr === dateStr);
+    const isCompensated = !isDone && Boolean(dayInfo?.isCompensated);
     return (
-        <div 
+        <div
             onClick={() => !isProcessing && onToggle()}
             className={`
                 group relative flex items-center justify-between p-5 rounded-2xl border transition-all duration-200 cursor-pointer select-none active:scale-[0.99] overflow-hidden
-                ${isDone 
-                    ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-300 dark:border-zinc-700' 
+                ${isDone || isCompensated
+                    ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-300 dark:border-zinc-700'
                     : isCatchup
                         ? 'bg-white dark:bg-[#111113] border-amber-500/40 hover:border-amber-500'
                         : `bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 ${colorClass || ''}`
@@ -890,7 +932,7 @@ function HabitCard({ habit, evalInfo, isDone, isProcessing, onToggle, colorClass
                 </div>
                 <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                        <span className={`text-base font-semibold block transition-all truncate ${isDone ? 'text-zinc-400 dark:text-zinc-500 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
+                        <span className={`text-base font-semibold block transition-all truncate ${isDone || isCompensated ? 'text-zinc-400 dark:text-zinc-500 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
                             {habit.name}
                         </span>
                         {isCatchup && !isDone && (
@@ -898,14 +940,19 @@ function HabitCard({ habit, evalInfo, isDone, isProcessing, onToggle, colorClass
                                 Rattrapage
                             </span>
                         )}
+                        {isCompensated && (
+                            <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                                Rattrapée
+                            </span>
+                        )}
                     </div>
                     <span className="text-[11px] font-mono text-zinc-500">
-                        {isDone ? 'Complété' : isCatchup ? 'Séance reportée à aujourd\'hui' : 'À faire aujourd\'hui'}
+                        {isDone ? 'Complété' : isCompensated ? 'Reportée et rattrapée cette semaine' : isCatchup ? 'Séance reportée à aujourd\'hui' : 'À faire aujourd\'hui'}
                         {evalInfo ? ` • ${evalInfo.doneCount}/${evalInfo.targetCount} sem.` : ''}
                     </span>
                 </div>
             </div>
-            
+
             <div className={`relative z-10 w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${isDone ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]' : 'border-zinc-300 dark:border-zinc-700 text-transparent group-hover:border-zinc-500'}`}>
                 <Check size={14} strokeWidth={3} />
             </div>
@@ -917,7 +964,7 @@ function HabitCard({ habit, evalInfo, isDone, isProcessing, onToggle, colorClass
 function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
     const [name, setName] = useState('');
     const [categoryId, setCategoryId] = useState('');
-    const [selectedDays, setSelectedDays] = useState([0,1,2,3,4,5,6]); 
+    const [selectedDays, setSelectedDays] = useState([0, 1, 2, 3, 4, 5, 6]);
     const [selectedIcon, setSelectedIcon] = useState('');
     const [importance, setImportance] = useState(1);
     const [catchup, setCatchup] = useState(false);
@@ -927,7 +974,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
         if (editingHabit) {
             setName(editingHabit.name);
             setCategoryId(editingHabit.category_id || '');
-            setSelectedDays(Array.isArray(editingHabit?.days_of_week) ? editingHabit.days_of_week : (editingHabit?.days_of_week?.days || [0,1,2,3,4,5,6]));
+            setSelectedDays(Array.isArray(editingHabit?.days_of_week) ? editingHabit.days_of_week : (editingHabit?.days_of_week?.days || [0, 1, 2, 3, 4, 5, 6]));
             setSelectedIcon(editingHabit.icon || '');
             setImportance(Array.isArray(editingHabit?.days_of_week) ? 1 : (editingHabit?.days_of_week?.importance || 1));
             setCatchup(isHabitCatchup(editingHabit));
@@ -944,11 +991,11 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
 
     const handleSubmit = (e) => {
         e.preventDefault();
-        if(name) { 
-            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup); 
+        if (name) {
+            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup);
             setName('');
             setCategoryId('');
-            setSelectedDays([0,1,2,3,4,5,6]); 
+            setSelectedDays([0, 1, 2, 3, 4, 5, 6]);
             setSelectedIcon('');
             setImportance(1);
             setCatchup(false);
@@ -960,15 +1007,15 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
             {editingHabit && <div className="text-[10px] font-mono font-bold text-zinc-900 dark:text-white uppercase tracking-widest bg-zinc-200 dark:bg-zinc-800 px-3 py-1 rounded w-fit">Mode Modification</div>}
             <div className="space-y-4">
                 <div className="flex flex-col md:flex-row gap-2">
-                    <input 
-                        value={name} 
+                    <input
+                        value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Nom de l'habitude..." 
-                        className="flex-1 w-full p-3 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 dark:text-white transition-all font-semibold text-sm" 
+                        placeholder="Nom de l'habitude..."
+                        className="flex-1 w-full p-3 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 dark:text-white transition-all font-semibold text-sm"
                         required
                     />
-                    <select 
-                        value={categoryId} 
+                    <select
+                        value={categoryId}
                         onChange={(e) => setCategoryId(e.target.value)}
                         className="p-3 w-full md:w-1/3 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 dark:text-white cursor-pointer font-semibold text-sm"
                     >
@@ -980,9 +1027,9 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
                 <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl">
                     <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto custom-scrollbar pr-2">
                         {PREMIUM_ICONS.map(iconName => (
-                            <button 
-                                key={iconName} 
-                                type="button" 
+                            <button
+                                key={iconName}
+                                type="button"
                                 onClick={() => setSelectedIcon(iconName === selectedIcon ? '' : iconName)}
                                 className={`w-9 h-9 flex items-center justify-center rounded-lg transition-all border ${selectedIcon === iconName ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'}`}
                                 title={iconName}
@@ -997,7 +1044,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
                     <div className="flex-1 w-full bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                         <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest shrink-0">Fréquence</span>
                         <div className="flex flex-wrap gap-1 justify-end">
-                            {['D','L','M','M','J','V','S'].map((d, i) => (
+                            {['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((d, i) => (
                                 <button key={i} type="button" onClick={() => toggleDay(i)} className={`w-7 h-7 rounded-md text-[10px] font-mono font-bold transition-all duration-150 shrink-0 ${selectedDays.includes(i) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-white'}`}>{d}</button>
                             ))}
                         </div>
@@ -1041,7 +1088,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
                         </>
                     ) : (
                         <button type="submit" className="px-5 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl flex items-center justify-center gap-2 font-mono font-bold uppercase tracking-wider text-xs hover:opacity-90 active:scale-95 transition-all shrink-0 w-full sm:w-auto">
-                            <Plus size={16}/> Ajouter
+                            <Plus size={16} /> Ajouter
                         </button>
                     )}
                 </div>
