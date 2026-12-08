@@ -145,30 +145,27 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
 
     const movePage = async (index, direction, e) => {
         e.stopPropagation();
+        const swapIdx = direction === 'up' ? index - 1 : direction === 'down' ? index + 1 : -1;
+        if (swapIdx < 0 || swapIdx >= pages.length) return;
+
         const newPages = [...pages];
-        let current, swap;
-        if (direction === 'up' && index > 0) {
-            current = { ...newPages[index] };
-            swap = { ...newPages[index - 1] };
-        } else if (direction === 'down' && index < newPages.length - 1) {
-            current = { ...newPages[index] };
-            swap = { ...newPages[index + 1] };
-        } else return;
+        const [moved] = newPages.splice(index, 1);
+        newPages.splice(swapIdx, 0, moved);
 
-        const temp = current.created_at;
-        current.created_at = swap.created_at;
-        swap.created_at = temp;
+        const baseMs = Math.min(
+            ...newPages.map(p => new Date(p.created_at || Date.now()).getTime())
+        ) || Date.now();
+        const reordered = newPages.map((p, idx) => ({
+            ...p,
+            created_at: new Date(baseMs + idx * 1000).toISOString(),
+        }));
+        setPages(reordered);
 
-        newPages[index] = current;
-        if (direction === 'up') newPages[index - 1] = swap;
-        else newPages[index + 1] = swap;
-        newPages.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-        setPages(newPages);
-
-        await Promise.all([
-            supabase.from('venture_pages').update({ created_at: current.created_at }).eq('id', current.id),
-            supabase.from('venture_pages').update({ created_at: swap.created_at }).eq('id', swap.id),
-        ]);
+        await Promise.all(
+            reordered.map(p =>
+                supabase.from('venture_pages').update({ created_at: p.created_at }).eq('id', p.id)
+            )
+        );
     };
 
     const deletePage = async (id, e) => {
@@ -178,14 +175,21 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
             if (savePageTimeoutRef.current) clearTimeout(savePageTimeoutRef.current);
             dirtyPageRef.current = null;
         }
-        await supabase.from('venture_pages').delete().eq('id', id);
+        const { error } = await supabase.from('venture_pages').delete().eq('id', id);
+        if (error) {
+            alert(`Erreur suppression : ${error.message}`);
+            return;
+        }
         const newPages = pages.filter(p => p.id !== id);
         setPages(newPages);
         if (activePageId === id) setActivePageId(newPages[0]?.id || null);
     };
 
+    const activePage = pages.find(p => p.id === activePageId) || pages[0] || null;
+    const effectiveActivePageId = activePage?.id || null;
+
     const handleEditorUpdate = (title, content) => {
-        const id = activePageId;
+        const id = effectiveActivePageId;
         if (!id) return;
         setPages(prev => prev.map(p => (p.id === id ? { ...p, title, content } : p)));
         dirtyPageRef.current = { ventureId: venture.id, id, title, content };
@@ -205,8 +209,6 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
             return hay.includes(q);
         });
     }, [pages, searchQuery]);
-
-    const activePage = pages.find(p => p.id === activePageId);
 
     const activeMetrics = useMemo(() => {
         if (!activePage) return { words: 0, readMin: 0 };
@@ -266,7 +268,7 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
                             </div>
                         ) : (
                             filteredPages.map((page, index) => {
-                                const isSelected = activePageId === page.id;
+                                const isSelected = effectiveActivePageId === page.id;
                                 return (
                                     <div
                                         key={page.id}

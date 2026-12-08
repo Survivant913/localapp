@@ -271,7 +271,7 @@ export default function WorkspaceStrategy({ venture }) {
                         ? prevId
                         : formatted['__board_structure__'][0].id
                 );
-            } else {
+            } else if (!error) {
                 setStructure(DEFAULT_BOARD_STRUCTURE);
                 setActiveBoardId(DEFAULT_BOARD_STRUCTURE[0].id);
                 supabase
@@ -280,6 +280,10 @@ export default function WorkspaceStrategy({ venture }) {
                         { venture_id: currentVentureId, type: 'custom_board', section_id: '__board_structure__', content: DEFAULT_BOARD_STRUCTURE },
                         { onConflict: 'venture_id, section_id' }
                     );
+            } else {
+                setStructure(DEFAULT_BOARD_STRUCTURE);
+                setActiveBoardId(DEFAULT_BOARD_STRUCTURE[0].id);
+                setSaveState('error');
             }
             setData(formatted);
             setLoading(false);

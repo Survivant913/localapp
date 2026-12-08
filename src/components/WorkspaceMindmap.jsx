@@ -190,7 +190,7 @@ export default function WorkspaceMindmap({ venture, currentUserEmail }) {
                 nodesRef.current = data.content;
                 setNodes(data.content);
                 setTimeout(() => fitView(data.content), 30);
-            } else {
+            } else if (!error) {
                 const root = [{ id: 'root', x: 300, y: 240, label: venture.title || 'Idée Centrale', type: 'root', color: 'blue', collapsed: false, note: '' }];
                 nodesRef.current = root;
                 setNodes(root);
@@ -198,6 +198,8 @@ export default function WorkspaceMindmap({ venture, currentUserEmail }) {
                 await supabase
                     .from('venture_mindmaps')
                     .upsert({ venture_id: currentVentureId, content: root, updated_at: new Date().toISOString() }, { onConflict: 'venture_id' });
+            } else {
+                setSaveState('error');
             }
             setLoading(false);
         };

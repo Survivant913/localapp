@@ -86,12 +86,17 @@ export default function WorkspaceFinance({ venture }) {
                 };
                 latestDataRef.current = merged;
                 setData(merged);
-            } else {
+            } else if (!finRes.error) {
                 latestDataRef.current = DEFAULT_DATA;
                 setData(DEFAULT_DATA);
                 await supabase
                     .from('venture_financials')
                     .upsert({ venture_id: currentVentureId, scenarios: DEFAULT_DATA, updated_at: new Date().toISOString() }, { onConflict: 'venture_id' });
+            } else {
+                console.error('Erreur chargement venture_financials:', finRes.error);
+                latestDataRef.current = DEFAULT_DATA;
+                setData(DEFAULT_DATA);
+                setSaveState('error');
             }
             setLedger(ledgerRes.data || []);
             setLoading(false);
@@ -178,7 +183,11 @@ export default function WorkspaceFinance({ venture }) {
 
     const deleteLedgerEntry = async (id) => {
         const { error } = await supabase.from('venture_finance').delete().eq('id', id);
-        if (!error) setLedger(prev => prev.filter(r => r.id !== id));
+        if (error) {
+            alert(`Suppression impossible : ${error.message}`);
+            return;
+        }
+        setLedger(prev => prev.filter(r => r.id !== id));
     };
 
     const computeMetrics = (sc, cap) => {

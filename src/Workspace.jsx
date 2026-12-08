@@ -1,14 +1,10 @@
-import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
-import { 
-  Plus, FileText, Users, ArrowLeft, Trash2, 
-  Activity, Target, DollarSign, BarChart2, Share2, Menu, 
-  Sun, Zap, AlertTriangle, Check, X, Box, Move, 
-  ZoomIn, ZoomOut, Maximize, Minimize, GitCommit, GripHorizontal, Minus,
-  Wallet, Clock, Trophy, Swords, Settings, Eye, EyeOff,
-  Printer, Loader2, LogOut, LayoutList, MessageSquare, Send,
-  PieChart, TrendingUp, TrendingDown, LayoutDashboard,
-  ChevronUp, ChevronDown
+import {
+  Plus, FileText, Users, ArrowLeft, Trash2,
+  Activity, DollarSign, Share2, X,
+  Maximize, Minimize, Swords, Printer, Loader2, LogOut,
+  LayoutList, MessageSquare, LayoutDashboard
 } from 'lucide-react';
 import WorkspaceEditor from './components/WorkspaceEditor';
 import WorkspaceStrategy from './components/WorkspaceStrategy';
@@ -16,6 +12,8 @@ import WorkspaceMindmap from './components/WorkspaceMindmap';
 import WorkspaceFinance from './components/WorkspaceFinance';
 import WorkspaceCompetitors from './components/WorkspaceCompetitors';
 import WorkspaceKanban from './components/WorkspaceKanban';
+import WorkspaceAnalytics from './components/WorkspaceAnalytics';
+import WorkspaceChat from './components/WorkspaceChat';
 
 // --- MODULES ---
 const MODULES = [
@@ -28,376 +26,6 @@ const MODULES = [
     { id: 'analytics', label: 'Analyses', icon: LayoutDashboard },
     { id: 'chat', label: 'Discussion', icon: MessageSquare },
 ];
-
-// ==========================================
-// 6. MODULE ANALYSES
-// ==========================================
-const AnalyticsModule = ({ venture }) => {
-    const [charts, setCharts] = useState([]);
-    const [activeChartId, setActiveChartId] = useState(null);
-    const [loading, setLoading] = useState(true);
-    const [saveTimer, setSaveTimer] = useState(null);
-    
-    // Champs de saisie
-    const [newLabel, setNewLabel] = useState('');
-    const [newVal, setNewVal] = useState('');
-
-    const channelRef = useRef(null);
-
-    useEffect(() => {
-        if (!venture) return;
-        const fetchCharts = async () => {
-            const { data } = await supabase.from('venture_analytics').select('*').eq('venture_id', venture.id).order('created_at', { ascending: true });
-            if (data) {
-                setCharts(data);
-                if (data.length > 0) setActiveChartId(data[0].id);
-            }
-            setLoading(false);
-        };
-        fetchCharts();
-        const channel = supabase.channel(`venture_analytics_${venture.id}`, { config: { broadcast: { self: false } } })
-            .on('broadcast', { event: 'update' }, ({ payload }) => {
-                setCharts(payload.charts);
-            })
-            .subscribe();
-            
-        channelRef.current = channel;
-        return () => supabase.removeChannel(channel);
-    }, [venture]);
-
-    const updateChart = (id, field, value) => {
-        const updated = charts.map(c => c.id === id ? { ...c, [field]: value } : c);
-        setCharts(updated);
-        channelRef.current?.send({ type: 'broadcast', event: 'update', payload: { charts: updated } });
-        
-        if (saveTimer) clearTimeout(saveTimer);
-        setSaveTimer(setTimeout(async () => {
-            await supabase.from('venture_analytics').update({ [field]: value, updated_at: new Date().toISOString() }).eq('id', id);
-        }, 1000));
-    };
-
-    const addChart = async () => {
-        const newChart = { venture_id: venture.id, title: 'Nouvelle Analyse', chart_type: 'line', data_points: [], show_trend: true };
-        const { data } = await supabase.from('venture_analytics').insert([newChart]).select();
-        if (data && data.length > 0) {
-            const newCharts = [...charts, data[0]];
-            setCharts(newCharts);
-            setActiveChartId(data[0].id);
-            channelRef.current?.send({ type: 'broadcast', event: 'update', payload: { charts: newCharts } });
-        }
-    };
-
-    const deleteChart = async (id, e) => {
-        e.stopPropagation();
-        if (!window.confirm("Supprimer ce graphique et toutes ses données ?")) return;
-        await supabase.from('venture_analytics').delete().eq('id', id);
-        const remaining = charts.filter(c => c.id !== id);
-        setCharts(remaining);
-        if (activeChartId === id) setActiveChartId(remaining[0]?.id || null);
-        channelRef.current?.send({ type: 'broadcast', event: 'update', payload: { charts: remaining } });
-    };
-
-    const moveChart = async (index, direction, e) => {
-        e.stopPropagation();
-        const newCharts = [...charts];
-        let current, swap;
-        if (direction === 'up' && index > 0) {
-            current = newCharts[index]; swap = newCharts[index - 1];
-        } else if (direction === 'down' && index < newCharts.length - 1) {
-            current = newCharts[index]; swap = newCharts[index + 1];
-        } else return;
-        
-        const temp = current.created_at;
-        current.created_at = swap.created_at;
-        swap.created_at = temp;
-        
-        newCharts.sort((a,b) => new Date(a.created_at) - new Date(b.created_at));
-        setCharts(newCharts);
-        channelRef.current?.send({ type: 'broadcast', event: 'update', payload: { charts: newCharts } });
-        await Promise.all([
-            supabase.from('venture_analytics').update({ created_at: current.created_at }).eq('id', current.id),
-            supabase.from('venture_analytics').update({ created_at: swap.created_at }).eq('id', swap.id)
-        ]);
-    };
-
-    const activeChart = charts.find(c => c.id === activeChartId);
-
-    const addDataPoint = () => {
-        if (!newLabel.trim() || !newVal) return;
-        const v = parseFloat(newVal);
-        if (isNaN(v)) return;
-        
-        const pts = [...(activeChart.data_points || []), { id: crypto.randomUUID(), label: newLabel, value: v }];
-        updateChart(activeChart.id, 'data_points', pts);
-        setNewLabel('');
-        setNewVal('');
-    };
-
-    const removeDataPoint = (ptId) => {
-        const pts = (activeChart.data_points || []).filter(p => p.id !== ptId);
-        updateChart(activeChart.id, 'data_points', pts);
-    };
-
-    // Calculs KPI
-    const pts = activeChart?.data_points || [];
-    const total = pts.reduce((sum, p) => sum + p.value, 0);
-    const avg = pts.length > 0 ? total / pts.length : 0;
-    const max = pts.length > 0 ? Math.max(...pts.map(p => p.value)) : 0;
-    const trend = pts.length > 1 ? pts[pts.length - 1].value - pts[pts.length - 2].value : 0;
-
-    const renderSVG = () => {
-        if (!activeChart || pts.length === 0) return <div className="flex-1 flex items-center justify-center text-slate-400 text-sm">Ajoutez des données ci-dessous pour générer le graphique.</div>;
-        
-        const W = 800;
-        const H = 350;
-        const P = 50;
-        
-        const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899'];
-
-        if (activeChart.chart_type === 'pie') {
-            if (total === 0) return null;
-            let startAngle = 0;
-            const cx = W / 2;
-            const cy = H / 2;
-            const r = Math.min(W, H) / 2 - 20;
-            
-            return (
-                <div className="flex items-center w-full h-full gap-8">
-                    <svg viewBox={`0 0 ${W} ${H}`} className="w-2/3 h-full overflow-visible" preserveAspectRatio="xMidYMid meet">
-                        {pts.map((p, i) => {
-                            const angle = (Math.abs(p.value) / Math.abs(total)) * Math.PI * 2;
-                            const endAngle = startAngle + angle;
-                            
-                            const x1 = cx + r * Math.cos(startAngle - Math.PI/2);
-                            const y1 = cy + r * Math.sin(startAngle - Math.PI/2);
-                            const x2 = cx + r * Math.cos(endAngle - Math.PI/2);
-                            const y2 = cy + r * Math.sin(endAngle - Math.PI/2);
-                            
-                            const largeArc = angle > Math.PI ? 1 : 0;
-                            const d = angle >= Math.PI * 2 * 0.999 
-                                ? `M ${cx} ${cy-r} A ${r} ${r} 0 1 1 ${cx} ${cy+r} A ${r} ${r} 0 1 1 ${cx} ${cy-r}`
-                                : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-                            
-                            startAngle += angle;
-                            return <path key={p.id} d={d} fill={colors[i % colors.length]} stroke="#fff" strokeWidth="2" className="dark:stroke-slate-800" />;
-                        })}
-                    </svg>
-
-                    <div className="w-1/3 max-h-full overflow-y-auto pr-4 custom-scrollbar flex flex-col gap-2 justify-center">
-                        {pts.map((p, i) => (
-                            <div key={p.id} className="flex items-center gap-3">
-                                <div className="w-4 h-4 rounded" style={{ backgroundColor: colors[i % colors.length] }}></div>
-                                <span className="text-sm text-slate-700 dark:text-slate-300 truncate flex-1">{p.label}</span>
-                                <span className="text-xs font-bold text-slate-500">{((Math.abs(p.value) / Math.abs(total)) * 100).toFixed(1)}%</span>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            );
-        }
-
-        const target = activeChart.target_value || 0;
-        const dataMin = Math.min(...pts.map(p => p.value), target, 0); 
-        const dataMax = Math.max(...pts.map(p => p.value), target, 1);
-        const graphMin = dataMin < 0 ? dataMin * 1.1 : 0;
-        const graphMax = dataMax > 0 ? dataMax * 1.1 : 0;
-        const range = graphMax - graphMin || 1;
-
-        const getX = (i) => P + (i * (W - 2 * P) / Math.max(1, pts.length - 1));
-        const getBarX = (i) => P + (i * (W - 2 * P) / pts.length);
-        const getY = (val) => (H - P) - ((val - graphMin) / range) * (H - 2 * P);
-        
-        const yZero = getY(0);
-
-        const gridLines = [];
-        const step = range / 4; 
-        for (let i = 0; i <= 4; i++) {
-            const val = graphMin + (step * i);
-            gridLines.push({ val: val, y: getY(val) });
-        }
-
-        return (
-            <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full overflow-visible" preserveAspectRatio="xMidYMid meet">
-                {gridLines.map((line, i) => (
-                    <g key={i}>
-                        <line x1={P} y1={line.y} x2={W-P} y2={line.y} stroke="#e2e8f0" strokeWidth="1" strokeDasharray="4 4" className="dark:stroke-slate-700 opacity-50" />
-                        <text x={P - 10} y={line.y + 4} textAnchor="end" className="text-[10px] fill-slate-400 font-medium">
-                            {line.val.toFixed(0)}
-                        </text>
-                    </g>
-                ))}
-
-                {graphMin < 0 && (
-                    <line x1={P} y1={yZero} x2={W-P} y2={yZero} stroke="#94a3b8" strokeWidth="1.5" className="dark:stroke-slate-500 opacity-50" />
-                )}
-                
-                <line x1={P} y1={H-P} x2={W-P} y2={H-P} stroke="#cbd5e1" strokeWidth="2" className="dark:stroke-slate-600" />
-                <line x1={P} y1={P} x2={P} y2={H-P} stroke="#cbd5e1" strokeWidth="2" className="dark:stroke-slate-600" />
-                
-                {target !== 0 && (
-                    <line x1={P} y1={getY(target)} x2={W-P} y2={getY(target)} stroke="#f59e0b" strokeWidth="2" strokeDasharray="6 6" />
-                )}
-
-                {activeChart.chart_type === 'bar' ? (
-                    pts.map((p, i) => {
-                        const barW = Math.max((W - 2*P) / pts.length - 10, 10);
-                        const x = getBarX(i) + ((W - 2*P) / pts.length - barW) / 2;
-                        const y = getY(p.value);
-                        const barHeight = Math.abs(yZero - y);
-                        const startY = p.value >= 0 ? y : yZero;
-                        
-                        return (
-                            <g key={p.id}>
-                                <rect x={x} y={startY} width={barW} height={barHeight} fill={p.value >= 0 ? "#3b82f6" : "#ef4444"} rx="2" />
-                                <text x={x + barW/2} y={H-P+15} textAnchor="middle" className="text-[10px] fill-slate-400 font-bold">{p.label}</text>
-                            </g>
-                        );
-                    })
-                ) : (
-                    <>
-                        <polyline points={pts.map((p, i) => `${getX(i)},${getY(p.value)}`).join(' ')} fill="none" stroke="#3b82f6" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                        {pts.map((p, i) => (
-                            <g key={p.id}>
-                                <circle cx={getX(i)} cy={getY(p.value)} r="4" fill="#fff" stroke="#3b82f6" strokeWidth="2" className="dark:fill-slate-800" />
-                                <text x={getX(i)} y={H-P+15} textAnchor="middle" className="text-[10px] fill-slate-400 font-bold">{p.label}</text>
-                            </g>
-                        ))}
-                        
-                        {activeChart.show_trend && pts.length > 1 && (() => {
-                            const n = pts.length;
-                            let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
-                            pts.forEach((p, i) => { sumX += i; sumY += p.value; sumXY += i * p.value; sumXX += i * i; });
-                            const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
-                            const intercept = (sumY - slope * sumX) / n;
-                            const y1 = intercept;
-                            const y2 = slope * (n - 1) + intercept;
-                            return (
-                                <line x1={getX(0)} y1={getY(y1)} x2={getX(n-1)} y2={getY(y2)} stroke="#ec4899" strokeWidth="2" strokeDasharray="4 4" className="opacity-50" />
-                            );
-                        })()}
-                    </>
-                )}
-            </svg>
-        );
-    };
-
-    if (loading) return <div className="h-full flex items-center justify-center text-slate-400">Chargement...</div>;
-
-    return (
-        <div className="flex h-full w-full bg-white dark:bg-[#111113]">
-            <div className="w-64 bg-slate-50 dark:bg-[#09090b] border-r border-slate-200 dark:border-zinc-800 flex flex-col shrink-0">
-                <div className="p-4 border-b border-slate-200 dark:border-zinc-800 flex justify-between items-center">
-                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Graphiques</span>
-                    <button onClick={addChart} className="p-1.5 hover:bg-white dark:hover:bg-zinc-900 rounded-lg text-slate-600 dark:text-slate-400 transition-colors"><Plus size={16}/></button>
-                </div>
-                <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                    {charts.map((c, index) => (
-                        <div key={c.id} onClick={() => setActiveChartId(c.id)} className={`group flex items-center justify-between px-3 py-2.5 rounded-lg cursor-pointer text-sm transition-all ${activeChartId === c.id ? 'bg-white dark:bg-[#141416] shadow-sm text-zinc-900 dark:text-white font-medium' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-900'}`}>
-                            <div className="flex flex-col gap-0.5 opacity-30 group-hover:opacity-100 mr-1">
-                                <button onClick={(e) => moveChart(index, 'up', e)} disabled={index === 0} className="text-slate-400 hover:text-zinc-900 dark:text-white disabled:text-slate-200 dark:disabled:text-slate-700 p-0.5"><ChevronUp size={12}/></button>
-                                <button onClick={(e) => moveChart(index, 'down', e)} disabled={index === charts.length - 1} className="text-slate-400 hover:text-zinc-900 dark:text-white disabled:text-slate-200 dark:disabled:text-slate-700 p-0.5"><ChevronDown size={12}/></button>
-                            </div>
-                            <div className="flex items-center gap-2 truncate flex-1">
-                                {c.chart_type === 'pie' ? <PieChart size={14}/> : c.chart_type === 'bar' ? <BarChart2 size={14}/> : <TrendingUp size={14}/>}
-                                <span className="truncate">{c.title}</span>
-                            </div>
-                            <button onClick={(e) => deleteChart(c.id, e)} className="opacity-0 group-hover:opacity-100 p-1 hover:text-red-500"><Trash2 size={12}/></button>
-                        </div>
-                    ))}
-                    {charts.length === 0 && <p className="text-xs text-slate-400 text-center py-4">Aucune analyse.</p>}
-                </div>
-            </div>
-
-            <div className="flex-1 flex flex-col relative min-w-0 bg-slate-50 dark:bg-[#09090b] overflow-y-auto custom-scrollbar">
-                {activeChart ? (
-                    <div className="p-6 max-w-[1400px] mx-auto w-full flex flex-col gap-6 min-h-full">
-                        
-                        <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex flex-wrap gap-4 items-center justify-between">
-                            <input type="text" value={activeChart.title} onChange={e => updateChart(activeChart.id, 'title', e.target.value)} className="text-xl font-bold bg-transparent outline-none text-slate-800 dark:text-white placeholder-slate-300 dark:placeholder-slate-700 min-w-[200px]"/>
-                            
-                            <div className="flex flex-wrap items-center gap-4">
-                                <select value={activeChart.chart_type} onChange={e => updateChart(activeChart.id, 'chart_type', e.target.value)} className="bg-slate-50 dark:bg-[#141416] border border-slate-200 dark:border-zinc-800 text-sm font-medium rounded-lg px-3 py-2 outline-none text-slate-700 dark:text-slate-300 cursor-pointer">
-                                    <option value="line">Courbe (Ligne)</option>
-                                    <option value="bar">Barres (Histogramme)</option>
-                                    <option value="pie">Camembert (Circulaire)</option>
-                                </select>
-                                
-                                <div className="flex items-center gap-2 bg-slate-50 dark:bg-[#141416] border border-slate-200 dark:border-zinc-800 rounded-lg px-3 py-2">
-                                    <Target size={14} className="text-slate-400"/>
-                                    <input type="number" placeholder="Objectif (Ligne cible)" value={activeChart.target_value || ''} onChange={e => updateChart(activeChart.id, 'target_value', parseFloat(e.target.value) || null)} className="bg-transparent w-32 text-sm font-medium outline-none text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500"/>
-                                </div>
-                                
-                                <label className="flex items-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-400 cursor-pointer hover:text-indigo-600 transition-colors">
-                                    <input type="checkbox" checked={activeChart.show_trend} onChange={e => updateChart(activeChart.id, 'show_trend', e.target.checked)} className="w-4 h-4 accent-indigo-600 cursor-pointer"/>
-                                    Afficher Tendance
-                                </label>
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                            <div className="bg-white dark:bg-[#111113] p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex flex-col">
-                                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Total Cumulé</span>
-                                <span className="text-2xl font-black text-slate-800 dark:text-white">{total.toLocaleString('fr-FR')}</span>
-                            </div>
-                            <div className="bg-white dark:bg-[#111113] p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex flex-col">
-                                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Moyenne</span>
-                                <span className="text-2xl font-black text-slate-800 dark:text-white">{avg.toLocaleString('fr-FR', {maximumFractionDigits: 1})}</span>
-                            </div>
-                            <div className="bg-white dark:bg-[#111113] p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex flex-col">
-                                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Pic Maximum</span>
-                                <span className="text-2xl font-black text-slate-800 dark:text-white">{max.toLocaleString('fr-FR')}</span>
-                            </div>
-                            <div className={`p-4 rounded-2xl border shadow-sm flex flex-col ${trend >= 0 ? 'bg-emerald-50 border-emerald-200 dark:bg-emerald-900/10 dark:border-emerald-800' : 'bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800'}`}>
-                                <span className={`text-xs font-bold uppercase tracking-wider mb-1 ${trend >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>Dernière Tendance</span>
-                                <span className={`text-2xl font-black flex items-center gap-2 ${trend >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                                    {trend >= 0 ? <TrendingUp size={20}/> : <TrendingDown size={20}/>}
-                                    {trend > 0 ? '+' : ''}{trend.toLocaleString('fr-FR')}
-                                </span>
-                            </div>
-                        </div>
-
-                        <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex-1 min-h-[400px] flex flex-col">
-                            <div className="flex-1 w-full flex items-center justify-center">
-                                {renderSVG()}
-                            </div>
-                        </div>
-
-                        <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm">
-                            <h3 className="font-bold text-slate-700 dark:text-white mb-4">Valeurs du graphique</h3>
-                            
-                            <div className="flex gap-2 mb-6">
-                                <input type="text" placeholder="Libellé (ex: Janvier, Produit A...)" value={newLabel} onChange={e => setNewLabel(e.target.value)} onKeyDown={e => e.key === 'Enter' && addDataPoint()} className="flex-1 px-4 py-2 bg-slate-50 dark:bg-[#141416] border border-slate-200 dark:border-zinc-800 rounded-lg text-sm font-medium outline-none focus:border-zinc-500 text-slate-700 dark:text-white"/>
-                                <input type="number" placeholder="Valeur" value={newVal} onChange={e => setNewVal(e.target.value)} onKeyDown={e => e.key === 'Enter' && addDataPoint()} className="w-32 px-4 py-2 bg-slate-50 dark:bg-[#141416] border border-slate-200 dark:border-zinc-800 rounded-lg text-sm font-medium outline-none focus:border-zinc-500 text-slate-700 dark:text-white"/>
-                                <button onClick={addDataPoint} className="px-5 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg hover:bg-indigo-700 transition-colors font-bold flex items-center gap-2"><Plus size={18}/> Ajouter</button>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                                {pts.map((p, i) => (
-                                    <div key={p.id} className="flex justify-between items-center px-4 py-3 bg-slate-50 dark:bg-[#141416] rounded-xl border border-slate-100 dark:border-zinc-800">
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-slate-400 font-black text-xs opacity-50">{i+1}</span>
-                                            <span className="font-bold text-sm text-slate-700 dark:text-slate-200 truncate max-w-[100px]">{p.label}</span>
-                                        </div>
-                                        <div className="flex items-center gap-3">
-                                            <span className="font-black text-zinc-900 dark:text-white">{p.value.toLocaleString('fr-FR')}</span>
-                                            <button onClick={() => removeDataPoint(p.id)} className="text-slate-400 hover:text-red-500 transition-colors bg-white dark:bg-[#111113] p-1.5 rounded-lg shadow-sm border border-slate-100 dark:border-zinc-800"><Trash2 size={14}/></button>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-
-                    </div>
-                ) : (
-                    <div className="flex-1 flex flex-col items-center justify-center text-slate-300 dark:text-slate-700 h-full">
-                        <LayoutDashboard size={64} className="mb-4 opacity-50"/>
-                        <p className="text-lg font-medium">Sélectionnez ou créez un graphique d'analyse</p>
-                    </div>
-                )}
-            </div>
-        </div>
-    );
-};
 
 // ==========================================
 // WORKSPACE MAIN
@@ -420,11 +48,12 @@ const ShareModal = ({ venture, onClose }) => {
 
     const addShare = async (e) => {
         e.preventDefault();
-        if (!email) return;
+        const cleanEmail = email.trim().toLowerCase();
+        if (!cleanEmail) return;
         try {
-            const { data, error } = await supabase.from('venture_shares').insert([{ venture_id: venture.id, user_email: email, role: 'editor' }]).select();
-            if (error) console.error(error);
-            if (data && data.length > 0) setShares([...shares, data[0]]);
+            const { data, error } = await supabase.from('venture_shares').insert([{ venture_id: venture.id, user_email: cleanEmail, role: 'editor' }]).select();
+            if (error) throw error;
+            if (data && data.length > 0) setShares(prev => (prev.some(s => s.id === data[0].id) ? prev : [...prev, data[0]]));
             setEmail('');
         } catch (err) {
             console.error("Share error details:", err);
@@ -434,10 +63,12 @@ const ShareModal = ({ venture, onClose }) => {
 
     const removeShare = async (id) => {
         try {
-            await supabase.from('venture_shares').delete().eq('id', id);
-            setShares(shares.filter(s => s.id !== id));
+            const { error } = await supabase.from('venture_shares').delete().eq('id', id);
+            if (error) throw error;
+            setShares(prev => prev.filter(s => s.id !== id));
         } catch (error) {
             console.error(error);
+            alert("Erreur lors de la suppression du partage : " + (error.message || "Permission refusée."));
         }
     };
 
@@ -445,7 +76,7 @@ const ShareModal = ({ venture, onClose }) => {
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
             <div className="bg-white dark:bg-[#111113] rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 dark:border-zinc-800 flex flex-col max-h-[80vh]">
                 <div className="flex items-center justify-between p-4 border-b border-slate-100 dark:border-zinc-800 shrink-0">
-                    <h3 className="font-bold text-slate-800 dark:white flex items-center gap-2"><Share2 size={18}/> Partager "{venture?.title}"</h3>
+                    <h3 className="font-bold text-slate-800 dark:text-white flex items-center gap-2"><Share2 size={18}/> Partager "{venture?.title}"</h3>
                     <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-lg"><X size={20}/></button>
                 </div>
                 <div className="p-4 flex-1 overflow-y-auto">
@@ -463,70 +94,6 @@ const ShareModal = ({ venture, onClose }) => {
                         ))}
                     </div>
                 </div>
-            </div>
-        </div>
-    );
-};
-
-// ==========================================
-// MODULE CHAT
-// ==========================================
-const ChatModule = ({ venture, currentUserEmail }) => {
-    const [messages, setMessages] = useState([]);
-    const [newMessage, setNewMessage] = useState("");
-    const [loading, setLoading] = useState(true);
-    const messagesEndRef = useRef(null);
-
-    useEffect(() => {
-        const fetchMessages = async () => {
-            const { data } = await supabase.from('venture_chats').select('*').eq('venture_id', venture.id).order('created_at', { ascending: true });
-            if (data) setMessages(data);
-            setLoading(false);
-        };
-        fetchMessages();
-
-        const channel = supabase.channel(`venture_chats_${venture.id}`)
-            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'venture_chats', filter: `venture_id=eq.${venture.id}` }, (payload) => {
-                setMessages(prev => [...prev, payload.new]);
-            })
-            .subscribe();
-
-        return () => supabase.removeChannel(channel);
-    }, [venture]);
-
-    useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
-
-    const sendMessage = async (e) => {
-        e.preventDefault();
-        if (!newMessage.trim()) return;
-        const msg = newMessage.trim();
-        setNewMessage("");
-        await supabase.from('venture_chats').insert([{ venture_id: venture.id, user_email: currentUserEmail, message: msg }]);
-    };
-
-    if (loading) return <div className="h-full flex items-center justify-center text-slate-400">Chargement...</div>;
-
-    return (
-        <div className="h-full flex flex-col bg-zinc-50 dark:bg-[#09090b]">
-            <div className="flex-1 overflow-y-auto p-6 space-y-4 custom-scrollbar">
-                {messages.length === 0 ? <div className="text-center text-zinc-500 mt-10 text-sm">Aucun message. Commencez la discussion !</div> : messages.map(msg => {
-                    const isMe = msg.user_email === currentUserEmail;
-                    return (
-                        <div key={msg.id} className={`flex flex-col max-w-[75%] min-w-0 ${isMe ? 'ml-auto items-end' : 'mr-auto items-start'}`}>
-                            <span className="text-[10px] font-mono text-zinc-500 mb-1 px-1">{isMe ? 'Vous' : msg.user_email}</span>
-                            <div className={`p-3 rounded-2xl text-sm break-words break-all whitespace-pre-wrap min-w-0 ${isMe ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-br-sm' : 'bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 rounded-bl-sm'}`}>
-                                {msg.message}
-                            </div>
-                        </div>
-                    );
-                })}
-                <div ref={messagesEndRef} />
-            </div>
-            <div className="p-4 bg-white dark:bg-[#111113] border-t border-zinc-200 dark:border-zinc-800 shrink-0">
-                <form onSubmit={sendMessage} className="flex gap-2">
-                    <input type="text" value={newMessage} onChange={e => setNewMessage(e.target.value)} placeholder="Écrire un message..." className="flex-1 px-4 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl text-sm outline-none focus:border-zinc-500 text-zinc-900 dark:text-white" />
-                    <button type="submit" disabled={!newMessage.trim()} className="bg-zinc-900 dark:bg-white hover:opacity-90 disabled:opacity-40 text-white dark:text-[#09090b] p-2 px-4 rounded-xl transition-all"><Send size={18}/></button>
-                </form>
             </div>
         </div>
     );
@@ -598,7 +165,8 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
     const createVenture = async () => {
         if (!newVentureTitle.trim()) return;
         try { 
-            const { data } = await supabase.from('ventures').insert([{ title: newVentureTitle, status: 'Idea' }]).select(); 
+            const { data, error } = await supabase.from('ventures').insert([{ title: newVentureTitle.trim(), status: 'Idea' }]).select(); 
+            if (error) throw error;
             if (data && data.length > 0) {
                 // Rely on App.jsx realtime sync for new ventures, or just let it flow down
             }
@@ -644,9 +212,9 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
             const [pages, strat, fin, comps, mind, analytics] = await Promise.all([
                 supabase.from('venture_pages').select('*').eq('venture_id', activeVenture.id),
                 supabase.from('venture_strategies').select('*').eq('venture_id', activeVenture.id),
-                supabase.from('venture_financials').select('scenarios').eq('venture_id', activeVenture.id).single(),
+                supabase.from('venture_financials').select('scenarios').eq('venture_id', activeVenture.id).maybeSingle(),
                 supabase.from('venture_competitors').select('*').eq('venture_id', activeVenture.id),
-                supabase.from('venture_mindmaps').select('content').eq('venture_id', activeVenture.id).single(),
+                supabase.from('venture_mindmaps').select('content').eq('venture_id', activeVenture.id).maybeSingle(),
                 supabase.from('venture_analytics').select('*').eq('venture_id', activeVenture.id)
             ]);
 
@@ -702,7 +270,11 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                         /* NOTES */
                         .note-item { margin-bottom: 20px; page-break-inside: avoid; background: #f8fafc; padding: 20px; border-radius: 12px; border-left: 4px solid #3b82f6; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
                         .note-title { font-weight: 800; font-size: 14pt; color: #1e293b; margin-bottom: 8px; }
-                        .note-content { white-space: pre-wrap; color: #334155; font-size: 11pt; line-height: 1.7; }
+                        .note-content { color: #334155; font-size: 11pt; line-height: 1.7; }
+                        .note-content h1, .note-content h2, .note-content h3 { color: #0f172a; border: none; margin: 12px 0 6px; padding: 0; }
+                        .note-content p { margin: 0 0 8px; }
+                        .note-content ul, .note-content ol { padding-left: 20px; margin: 6px 0; }
+                        .note-content blockquote { border-left: 3px solid #cbd5e1; padding-left: 10px; color: #475569; margin: 8px 0; }
 
                         /* CANVAS */
                         .canvas-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
@@ -910,6 +482,11 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
 
             // 4. Ouvrir et Imprimer
             const printWindow = window.open('', '_blank');
+            if (!printWindow) {
+                alert("Veuillez autoriser l'ouverture des fenêtres pop-up pour exporter le Business Plan.");
+                setIsExporting(false);
+                return;
+            }
             printWindow.document.write(htmlContent);
             printWindow.document.close();
             
@@ -981,7 +558,7 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                 </div>
             </header>
             {showShareModal && <ShareModal venture={activeVenture} onClose={() => setShowShareModal(false)} />}
-            <div className="flex-1 flex overflow-hidden"><nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">{MODULES.map(module => (<button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}><module.icon size={18}/></button>))}</nav><main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">{activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}{activeModuleId === 'analytics' && <AnalyticsModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'chat' && <ChatModule venture={activeVenture} currentUserEmail={currentUserEmail} />}</main></div>
+            <div className="flex-1 flex overflow-hidden"><nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">{MODULES.map(module => (<button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}><module.icon size={18}/></button>))}</nav><main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">{activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}{activeModuleId === 'analytics' && <WorkspaceAnalytics venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'chat' && <WorkspaceChat venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}</main></div>
         </div>
     );
 }

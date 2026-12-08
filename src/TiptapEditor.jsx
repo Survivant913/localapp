@@ -38,9 +38,12 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [linkUrl, setLinkUrl] = useState('');
     const titleRef = useRef(null);
+    const hasSeededRef = useRef(false);
 
     useEffect(() => {
-        if (titleRef.current) titleRef.current.value = initialTitle || 'Sans titre';
+        if (titleRef.current && document.activeElement !== titleRef.current) {
+            titleRef.current.value = initialTitle || 'Sans titre';
+        }
 
         const handleStatus = (args) => {
             if (Array.isArray(args)) {
@@ -53,7 +56,7 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
         provider.on('status', handleStatus);
         
         return () => {
-            // cleanup if needed
+            provider.off?.('status', handleStatus);
         };
     }, [provider, initialTitle]);
 
@@ -87,19 +90,26 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
         ],
         onUpdate: ({ editor }) => {
             const html = editor.getHTML();
-            onUpdate(titleRef.current?.value || 'Sans titre', html);
+            const currentTitle = titleRef.current?.value ?? '';
+            onUpdate(currentTitle.trim() ? currentTitle : 'Sans titre', html);
         },
     }, [pageId]);
 
     useEffect(() => {
-        if (!editor || !initialContent) return;
+        hasSeededRef.current = false;
+    }, [pageId]);
+
+    useEffect(() => {
+        if (!editor || !initialContent || hasSeededRef.current) return;
         
         // Wait to see if we receive state from other users via broadcast
         const timer = setTimeout(() => {
+            if (hasSeededRef.current) return;
             const fragment = ydoc.getXmlFragment('default');
             // If the document is still completely empty (no nodes at all), it means
             // we are the first user to open it, so we load the DB content.
             if (fragment.firstChild === null) {
+                hasSeededRef.current = true;
                 editor.commands.setContent(initialContent, false);
             }
         }, 600);
@@ -224,7 +234,14 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
                             ref={titleRef} 
                             type="text" 
                             defaultValue={initialTitle}
-                            onChange={() => onUpdate(titleRef.current?.value || 'Sans titre', editor?.getHTML() || initialContent)}
+                            onChange={() => onUpdate(titleRef.current?.value ?? '', editor?.getHTML() || initialContent)}
+                            onBlur={() => {
+                                const val = (titleRef.current?.value || '').trim();
+                                if (!val && titleRef.current) {
+                                    titleRef.current.value = 'Sans titre';
+                                    onUpdate('Sans titre', editor?.getHTML() || initialContent);
+                                }
+                            }}
                             className={`w-full ${isZenMode ? 'text-5xl' : 'text-4xl'} font-black bg-transparent outline-none mb-10 text-slate-900 dark:text-white placeholder:text-slate-200 dark:placeholder:text-slate-800 leading-tight`} 
                             placeholder="Titre du document..."
                         />

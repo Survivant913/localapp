@@ -65,11 +65,13 @@ export default function WorkspaceCompetitors({ venture }) {
 
             if (data && data.length > 0) {
                 setCompetitors(data);
-            } else {
+            } else if (!error) {
                 const me = { venture_id: currentVentureId, name: 'Mon Projet', is_primary: true, color: 'blue', is_visible: true, scores: { ...DEFAULT_SCORES } };
                 const comp = { venture_id: currentVentureId, name: 'Concurrent A', is_primary: false, color: 'red', is_visible: true, scores: { ...DEFAULT_SCORES } };
                 const { data: created } = await supabase.from('venture_competitors').insert([me, comp]).select();
                 if (isMounted && created) setCompetitors(created);
+            } else {
+                setSaveState('error');
             }
             setLoading(false);
         };
@@ -166,7 +168,11 @@ export default function WorkspaceCompetitors({ venture }) {
 
     const deleteCompetitor = async (id) => {
         if (!window.confirm('Supprimer ce concurrent ?')) return;
-        await supabase.from('venture_competitors').delete().eq('id', id);
+        const { error } = await supabase.from('venture_competitors').delete().eq('id', id);
+        if (error) {
+            alert(`Erreur suppression : ${error.message}`);
+            return;
+        }
         const newComps = competitors.filter(c => c.id !== id);
         setCompetitors(newComps);
         channelRef.current?.send({ type: 'broadcast', event: 'update', payload: { competitors: newComps } });
