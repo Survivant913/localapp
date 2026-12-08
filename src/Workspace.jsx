@@ -11,6 +11,7 @@ import {
   ChevronUp, ChevronDown
 } from 'lucide-react';
 import TiptapEditor from './TiptapEditor';
+import WorkspaceKanban from './components/WorkspaceKanban';
 
 // --- MODULES ---
 const MODULES = [
@@ -1536,98 +1537,6 @@ const ShareModal = ({ venture, onClose }) => {
 };
 
 // ==========================================
-// MODULE KANBAN
-// ==========================================
-const KanbanModule = ({ venture, currentUserEmail }) => {
-    const [tasks, setTasks] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [newTaskTitle, setNewTaskTitle] = useState("");
-    const saveTimeoutRef = useRef(null);
-    const channelRef = useRef(null);
-    const [draggingTaskId, setDraggingTaskId] = useState(null);
-
-    useEffect(() => {
-        const load = async () => {
-            const { data } = await supabase.from('venture_kanban').select('content').eq('venture_id', venture.id).single();
-            if (data && data.content) { setTasks(data.content); }
-            else { setTasks([]); }
-            setLoading(false);
-        };
-        load();
-        const channel = supabase.channel(`venture_kanban_${venture.id}`, { config: { broadcast: { self: false } } })
-            .on('broadcast', { event: 'update' }, ({ payload }) => { setTasks(payload.tasks); })
-            .subscribe();
-        channelRef.current = channel;
-        return () => supabase.removeChannel(channel);
-    }, [venture]);
-
-    const broadcastAndSave = (newTasks) => {
-        setTasks(newTasks);
-        channelRef.current?.send({ type: 'broadcast', event: 'update', payload: { tasks: newTasks } });
-        if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-        saveTimeoutRef.current = setTimeout(async () => {
-            await supabase.from('venture_kanban').upsert({ venture_id: venture.id, content: newTasks }, { onConflict: 'venture_id' });
-        }, 1000);
-    };
-
-    const addTask = () => {
-        if (!newTaskTitle.trim()) return;
-        // eslint-disable-next-line react-hooks/purity
-        const newTask = { id: Date.now().toString(), title: newTaskTitle, status: 'todo', created_by: currentUserEmail };
-        broadcastAndSave([...tasks, newTask]);
-        setNewTaskTitle("");
-    };
-
-    const deleteTask = (id) => {
-        broadcastAndSave(tasks.filter(t => t.id !== id));
-    };
-
-    const handleDragStart = (e, id) => { setDraggingTaskId(id); e.dataTransfer.setData('text/plain', id); };
-    const handleDragOver = (e) => { e.preventDefault(); };
-    const handleDrop = (e, status) => {
-        e.preventDefault();
-        if (!draggingTaskId) return;
-        const newTasks = tasks.map(t => t.id === draggingTaskId ? { ...t, status } : t);
-        broadcastAndSave(newTasks);
-        setDraggingTaskId(null);
-    };
-
-    const cols = [
-        { id: 'todo', label: 'À faire', color: 'bg-slate-100 dark:bg-[#141416]' },
-        { id: 'in_progress', label: 'En cours', color: 'bg-blue-50 dark:bg-blue-900/20' },
-        { id: 'done', label: 'Terminé', color: 'bg-emerald-50 dark:bg-emerald-900/20' }
-    ];
-
-    if (loading) return <div className="h-full flex items-center justify-center text-slate-400">Chargement...</div>;
-
-    return (
-        <div className="h-full flex flex-col bg-white dark:bg-[#09090b] p-6 overflow-hidden">
-            <div className="flex gap-2 mb-6 shrink-0 max-w-sm">
-                <input type="text" value={newTaskTitle} onChange={e => setNewTaskTitle(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTask()} placeholder="Nouvelle tâche..." className="flex-1 px-4 py-2 bg-slate-50 dark:bg-[#111113] border border-slate-200 dark:border-zinc-800 rounded-lg text-sm outline-none focus:border-zinc-500" />
-                <button onClick={addTask} className="bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] px-4 py-2 rounded-lg text-sm font-bold transition-colors"><Plus size={16}/></button>
-            </div>
-            <div className="flex-1 flex gap-6 overflow-x-auto overflow-y-hidden pb-4">
-                {cols.map(col => (
-                    <div key={col.id} className={`flex-1 min-w-[280px] rounded-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-zinc-800 ${col.color}`} onDragOver={handleDragOver} onDrop={e => handleDrop(e, col.id)}>
-                        <div className="p-4 border-b border-slate-200 dark:border-zinc-800/50 flex items-center justify-between shrink-0"><h3 className="font-bold text-slate-700 dark:text-slate-300">{col.label}</h3><span className="text-xs font-bold bg-white dark:bg-[#141416] px-2 py-1 rounded-full border border-slate-200 dark:border-zinc-800">{tasks.filter(t => t.status === col.id).length}</span></div>
-                        <div className="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar">
-                            {tasks.filter(t => t.status === col.id).map(task => (
-                                <div key={task.id} draggable onDragStart={(e) => handleDragStart(e, task.id)} className="bg-white dark:bg-[#111113] p-3 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-sm cursor-grab active:cursor-grabbing group overflow-hidden">
-                                    <div className="flex justify-between items-start gap-2 min-w-0">
-                                        <p className="text-sm font-medium text-slate-800 dark:text-slate-200 break-words break-all whitespace-pre-wrap flex-1 min-w-0 overflow-hidden">{task.title}</p>
-                                        <button onClick={() => deleteTask(task.id)} className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"><Trash2 size={14}/></button>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                ))}
-            </div>
-        </div>
-    );
-};
-
-// ==========================================
 // MODULE CHAT
 // ==========================================
 const ChatModule = ({ venture, currentUserEmail }) => {
@@ -2140,7 +2049,7 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                 </div>
             </header>
             {showShareModal && <ShareModal venture={activeVenture} onClose={() => setShowShareModal(false)} />}
-            <div className="flex-1 flex overflow-hidden"><nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">{MODULES.map(module => (<button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}><module.icon size={18}/></button>))}</nav><main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">{activeModuleId === 'editor' && <EditorModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'business' && <StrategyModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'mindmap' && <MindmapModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'finance' && <FinanceModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'competitors' && <CompetitorModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'kanban' && <KanbanModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'analytics' && <AnalyticsModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'chat' && <ChatModule venture={activeVenture} currentUserEmail={currentUserEmail} />}</main></div>
+            <div className="flex-1 flex overflow-hidden"><nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">{MODULES.map(module => (<button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}><module.icon size={18}/></button>))}</nav><main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">{activeModuleId === 'editor' && <EditorModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'business' && <StrategyModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'mindmap' && <MindmapModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'finance' && <FinanceModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'competitors' && <CompetitorModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}{activeModuleId === 'analytics' && <AnalyticsModule venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'chat' && <ChatModule venture={activeVenture} currentUserEmail={currentUserEmail} />}</main></div>
         </div>
     );
 }
