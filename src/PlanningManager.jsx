@@ -477,11 +477,14 @@ export default function PlanningManager({ data, updateData }) {
             newEnd = addMinutes(newStart, eventForm.duration);
         }
 
-        const invitedEmails = (eventForm.invitedEmail || '')
-            .split(',')
-            .map(e => e.trim().toLowerCase())
-            .filter(e => e && e !== currentUserEmail);
-        const finalEmail = [...new Set(invitedEmails)].join(', ');
+        const isRecurringSave = !eventForm.id ? eventForm.recurrence : Boolean(eventForm.recurrenceGroupId);
+        const invitedEmails = isRecurringSave
+            ? []
+            : (eventForm.invitedEmail || '')
+                .split(',')
+                .map(e => e.trim().toLowerCase())
+                .filter(e => e && e !== currentUserEmail);
+        const finalEmail = isRecurringSave ? '' : [...new Set(invitedEmails)].join(', ');
 
         if (!eventForm.id) {
             setIsSaving(true);
@@ -617,12 +620,15 @@ export default function PlanningManager({ data, updateData }) {
     };
 
     const applyUpdate = async (targetId, startObj, endObj, formData, mode) => {
-        const invitedEmails = (formData.invitedEmail || '')
-            .split(',')
-            .map(e => e.trim().toLowerCase())
-            .filter(e => e && e !== currentUserEmail);
-        const finalEmailStr = [...new Set(invitedEmails)].join(', ');
+        const isRecurringTarget = mode === 'series' || Boolean(formData.recurrenceGroupId);
+        const invitedEmails = isRecurringTarget
+            ? []
+            : (formData.invitedEmail || '')
+                .split(',')
+                .map(e => e.trim().toLowerCase())
+                .filter(e => e && e !== currentUserEmail);
         const origEvt = events.find(e => String(e.id) === String(targetId));
+        const finalEmailStr = isRecurringTarget ? (origEvt?.invited_email || '') : [...new Set(invitedEmails)].join(', ');
 
         const computeUpdatedList = (baseList) => {
             if (mode === 'series' && formData.recurrenceGroupId) {
@@ -649,12 +655,16 @@ export default function PlanningManager({ data, updateData }) {
             }
             return (baseList || []).map(ev => {
                 if (String(ev.id) !== String(targetId)) return ev;
-                const keptParts = (ev.participants || []).filter(p => invitedEmails.includes(p?.user_email?.toLowerCase()));
-                invitedEmails.forEach(em => {
-                    if (!keptParts.some(p => p?.user_email?.toLowerCase() === em)) {
-                        keptParts.push({ event_id: targetId, user_email: em, status: 'pending' });
-                    }
-                });
+                const keptParts = isRecurringTarget
+                    ? (ev.participants || [])
+                    : (ev.participants || []).filter(p => invitedEmails.includes(p?.user_email?.toLowerCase()));
+                if (!isRecurringTarget) {
+                    invitedEmails.forEach(em => {
+                        if (!keptParts.some(p => p?.user_email?.toLowerCase() === em)) {
+                            keptParts.push({ event_id: targetId, user_email: em, status: 'pending' });
+                        }
+                    });
+                }
                 return {
                     ...ev,
                     title: formData.title,
@@ -678,7 +688,7 @@ export default function PlanningManager({ data, updateData }) {
         updateData(prev => {
             const nextEvents = computeUpdatedList(prev.calendar_events || []);
             let nextAllParts = [...(prev.all_participants || [])];
-            if (mode !== 'series') {
+            if (!isRecurringTarget) {
                 nextAllParts = nextAllParts.filter(p => String(p.event_id) !== String(targetId) || invitedEmails.includes(p?.user_email?.toLowerCase()));
                 invitedEmails.forEach(em => {
                     if (!nextAllParts.some(p => String(p.event_id) === String(targetId) && p?.user_email?.toLowerCase() === em)) {
@@ -702,7 +712,7 @@ export default function PlanningManager({ data, updateData }) {
             if (updErr) console.error('Erreur mise à jour événement:', updErr);
         }
 
-        if (mode !== 'series' && origEvt) {
+        if (!isRecurringTarget && origEvt) {
             const oldEmails = (origEvt.invited_email || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
             const addedEmails = invitedEmails.filter(e => !oldEmails.includes(e));
             const removedEmails = oldEmails.filter(e => !invitedEmails.includes(e));
@@ -1249,7 +1259,9 @@ export default function PlanningManager({ data, updateData }) {
                                     <button onClick={() => { setIsCreating(false); setConfirmMode(null); }} className="text-xs text-zinc-500 hover:underline mt-2">Annuler</button>
                                 </div>
                             </div>
-                        ) : (
+                        ) : (() => {
+                            const isRecurringForm = !eventForm.id ? eventForm.recurrence : Boolean(eventForm.recurrenceGroupId);
+                            return (
                             <>
                                 <h3 className="text-lg font-bold mb-5 text-zinc-900 dark:text-white flex items-center gap-2"><Calendar size={18} />{eventForm.id ? 'Modifier' : 'Planifier'}</h3>
                                 <div className="space-y-4">
@@ -1261,8 +1273,18 @@ export default function PlanningManager({ data, updateData }) {
                                         <label className="text-[11px] font-mono text-zinc-500 uppercase tracking-wide">Inviter (Emails, séparés par virgule)</label>
                                         <div className="relative">
                                             <UserPlus className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" size={15} />
-                                            <input type="text" value={eventForm.invitedEmail} onChange={e => setEventForm({ ...eventForm, invitedEmail: e.target.value })} className="w-full mt-1.5 pl-9 pr-3 py-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 outline-none focus:border-zinc-500 dark:text-white text-sm" placeholder="email@exemple.com" />
+                                            <input
+                                                type="text"
+                                                disabled={isRecurringForm}
+                                                value={isRecurringForm ? '' : eventForm.invitedEmail}
+                                                onChange={e => setEventForm({ ...eventForm, invitedEmail: e.target.value })}
+                                                className={`w-full mt-1.5 pl-9 pr-3 py-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 outline-none focus:border-zinc-500 dark:text-white text-sm ${isRecurringForm ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                                placeholder={isRecurringForm ? 'Événement unique uniquement' : 'email@exemple.com'}
+                                            />
                                         </div>
+                                        {isRecurringForm && (
+                                            <p className="text-[10px] font-mono text-amber-500 mt-1">Invitation impossible sur un événement récurrent.</p>
+                                        )}
                                     </div>
                                     <div>
                                         <label className="text-[11px] font-mono text-zinc-500 uppercase tracking-wide">Date</label>
@@ -1294,7 +1316,16 @@ export default function PlanningManager({ data, updateData }) {
                                     {!eventForm.id && (
                                         <div className="p-3 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800">
                                             <label className="flex items-center gap-2 cursor-pointer">
-                                                <input type="checkbox" checked={eventForm.recurrence} onChange={e => setEventForm({ ...eventForm, recurrence: e.target.checked })} className="w-4 h-4 accent-white rounded" />
+                                                <input
+                                                    type="checkbox"
+                                                    checked={eventForm.recurrence}
+                                                    onChange={e => setEventForm({
+                                                        ...eventForm,
+                                                        recurrence: e.target.checked,
+                                                        invitedEmail: e.target.checked ? '' : eventForm.invitedEmail,
+                                                    })}
+                                                    className="w-4 h-4 accent-white rounded"
+                                                />
                                                 <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Répéter l'événement</span>
                                             </label>
                                             {eventForm.recurrence && (
@@ -1322,7 +1353,8 @@ export default function PlanningManager({ data, updateData }) {
                                     </div>
                                 </div>
                             </>
-                        )}
+                            );
+                        })()}
                     </div>
                 </div>
             )}
