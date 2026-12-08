@@ -1,12 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
-import { 
-    Book, Folder, FileText, ChevronRight, ChevronDown, Plus, 
-    Search, Trash2, Edit2, Bold, Italic, List, CheckSquare, 
-    Heading, Type, Underline, Strikethrough,
-    ArrowLeft, Star, Loader2, Calendar, Printer, FolderPlus, AlignLeft, AlignCenter,
-    PanelLeft, Highlighter, Quote, AlignRight, AlignJustify, X, Home, Pilcrow,
-    Maximize2, Minimize2, Eye, 
-    Type as TypeIcon, RotateCcw, Users
+import { useState, useEffect, useRef, useMemo } from 'react';
+import {
+    Book, Folder, FileText, ChevronRight, Plus,
+    Search, Trash2, Edit2, ArrowLeft, Star, Loader2,
+    Calendar, PanelLeft, X, Home, Users, Copy, Download,
+    FolderPlus, FolderInput, Clock, Check, AlertCircle, Save, Printer
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { format } from 'date-fns';
@@ -14,59 +11,192 @@ import { fr } from 'date-fns/locale';
 import TiptapEditor from './TiptapEditor';
 import { ErrorBoundary } from './ErrorBoundary';
 
+const stripHtml = (html) => {
+    if (!html || typeof html !== 'string') return '';
+    return html
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/\s+/g, ' ')
+        .trim();
+};
+
+const escapeHtml = (str) => {
+    if (!str || typeof str !== 'string') return '';
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+};
+
+const htmlToMarkdown = (html, title) => {
+    const cleanTitle = (title || 'Sans titre').trim();
+    if (!html || typeof html !== 'string') return `# ${cleanTitle}\n`;
+
+    let md = html
+        .replace(/<pre[^>]*><code[^>]*>([\s\S]*?)<\/code><\/pre>/gi, '\n```\n$1\n```\n')
+        .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
+        .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
+        .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
+        .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, '\n> $1\n')
+        .replace(/<hr\s*\/?>/gi, '\n---\n')
+        .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '- $1\n')
+        .replace(/<\/?(ul|ol)[^>]*>/gi, '\n')
+        .replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, '**$1**')
+        .replace(/<b[^>]*>([\s\S]*?)<\/b>/gi, '**$1**')
+        .replace(/<em[^>]*>([\s\S]*?)<\/em>/gi, '*$1*')
+        .replace(/<i[^>]*>([\s\S]*?)<\/i>/gi, '*$1*')
+        .replace(/<s[^>]*>([\s\S]*?)<\/s>/gi, '~~$1~~')
+        .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`')
+        .replace(/<a[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/p>/gi, '\n\n')
+        .replace(/<p[^>]*>/gi, '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+    return `# ${cleanTitle}\n\n${md}\n`;
+};
+
+const formatDateShort = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+};
+
+const formatDateTime = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+const getDescendantFolderIds = (rootId, folders) => {
+    const ids = [rootId];
+    const queue = [rootId];
+    const visited = new Set([String(rootId)]);
+    while (queue.length > 0) {
+        const curr = queue.shift();
+        folders.forEach(f => {
+            if (String(f.parent_id) === String(curr) && !visited.has(String(f.id))) {
+                visited.add(String(f.id));
+                ids.push(f.id);
+                queue.push(f.id);
+            }
+        });
+    }
+    return ids;
+};
+
 export default function JournalManager({ data, updateData, currentUserEmail }) {
-    // --- ÉTATS DONNÉES ---
-    const [allFolders, setAllFolders] = useState([]);
-    const [allPages, setAllPages] = useState([]);
-    
-    // --- ÉTATS NAVIGATION ---
-    const [activeNotebookId, setActiveNotebookId] = useState(null); 
-    const [currentFolderId, setCurrentFolderId] = useState(null);   
-    const [activePageId, setActivePageId] = useState(null);         
-    const [breadcrumbs, setBreadcrumbs] = useState([]);
+    const ownerId = data?.profile?.id;
+    const cleanEmail = (currentUserEmail || '').trim().toLowerCase();
 
-    // UI
-    const [searchQuery, setSearchQuery] = useState('');
+    // Données
+    const [allFolders, setAllFolders] = useState(() => data?.journal_folders || []);
+    const [allPages, setAllPages] = useState(() => data?.journal_pages || []);
+
+    // Navigation
+    const [activeNotebookId, setActiveNotebookId] = useState(null);
+    const [currentFolderId, setCurrentFolderId] = useState(null);
+    const [activePageId, setActivePageId] = useState(null);
+
+    // Filtres & UI Hub
+    const [hubFilter, setHubFilter] = useState('all'); // 'all' | 'mine' | 'shared' | 'favorites' | 'recent'
+    const [hubSearch, setHubSearch] = useState('');
+    const [sidebarSearch, setSidebarSearch] = useState('');
+    const [pageSort, setPageSort] = useState('updated'); // 'updated' | 'alpha' | 'created'
     const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-    const [isZenMode, setIsZenMode] = useState(false); 
+    const [isZenMode, setIsZenMode] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
-    const [isSaving, setIsSaving] = useState(false);
-    // Refs
-    const saveTimeoutRef = useRef(null);
+    const [saveState, setSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
+    const [copiedPageId, setCopiedPageId] = useState(null);
 
-    // --- ÉTATS PARTAGE ---
+    // Modales propres (remplace prompt())
+    const [folderModal, setFolderModal] = useState(null); // { mode: 'create-root' | 'create-sub' | 'rename', folder?: obj, initialName: string }
+    const [folderModalName, setFolderModalName] = useState('');
+    const [submittingFolder, setSubmittingFolder] = useState(false);
+
+    const [moveModalPage, setMoveModalPage] = useState(null);
+
+    // Partage
     const [shareModalFolder, setShareModalFolder] = useState(null);
     const [folderShares, setFolderShares] = useState([]);
     const [shareEmailInput, setShareEmailInput] = useState('');
     const [isSharing, setIsSharing] = useState(false);
 
-    // --- NOUVEAU : FONCTIONS DE SÉCURITÉ & FAVORIS PERSONNELS ---
+    // Refs synchro & flush sauvegarde
+    const saveTimeoutRef = useRef(null);
+    const dirtyPageRef = useRef(null); // { id, title, content }
+    const recentLocalIdsRef = useRef(new Map()); // string(id) -> timestamp
+    const copyTimerRef = useRef(null);
+
+    const markRecentLocalId = (id) => {
+        recentLocalIdsRef.current.set(String(id), Date.now());
+    };
+
     const isPageFavorite = (pageId) => {
         return (data?.journal_favorites || []).some(f => String(f.page_id) === String(pageId));
     };
 
-    const hasAccessToItem = (item) => {
+    const hasAccessToItem = (item, foldersList = allFolders) => {
         if (!item) return false;
-        let currFolderId = item.folder_id || item.id;
-        let currFolder = allFolders.find(f => String(f.id) === String(currFolderId));
+        let currFolderId = item.folder_id !== undefined ? item.folder_id : item.id;
+        let currFolder = foldersList.find(f => String(f.id) === String(currFolderId));
         let safety = 0;
-        
-        while (currFolder && safety < 10) {
-            if (currFolder.user_id === data?.profile?.id) return true; // Le proprio a accès à tout
-            const isShared = (data?.journal_shares || []).some(s => 
-                String(s.folder_id) === String(currFolder.id) && 
-                s.user_email?.toLowerCase() === currentUserEmail?.toLowerCase()
+
+        while (currFolder && safety < 20) {
+            if (ownerId && currFolder.user_id === ownerId) return true;
+            const isShared = (data?.journal_shares || []).some(
+                s =>
+                    String(s.folder_id) === String(currFolder.id) &&
+                    s.user_email?.trim().toLowerCase() === cleanEmail
             );
-            if (isShared) return true; // L'invité a accès via ce dossier
-            currFolder = allFolders.find(f => String(f.id) === String(currFolder.parent_id));
+            if (isShared) return true;
+            if (!currFolder.parent_id) break;
+            currFolder = foldersList.find(f => String(f.id) === String(currFolder.parent_id));
             safety++;
         }
         return false;
     };
 
-    // --- NOUVEAU : ÉJECTION AUTOMATIQUE (TUEUR DE FANTÔMES) ---
+    const flushPendingSave = async () => {
+        if (saveTimeoutRef.current) {
+            clearTimeout(saveTimeoutRef.current);
+            saveTimeoutRef.current = null;
+        }
+        const pending = dirtyPageRef.current;
+        if (!pending) return;
+        dirtyPageRef.current = null;
+
+        setSaveState('saving');
+        const now = new Date().toISOString();
+        const { error } = await supabase
+            .from('journal_pages')
+            .update({ title: pending.title, content: pending.content, updated_at: now })
+            .eq('id', pending.id);
+
+        if (error) {
+            console.error('Erreur sauvegarde page Carnet:', error);
+            setSaveState('error');
+        } else {
+            setAllPages(prev => prev.map(p => (p.id === pending.id ? { ...p, updated_at: now } : p)));
+            setSaveState('saved');
+        }
+    };
+
+    // Éjection automatique si perte d'accès (suppression de partage en direct)
     useEffect(() => {
-        if (activeNotebookId && !hasAccessToItem({ id: activeNotebookId, folder_id: activeNotebookId })) {
+        if (activeNotebookId && !hasAccessToItem({ id: activeNotebookId })) {
             setActiveNotebookId(null);
             setCurrentFolderId(null);
             setActivePageId(null);
@@ -77,313 +207,483 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                 setActivePageId(null);
             }
         }
-    }, [data?.journal_shares, allPages, allFolders, activeNotebookId, activePageId, data?.profile?.id, currentUserEmail]);
+    }, [data?.journal_shares, allPages, allFolders, activeNotebookId, activePageId, ownerId, cleanEmail]);
 
-
-    // --- 1. CHARGEMENT INITIAL ---
+    // Chargement initial + cleanup
     useEffect(() => {
+        let isMounted = true;
+        const fetchData = async () => {
+            setIsLoading(true);
+            try {
+                const [foldersRes, pagesRes] = await Promise.all([
+                    supabase.from('journal_folders').select('*').order('created_at'),
+                    supabase.from('journal_pages').select('*').order('updated_at', { ascending: false }),
+                ]);
+                if (!isMounted) return;
+                if (foldersRes.data) setAllFolders(foldersRes.data);
+                if (pagesRes.data) setAllPages(pagesRes.data);
+            } catch (error) {
+                console.error('Erreur chargement Carnet:', error);
+            } finally {
+                if (isMounted) setIsLoading(false);
+            }
+        };
         fetchData();
+
+        return () => {
+            isMounted = false;
+            flushPendingSave();
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        };
     }, []);
 
-    const fetchData = async () => {
-        setIsLoading(true);
-        try {
-            const [foldersRes, pagesRes] = await Promise.all([
-                supabase.from('journal_folders').select('*').order('created_at'),
-                supabase.from('journal_pages').select('*').order('updated_at', { ascending: false })
-            ]);
-            
-            if (foldersRes.data) setAllFolders(foldersRes.data);
-            if (pagesRes.data) setAllPages(pagesRes.data);
-            
-        } catch (error) {
-            console.error("Erreur chargement:", error);
-        } finally {
-            setIsLoading(false);
-        }
-    };
-
-    // --- SYNCHRONISATION TEMPS RÉEL ---
-    
+    // Raccourci clavier Ctrl+S et Échap
     useEffect(() => {
-        if (allFolders.length > 0) {
-            const pending = localStorage.getItem('pendingDeepLink');
-            if (pending) {
-                try {
-                    const data = JSON.parse(pending);
-                    if (Date.now() - data.timestamp < 10000) {
-                        
-                        let targetFolderId = null;
-                        let targetPageId = null;
+        const onKeyDown = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                if (activePageId) {
+                    e.preventDefault();
+                    flushPendingSave();
+                }
+            } else if (e.key === 'Escape') {
+                setFolderModal(null);
+                setMoveModalPage(null);
+                setShareModalFolder(null);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [activePageId]);
 
-                        if (data.type === 'journal_folder') {
-                            targetFolderId = data.itemId;
-                        } else if (data.type === 'journal_page' && allPages.length > 0) {
-                            const page = allPages.find(p => String(p.id) === String(data.itemId));
-                            if (page) {
-                                targetFolderId = page.folder_id;
-                                targetPageId = data.itemId;
-                            }
-                        }
+    // DeepLink depuis GlobalSearch
+    useEffect(() => {
+        if (allFolders.length === 0) return;
+        const pending = localStorage.getItem('pendingDeepLink');
+        if (!pending) return;
+        try {
+            const dl = JSON.parse(pending);
+            if (Date.now() - dl.timestamp >= 10000) {
+                localStorage.removeItem('pendingDeepLink');
+                return;
+            }
+            let targetFolderId = null;
+            let targetPageId = null;
 
-                        if (targetFolderId) {
-                            // Find root notebook ID
-                            let currFolder = allFolders.find(f => String(f.id) === String(targetFolderId));
-                            let safety = 0;
-                            while (currFolder && currFolder.parent_id && safety < 10) {
-                                currFolder = allFolders.find(f => String(f.id) === String(currFolder.parent_id));
-                                safety++;
-                            }
-                            
-                            if (currFolder) {
-                                setActiveNotebookId(currFolder.id);
-                                setCurrentFolderId(targetFolderId);
-                                setActivePageId(targetPageId);
-                                localStorage.removeItem('pendingDeepLink');
-                            }
-                        }
-                    } else {
-                        localStorage.removeItem('pendingDeepLink');
-                    }
-                } catch (e) {
-                    console.error("Erreur lecture deep link:", e);
+            if (dl.type === 'journal_folder') {
+                targetFolderId = dl.itemId;
+            } else if (dl.type === 'journal_page' && allPages.length > 0) {
+                const page = allPages.find(p => String(p.id) === String(dl.itemId));
+                if (page) {
+                    targetFolderId = page.folder_id;
+                    targetPageId = page.id;
                 }
             }
+
+            if (targetFolderId) {
+                let currFolder = allFolders.find(f => String(f.id) === String(targetFolderId));
+                let safety = 0;
+                while (currFolder && currFolder.parent_id && safety < 20) {
+                    currFolder = allFolders.find(f => String(f.id) === String(currFolder.parent_id));
+                    safety++;
+                }
+                if (currFolder && hasAccessToItem(currFolder)) {
+                    setActiveNotebookId(currFolder.id);
+                    setCurrentFolderId(currFolder.id === targetFolderId ? currFolder.id : targetFolderId);
+                    setActivePageId(targetPageId);
+                    localStorage.removeItem('pendingDeepLink');
+                }
+            }
+        } catch (e) {
+            console.error('Erreur lecture deep link:', e);
         }
     }, [allFolders, allPages]);
 
+    // BroadcastChannel sync
     useEffect(() => {
         const channel = new BroadcastChannel('app-sync');
         channel.onmessage = (e) => {
             if (e.data.type === 'journal_page_deleted') {
                 setAllPages(prev => prev.filter(p => String(p.id) !== String(e.data.id)));
-                setActivePageId(prev => String(prev) === String(e.data.id) ? null : prev);
+                setActivePageId(prev => (String(prev) === String(e.data.id) ? null : prev));
             } else if (e.data.type === 'journal_folder_deleted') {
                 setAllFolders(prev => prev.filter(f => String(f.id) !== String(e.data.id)));
-                setCurrentFolderId(prev => String(prev) === String(e.data.id) ? null : prev);
+                setCurrentFolderId(prev => (String(prev) === String(e.data.id) ? null : prev));
             }
         };
         return () => channel.close();
     }, []);
 
+    // Réconciliation temps réel avec App.jsx sans écraser les frappes ou créations locales récentes
     useEffect(() => {
         if (data?.journal_folders) {
             setAllFolders(prev => {
-                const merged = [...prev];
-                data.journal_folders.forEach(df => {
-                    const idx = merged.findIndex(pf => String(pf.id) === String(df.id));
-                    if (idx === -1) merged.push(df);
-                    else merged[idx] = { ...merged[idx], ...df };
+                const now = Date.now();
+                const incomingMap = new Map(data.journal_folders.map(f => [String(f.id), f]));
+                const keptLocal = prev.filter(f => {
+                    if (incomingMap.has(String(f.id))) return false;
+                    const ts = recentLocalIdsRef.current.get(String(f.id));
+                    return ts && now - ts < 6000;
                 });
-                return merged;
+                return [...data.journal_folders, ...keptLocal];
             });
         }
+    }, [data?.journal_folders]);
+
+    useEffect(() => {
         if (data?.journal_pages) {
             setAllPages(prev => {
-                const merged = [...prev];
-                data.journal_pages.forEach(dp => {
-                    const idx = merged.findIndex(pp => String(pp.id) === String(dp.id));
-                    if (idx === -1) {
-                        merged.push(dp);
-                    } else {
-                        merged[idx] = { ...merged[idx], ...dp }; 
+                const now = Date.now();
+                const incomingMap = new Map(data.journal_pages.map(p => [String(p.id), p]));
+                const mergedIncoming = data.journal_pages.map(dp => {
+                    if (dirtyPageRef.current && String(dirtyPageRef.current.id) === String(dp.id)) {
+                        return { ...dp, title: dirtyPageRef.current.title, content: dirtyPageRef.current.content };
                     }
+                    return dp;
                 });
-                return merged;
+                const keptLocal = prev.filter(p => {
+                    if (incomingMap.has(String(p.id))) return false;
+                    const ts = recentLocalIdsRef.current.get(String(p.id));
+                    return ts && now - ts < 6000;
+                });
+                return [...mergedIncoming, ...keptLocal];
             });
         }
-    }, [data?.journal_folders, data?.journal_pages]); 
+    }, [data?.journal_pages]);
 
-    // --- SUPPRESSION DE L'ANCIENNE MISE A JOUR INSTANTANEE ---
-
-    // --- 2. NAVIGATION ---
-    useEffect(() => {
-        if (!currentFolderId) {
-            setBreadcrumbs([]);
-            return;
-        }
+    // Breadcrumbs calculés proprement
+    const breadcrumbs = useMemo(() => {
+        if (!currentFolderId) return [];
         const path = [];
         let curr = allFolders.find(f => f.id === currentFolderId);
         let safety = 0;
-        while (curr && safety < 10) {
+        while (curr && safety < 20) {
             path.unshift(curr);
             if (!curr.parent_id) break;
             curr = allFolders.find(f => f.id === curr.parent_id);
             safety++;
         }
-        setBreadcrumbs(path);
+        return path;
     }, [currentFolderId, allFolders]);
 
-    const navigateToFolder = (folderId) => {
-        setCurrentFolderId(folderId);
-        setActivePageId(null);
-        setSearchQuery(''); 
+    const openPageDirectly = async (page) => {
+        if (!page) return;
+        await flushPendingSave();
+        let root = allFolders.find(f => String(f.id) === String(page.folder_id));
+        let safety = 0;
+        while (root && root.parent_id && safety < 20) {
+            root = allFolders.find(f => String(f.id) === String(root.parent_id));
+            safety++;
+        }
+        if (root) setActiveNotebookId(root.id);
+        setCurrentFolderId(page.folder_id);
+        setActivePageId(page.id);
+        setSidebarSearch('');
     };
 
-    const navigateUp = () => {
-        setSearchQuery(''); 
+    const navigateToFolder = async (folderId) => {
+        await flushPendingSave();
+        let root = allFolders.find(f => String(f.id) === String(folderId));
+        let safety = 0;
+        while (root && root.parent_id && safety < 20) {
+            root = allFolders.find(f => String(f.id) === String(root.parent_id));
+            safety++;
+        }
+        if (root) setActiveNotebookId(root.id);
+        setCurrentFolderId(folderId);
+        setActivePageId(null);
+        setSidebarSearch('');
+    };
+
+    const selectPage = async (pageId) => {
+        if (pageId === activePageId) return;
+        await flushPendingSave();
+        setActivePageId(pageId);
+    };
+
+    const navigateUp = async () => {
+        await flushPendingSave();
+        setSidebarSearch('');
         if (!currentFolderId) return;
         const current = allFolders.find(f => f.id === currentFolderId);
         if (current && current.parent_id) {
             setCurrentFolderId(current.parent_id);
+            setActivePageId(null);
         } else {
             setActiveNotebookId(null);
             setCurrentFolderId(null);
+            setActivePageId(null);
         }
     };
 
-    // --- NOUVELLE SAUVEGARDE TIPTAP ---
     const handleEditorUpdate = (title, content) => {
         if (!activePageId) return;
+        const now = new Date().toISOString();
+        setAllPages(prev => prev.map(p => (p.id === activePageId ? { ...p, title, content, updated_at: now } : p)));
+        dirtyPageRef.current = { id: activePageId, title, content };
+        setSaveState('saving');
 
         if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-
-        saveTimeoutRef.current = setTimeout(async () => {
-            setIsSaving(true);
-            try {
-                await supabase.from('journal_pages').update({
-                    title: title,
-                    content: content,
-                    updated_at: new Date().toISOString()
-                }).eq('id', activePageId);
-                
-                setAllPages(prev => prev.map(p => p.id === activePageId ? { ...p, title, content, updated_at: new Date().toISOString() } : p));
-            } catch (err) {
-                console.error("Erreur save:", err);
-            } finally {
-                setIsSaving(false);
-            }
-        }, 1000);
+        saveTimeoutRef.current = setTimeout(() => {
+            flushPendingSave();
+        }, 900);
     };
 
-    // --- 5. CRÉATION ---
-    const createItem = async (type) => {
-        let name = '';
-        if (type === 'root') name = prompt("Nom du nouveau Carnet :");
-        else if (type === 'folder') name = prompt("Nom du nouveau Dossier :");
-        else name = "Nouvelle Page";
+    // Création / Renommage Dossier ou Carnet via modale
+    const openCreateFolderModal = (mode) => {
+        setFolderModal({ mode });
+        setFolderModalName('');
+    };
 
-        if ((type !== 'page' && !name) || (type === 'folder' && !currentFolderId)) return;
+    const openRenameFolderModal = (folder, e) => {
+        if (e) e.stopPropagation();
+        setFolderModal({ mode: 'rename', folder });
+        setFolderModalName(folder.name || '');
+    };
 
+    const handleFolderModalSubmit = async (e) => {
+        e.preventDefault();
+        const cleanName = folderModalName.trim();
+        if (!cleanName || !folderModal || submittingFolder) return;
+
+        setSubmittingFolder(true);
         try {
-            const { data: { user } } = await supabase.auth.getUser();
-            if (!user) throw new Error("Non connecté");
-
-            const NEW_ID = Date.now(); 
-
-            if (type === 'page') {
-                const { data, error } = await supabase.from('journal_pages').insert([{ 
-                    id: NEW_ID,
-                    folder_id: currentFolderId, 
-                    title: name, 
-                    content: '',
-                    user_id: user.id 
-                }]).select();
-                
+            if (folderModal.mode === 'rename' && folderModal.folder) {
+                const targetId = folderModal.folder.id;
+                const { error } = await supabase
+                    .from('journal_folders')
+                    .update({ name: cleanName })
+                    .eq('id', targetId);
                 if (error) throw error;
-                if (data) {
-                    setAllPages([data[0], ...allPages]);
-                    setActivePageId(data[0].id);
-                }
+                setAllFolders(prev => prev.map(f => (f.id === targetId ? { ...f, name: cleanName } : f)));
             } else {
-                const parentId = type === 'root' ? null : currentFolderId;
-                const { data, error } = await supabase.from('journal_folders').insert([{ 
-                    id: NEW_ID,
-                    name, 
-                    parent_id: parentId,
-                    user_id: user.id
-                }]).select();
-                
+                const { data: authData, error: authErr } = await supabase.auth.getUser();
+                if (authErr || !authData?.user) throw new Error('Session expirée');
+                const parentId = folderModal.mode === 'create-root' ? null : currentFolderId;
+                if (folderModal.mode === 'create-sub' && !parentId) return;
+
+                const NEW_ID = Date.now();
+                markRecentLocalId(NEW_ID);
+                const { data: created, error } = await supabase
+                    .from('journal_folders')
+                    .insert([{ id: NEW_ID, name: cleanName, parent_id: parentId, user_id: authData.user.id }])
+                    .select();
                 if (error) throw error;
-                if (data) setAllFolders([...allFolders, data[0]]);
+                if (created && created.length > 0) {
+                    setAllFolders(prev => (prev.some(f => f.id === created[0].id) ? prev : [...prev, created[0]]));
+                    if (folderModal.mode === 'create-root') {
+                        setActiveNotebookId(created[0].id);
+                        setCurrentFolderId(created[0].id);
+                    }
+                }
             }
+            setFolderModal(null);
+            setFolderModalName('');
         } catch (err) {
-            console.error("Erreur création:", err);
-            alert("Erreur base de données : " + (err.message || err.details));
+            console.error('Erreur dossier Carnet:', err);
+            alert('Erreur : ' + (err.message || 'Opération impossible'));
+        } finally {
+            setSubmittingFolder(false);
         }
     };
 
-    // --- SUPPRESSION ---
+    const createPage = async (targetFolder = currentFolderId) => {
+        if (!targetFolder) return;
+        await flushPendingSave();
+        try {
+            const { data: authData, error: authErr } = await supabase.auth.getUser();
+            if (authErr || !authData?.user) throw new Error('Session expirée');
+
+            const NEW_ID = Date.now();
+            markRecentLocalId(NEW_ID);
+            const { data: created, error } = await supabase
+                .from('journal_pages')
+                .insert([{
+                    id: NEW_ID,
+                    folder_id: targetFolder,
+                    title: 'Nouvelle Page',
+                    content: '',
+                    user_id: authData.user.id,
+                }])
+                .select();
+
+            if (error) throw error;
+            if (created && created.length > 0) {
+                setAllPages(prev => (prev.some(p => p.id === created[0].id) ? prev : [created[0], ...prev]));
+                setActivePageId(created[0].id);
+            }
+        } catch (err) {
+            console.error('Erreur création page:', err);
+            alert('Erreur création : ' + (err.message || err.details));
+        }
+    };
+
+    const duplicatePage = async (page, e) => {
+        if (e) e.stopPropagation();
+        if (!page) return;
+        await flushPendingSave();
+        try {
+            const { data: authData, error: authErr } = await supabase.auth.getUser();
+            if (authErr || !authData?.user) throw new Error('Session expirée');
+
+            const NEW_ID = Date.now();
+            markRecentLocalId(NEW_ID);
+            const { data: created, error } = await supabase
+                .from('journal_pages')
+                .insert([{
+                    id: NEW_ID,
+                    folder_id: page.folder_id,
+                    title: `${page.title || 'Sans titre'} (copie)`,
+                    content: page.content || '',
+                    user_id: authData.user.id,
+                }])
+                .select();
+
+            if (error) throw error;
+            if (created && created.length > 0) {
+                setAllPages(prev => [created[0], ...prev]);
+                setActivePageId(created[0].id);
+            }
+        } catch (err) {
+            console.error('Erreur duplication page:', err);
+            alert('Duplication impossible : ' + (err.message || 'Erreur base de données'));
+        }
+    };
+
+    const movePageToFolder = async (page, destinationFolderId) => {
+        if (!page || !destinationFolderId || String(page.folder_id) === String(destinationFolderId)) {
+            setMoveModalPage(null);
+            return;
+        }
+        await flushPendingSave();
+        const now = new Date().toISOString();
+        const { error } = await supabase
+            .from('journal_pages')
+            .update({ folder_id: destinationFolderId, updated_at: now })
+            .eq('id', page.id);
+        if (error) {
+            alert('Déplacement impossible : ' + error.message);
+            return;
+        }
+        setAllPages(prev => prev.map(p => (p.id === page.id ? { ...p, folder_id: destinationFolderId, updated_at: now } : p)));
+        setMoveModalPage(null);
+        await openPageDirectly({ ...page, folder_id: destinationFolderId });
+    };
+
     const deleteItem = async (id, type) => {
         const itemToDelete = type === 'page' ? allPages.find(p => p.id === id) : allFolders.find(f => f.id === id);
         if (!itemToDelete) return;
 
-        // Check if this is a root folder shared WITH me
-        const shareToRemove = type === 'folder' ? (data?.journal_shares || []).find(s => 
-            String(s.folder_id) === String(id) && 
-            s.user_email?.toLowerCase() === currentUserEmail?.toLowerCase()
-        ) : null;
-        
-        const isLeavingShare = !!shareToRemove;
+        const shareToRemove = type === 'folder'
+            ? (data?.journal_shares || []).find(
+                s => String(s.folder_id) === String(id) && s.user_email?.trim().toLowerCase() === cleanEmail
+            )
+            : null;
+        const isLeavingShare = Boolean(shareToRemove);
 
-        let confirmMsg = "";
-        if (type === 'page') {
-            confirmMsg = "Supprimer ce document ?";
-        } else {
-            confirmMsg = isLeavingShare ? "Quitter ce carnet partag� ?" : "Supprimer d�finitivement ce dossier et tout son contenu ?";
-        }
-        
+        const confirmMsg = type === 'page'
+            ? 'Supprimer ce document définitivement ?'
+            : isLeavingShare
+                ? 'Quitter ce carnet partagé ?'
+                : 'Supprimer définitivement ce dossier et tout son contenu ?';
+
         if (!window.confirm(confirmMsg)) return;
 
         try {
             if (type === 'page') {
-                await supabase.from('journal_pages').delete().eq('id', id);
-                setAllPages(allPages.filter(p => p.id !== id));
+                if (dirtyPageRef.current?.id === id) {
+                    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+                    dirtyPageRef.current = null;
+                }
+                await supabase.from('journal_favorites').delete().eq('page_id', id);
+                const { error } = await supabase.from('journal_pages').delete().eq('id', id);
+                if (error) throw error;
+                setAllPages(prev => prev.filter(p => p.id !== id));
                 if (activePageId === id) setActivePageId(null);
+            } else if (isLeavingShare) {
+                const { error } = await supabase.from('journal_shares').delete().eq('id', shareToRemove.id);
+                if (error) throw error;
+                const ids = getDescendantFolderIds(id, allFolders);
+                setAllFolders(prev => prev.filter(f => !ids.includes(f.id)));
+                setAllPages(prev => prev.filter(p => !ids.includes(p.folder_id)));
+                if (activeNotebookId === id || ids.includes(currentFolderId)) {
+                    setActiveNotebookId(null);
+                    setCurrentFolderId(null);
+                    setActivePageId(null);
+                }
             } else {
-                if (isLeavingShare) {
-                    await supabase.from('journal_shares').delete().eq('id', shareToRemove.id);
-                    setAllFolders(prev => prev.filter(f => f.id !== id));
-                    setAllPages(prev => prev.filter(p => p.folder_id !== id));
-                } else {
-                    const getAllDescendantIds = (parentId) => {
-                        let ids = [parentId];
-                        const children = allFolders.filter(f => f.parent_id === parentId);
-                        children.forEach(child => {
-                            ids = [...ids, ...getAllDescendantIds(child.id)];
-                        });
-                        return ids;
-                    };
-                    const idsToDelete = getAllDescendantIds(id);
-                    await supabase.from('journal_pages').delete().in('folder_id', idsToDelete);
-                    await supabase.from('journal_folders').delete().in('id', idsToDelete);
-                    setAllFolders(prev => prev.filter(f => !idsToDelete.includes(f.id)));
-                    setAllPages(prev => prev.filter(p => !idsToDelete.includes(p.folder_id)));
+                const idsToDelete = getDescendantFolderIds(id, allFolders);
+                const pageIds = allPages.filter(p => idsToDelete.includes(p.folder_id)).map(p => p.id);
+                if (dirtyPageRef.current && pageIds.includes(dirtyPageRef.current.id)) {
+                    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+                    dirtyPageRef.current = null;
+                }
+                if (pageIds.length > 0) {
+                    await supabase.from('journal_favorites').delete().in('page_id', pageIds);
+                }
+                const { error: pagesErr } = await supabase.from('journal_pages').delete().in('folder_id', idsToDelete);
+                if (pagesErr) throw pagesErr;
+                await supabase.from('journal_shares').delete().in('folder_id', idsToDelete);
+                const { error: foldersErr } = await supabase.from('journal_folders').delete().in('id', idsToDelete);
+                if (foldersErr) throw foldersErr;
+
+                setAllFolders(prev => prev.filter(f => !idsToDelete.includes(f.id)));
+                setAllPages(prev => prev.filter(p => !idsToDelete.includes(p.folder_id)));
+                if (idsToDelete.includes(currentFolderId) || activeNotebookId === id) {
+                    if (activeNotebookId === id) {
+                        setActiveNotebookId(null);
+                        setCurrentFolderId(null);
+                    } else {
+                        setCurrentFolderId(itemToDelete.parent_id || activeNotebookId);
+                    }
+                    setActivePageId(null);
                 }
             }
         } catch (err) {
-            console.error("Erreur suppression:", err);
-            alert("Erreur lors de l'opération.");
+            console.error('Erreur suppression Carnet:', err);
+            alert('Suppression impossible : ' + (err.message || 'Permission refusée'));
         }
     };
 
-    // --- LOGIQUE PARTAGE ---
+    // Partage
     const openShareModal = async (folder, e) => {
-        e.stopPropagation();
+        if (e) e.stopPropagation();
         setShareModalFolder(folder);
         setIsSharing(true);
         try {
-            const { data } = await supabase.from('journal_shares').select('*').eq('folder_id', folder.id);
-            setFolderShares(data || []);
+            const { data: shareRows, error } = await supabase
+                .from('journal_shares')
+                .select('*')
+                .eq('folder_id', folder.id);
+            if (error) throw error;
+            setFolderShares(shareRows || []);
         } catch (err) {
-            console.error("Erreur chargement partages:", err);
+            console.error('Erreur chargement partages:', err);
         } finally {
             setIsSharing(false);
         }
     };
 
-    const addShare = async () => {
-        if (!shareEmailInput.trim()) return;
+    const addShare = async (e) => {
+        if (e) e.preventDefault();
+        const email = shareEmailInput.trim().toLowerCase();
+        if (!email || !shareModalFolder) return;
+        if (email === cleanEmail) return alert('Vous êtes déjà propriétaire de ce carnet.');
+        if (folderShares.some(s => s.user_email?.trim().toLowerCase() === email)) {
+            return alert('Cet utilisateur a déjà accès.');
+        }
+
         setIsSharing(true);
         try {
-            const newShare = { folder_id: shareModalFolder.id, user_email: shareEmailInput.trim().toLowerCase() };
-            const { data, error } = await supabase.from('journal_shares').insert([newShare]).select();
+            const { data: created, error } = await supabase
+                .from('journal_shares')
+                .insert([{ folder_id: shareModalFolder.id, user_email: email }])
+                .select();
             if (error) throw error;
-            if (data) setFolderShares([...folderShares, data[0]]);
+            if (created && created.length > 0) setFolderShares(prev => [...prev, created[0]]);
             setShareEmailInput('');
         } catch (err) {
-            console.error("Erreur partage:", err);
-            alert("Erreur lors du partage.");
+            console.error('Erreur partage:', err);
+            alert('Erreur lors du partage : ' + (err.message || 'Vérifiez vos permissions.'));
         } finally {
             setIsSharing(false);
         }
@@ -392,112 +692,108 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
     const removeShare = async (shareId) => {
         setIsSharing(true);
         try {
-            await supabase.from('journal_shares').delete().eq('id', shareId);
-            setFolderShares(folderShares.filter(s => s.id !== shareId));
+            const { error } = await supabase.from('journal_shares').delete().eq('id', shareId);
+            if (error) throw error;
+            setFolderShares(prev => prev.filter(s => s.id !== shareId));
         } catch (err) {
-            console.error("Erreur suppression partage:", err);
+            console.error('Erreur suppression partage:', err);
+            alert('Retrait impossible.');
         } finally {
             setIsSharing(false);
         }
     };
 
-    // --- MODIFICATION : FAVORIS PERSONNELS ---
+    // Favoris
     const toggleFavorite = async (page) => {
         if (!page) return;
         const isFav = isPageFavorite(page.id);
-        
         if (isFav) {
             const fav = (data?.journal_favorites || []).find(f => String(f.page_id) === String(page.id));
             if (fav) {
-                // Optimiste
-                updateData({ ...data, journal_favorites: data.journal_favorites.filter(f => f.id !== fav.id) });
-                await supabase.from('journal_favorites').delete().eq('id', fav.id);
+                const { error } = await supabase.from('journal_favorites').delete().eq('id', fav.id);
+                if (!error) {
+                    updateData({ ...data, journal_favorites: (data?.journal_favorites || []).filter(f => f.id !== fav.id) });
+                }
             }
         } else {
-            const newFav = { page_id: page.id, user_id: data?.profile?.id };
-            const { data: inserted } = await supabase.from('journal_favorites').insert([newFav]).select();
-            if (inserted && inserted.length > 0) {
-                // Optimiste
+            const { data: inserted, error } = await supabase
+                .from('journal_favorites')
+                .insert([{ page_id: page.id, user_id: ownerId }])
+                .select();
+            if (!error && inserted && inserted.length > 0) {
                 updateData({ ...data, journal_favorites: [...(data?.journal_favorites || []), inserted[0]] });
             }
         }
     };
 
-    // --- ÉDITEUR : COMMANDES ---
-    const execCmd = (cmd, val = null) => {
-        if (editorRef.current) editorRef.current.focus();
-        document.execCommand('styleWithCSS', false, true);
-        document.execCommand(cmd, false, val);
-        if (cmd === 'hiliteColor') setShowColorPalette(false);
-        setShowSizeMenu(false); 
-        isDirtyRef.current = true;
-        saveCurrentPage(false);
+    // Exports & copie
+    const handleExportMarkdown = (page) => {
+        if (!page) return;
+        const md = htmlToMarkdown(page.content, page.title);
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(page.title || 'document').replace(/[^a-z0-9-_]/gi, '_')}.md`;
+        a.click();
+        URL.revokeObjectURL(url);
     };
 
-    const changeFontSizeSelection = (size) => {
-        if (editorRef.current) editorRef.current.focus();
-        document.execCommand('fontSize', false, size); 
-        setShowSizeMenu(false);
-        isDirtyRef.current = true;
-        saveCurrentPage(false);
+    const handleCopyText = (page) => {
+        if (!page) return;
+        const md = htmlToMarkdown(page.content, page.title);
+        navigator.clipboard?.writeText(md);
+        setCopiedPageId(page.id);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedPageId(null), 1500);
     };
 
-    const ToolbarButton = ({ icon: Icon, cmd, val, title }) => (
-        <button 
-            onMouseDown={(e) => { 
-                e.preventDefault(); 
-                execCmd(cmd, val); 
-            }}
-            className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-700 rounded transition-colors"
-            title={title}
-        >
-            <Icon size={18}/>
-        </button>
-    );
-
-    // --- IMPRESSION PARFAITE A4 ---
     const handlePrint = (liveContent, liveTitle) => {
         if (!activePageId) return;
         const page = allPages.find(p => p.id === activePageId);
         if (!page) return;
 
         const printWindow = window.open('', '_blank');
-        if (!printWindow) return alert("Veuillez autoriser les pop-ups pour imprimer.");
+        if (!printWindow) return alert("Veuillez autoriser l'ouverture des fenêtres pop-up pour imprimer.");
+
         const content = (typeof liveContent === 'string' ? liveContent : page.content) || '';
-        const title = (typeof liveTitle === 'string' && liveTitle.trim() ? liveTitle : page.title) || 'Sans titre';
-        const date = format(new Date(), 'd MMMM yyyy', { locale: fr });
+        const rawTitle = (typeof liveTitle === 'string' && liveTitle.trim() ? liveTitle : page.title) || 'Sans titre';
+        const safeTitle = escapeHtml(rawTitle);
+        const dateStr = format(new Date(), 'd MMMM yyyy', { locale: fr });
 
         printWindow.document.write(`
             <html>
             <head>
-                <title>${title}</title>
-                <link href="https://fonts.googleapis.com/css2?family=Merriweather:ital,wght@0,300;0,400;0,700;1,300&display=swap" rel="stylesheet">
+                <title>${safeTitle}</title>
                 <style>
-                    * { color: #000 !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-                    
-                    @page { size: A4 portrait; margin: 20mm 15mm; }
-                    body { font-family: 'Merriweather', serif; line-height: 1.6; background: #fff !important; margin: 0; padding: 0; font-size: 11pt; }
-                    h1 { font-size: 24pt; font-weight: 700; margin: 0; border-bottom: 2px solid #333; padding-bottom: 10px; margin-bottom: 30px; }
-                    .meta { color: #555 !important; font-style: italic; margin-bottom: 10px; font-size: 9pt; text-align: right; }
-                    .content { text-align: justify; }
-                    mark { background-color: #fef08a; color: #000 !important; padding: 0 2px; border-radius: 2px; }
-                    blockquote { border-left: 4px solid #333 !important; padding: 10px 15px !important; margin: 20px 0 !important; background: #f9f9f9 !important; font-style: italic !important; }
-                    ul { list-style-type: disc; padding-left: 20px; }
-                    ol { list-style-type: decimal; padding-left: 20px; }
-                    li { margin-bottom: 5px; }
-                    p, li, blockquote { page-break-inside: avoid; }
-                    h1, h2, h3, h4 { page-break-after: avoid; margin-top: 20px; }
+                    * { color: #09090b; box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+                    @page { size: A4 portrait; margin: 20mm 16mm; }
+                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.65; background: #fff; margin: 0; font-size: 11pt; }
+                    .meta { color: #71717a; font-family: ui-monospace, monospace; font-size: 9pt; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 10px; }
+                    h1.doc-title { font-size: 22pt; font-weight: 800; margin: 0 0 24px 0; padding-bottom: 12px; border-bottom: 2px solid #18181b; }
+                    .content h1 { font-size: 18pt; margin-top: 20px; }
+                    .content h2 { font-size: 14pt; margin-top: 16px; }
+                    .content h3 { font-size: 12pt; margin-top: 14px; }
+                    .content mark { background-color: #fef08a; padding: 0 2px; border-radius: 2px; }
+                    .content u { text-decoration: underline; }
+                    .content code { font-family: ui-monospace, monospace; background: #f4f4f5; padding: 1px 4px; border-radius: 3px; font-size: 9.5pt; }
+                    .content pre { background: #18181b; color: #f4f4f5; padding: 12px 14px; border-radius: 6px; overflow-x: auto; }
+                    .content pre code { background: transparent; color: #f4f4f5; }
+                    .content blockquote { border-left: 3px solid #18181b; padding: 6px 14px; margin: 14px 0; background: #fafafa; color: #3f3f46; }
+                    .content ul { list-style-type: disc; padding-left: 22px; }
+                    .content ol { list-style-type: decimal; padding-left: 22px; }
+                    .content hr { border: none; border-top: 1px solid #d4d4d8; margin: 18px 0; }
+                    .content a { color: #2563eb; text-decoration: underline; }
+                    p, li, blockquote, pre { page-break-inside: avoid; }
+                    h1, h2, h3 { page-break-after: avoid; }
                 </style>
             </head>
             <body>
-                <div class="meta">${date}</div>
-                <h1>${title}</h1>
+                <div class="meta">${dateStr}</div>
+                <h1 class="doc-title">${safeTitle}</h1>
                 <div class="content">${content}</div>
                 <script>
-                    setTimeout(() => {
-                        window.print();
-                        window.close();
-                    }, 500);
+                    setTimeout(() => { window.print(); window.close(); }, 350);
                 </script>
             </body>
             </html>
@@ -505,251 +801,853 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
         printWindow.document.close();
     };
 
-    // --- LOGIQUE D'AFFICHAGE SÉCURISÉE ---
-    // NOUVEAU: On n'affiche dans les favoris que les pages auxquelles on a REELLEMENT accès
-    const favoritePages = allPages.filter(p => isPageFavorite(p.id) && hasAccessToItem(p));
-    const rootFolders = allFolders.filter(f => !f.parent_id && hasAccessToItem(f)); 
-    const subFoldersInCurrent = allFolders.filter(f => f.parent_id === currentFolderId);
-    const pagesInCurrent = allPages.filter(p => p.folder_id === currentFolderId);
-    const searchFolders = allFolders.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase()) && hasAccessToItem(f));
-    const searchPages = allPages.filter(p => (p.title?.toLowerCase().includes(searchQuery.toLowerCase()) || p.content?.toLowerCase().includes(searchQuery.toLowerCase())) && hasAccessToItem(p));
-    const displayedFolders = searchQuery ? searchFolders : subFoldersInCurrent;
-    const displayedPages = searchQuery ? searchPages : pagesInCurrent;
+    // Sélections sécurisées mémoïsées
+    const accessibleFolders = useMemo(() => allFolders.filter(f => hasAccessToItem(f)), [allFolders, data?.journal_shares, ownerId, cleanEmail]);
+    const accessiblePages = useMemo(() => allPages.filter(p => hasAccessToItem(p)), [allPages, allFolders, data?.journal_shares, ownerId, cleanEmail]);
+    const rootFolders = useMemo(() => accessibleFolders.filter(f => !f.parent_id), [accessibleFolders]);
+    const favoritePages = useMemo(() => accessiblePages.filter(p => isPageFavorite(p.id)), [accessiblePages, data?.journal_favorites]);
 
-    // --- VUE DASHBOARD ---
-    if (!activeNotebookId) {
+    const activePage = accessiblePages.find(p => p.id === activePageId) || null;
+    const activeMetrics = useMemo(() => {
+        if (!activePage) return { words: 0, chars: 0, readMin: 0 };
+        const txt = stripHtml(activePage.content);
+        const words = txt ? txt.split(/\s+/).filter(Boolean).length : 0;
+        return {
+            words,
+            chars: txt.length,
+            readMin: words > 0 ? Math.max(1, Math.ceil(words / 200)) : 0,
+        };
+    }, [activePage]);
+
+    // Arbre ordonné des dossiers du carnet actif (ou tous pour "Déplacer")
+    const moveDestinations = useMemo(() => {
+        const result = [];
+        const walk = (parentId, depth) => {
+            accessibleFolders
+                .filter(f => (parentId === null ? !f.parent_id : String(f.parent_id) === String(parentId)))
+                .forEach(f => {
+                    result.push({ ...f, depth });
+                    walk(f.id, depth + 1);
+                });
+        };
+        walk(null, 0);
+        return result;
+    }, [accessibleFolders]);
+
+    if (isLoading) {
         return (
-            <div className="h-full w-full bg-slate-50 dark:bg-slate-950 p-8 overflow-y-auto">
-                <div className="max-w-6xl mx-auto">
-                    <div className="flex justify-between items-center mb-8">
-                        <h2 className="text-3xl font-bold text-slate-800 dark:text-white">Mes Carnets</h2>
-                        <button onClick={() => createItem('root')} className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white dark:bg-white dark:text-black rounded-xl font-bold hover:opacity-90 transition-opacity"><FolderPlus size={18}/> Nouveau Carnet</button>
-                    </div>
-                    
-                    <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6">
-                        <div onClick={() => createItem('root')} className="flex flex-col items-center justify-center p-6 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl cursor-pointer hover:border-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/10 min-h-[180px] group transition-all">
-                            <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-3 group-hover:scale-110 transition-transform"><Plus size={24} className="text-slate-400"/></div>
-                            <span className="font-bold text-slate-500">Ajouter</span>
-                        </div>
+            <div className="h-full w-full flex items-center justify-center bg-zinc-50 dark:bg-[#09090b] text-zinc-500 font-mono text-xs uppercase tracking-widest gap-2">
+                <Loader2 size={14} className="animate-spin" /> Chargement des carnets...
+            </div>
+        );
+    }
 
-                        {rootFolders.map(nb => {
-                            const isOwner = nb.user_id === data?.profile?.id;
+    // ====================================================
+    // MODALES COMMUNES
+    // ====================================================
+    const renderFolderModal = () => {
+        if (!folderModal) return null;
+        const title =
+            folderModal.mode === 'create-root'
+                ? 'Nouveau Carnet'
+                : folderModal.mode === 'create-sub'
+                    ? 'Nouveau Dossier'
+                    : 'Renommer';
+
+        return (
+            <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setFolderModal(null)}>
+                <form
+                    onSubmit={handleFolderModalSubmit}
+                    onClick={e => e.stopPropagation()}
+                    className="bg-white dark:bg-[#111113] rounded-xl p-5 w-full max-w-sm border border-zinc-200 dark:border-zinc-800 shadow-2xl space-y-4"
+                >
+                    <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">{title}</h3>
+                        <button type="button" onClick={() => setFolderModal(null)} className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
+                    </div>
+                    <input
+                        autoFocus
+                        type="text"
+                        value={folderModalName}
+                        onChange={e => setFolderModalName(e.target.value)}
+                        placeholder={folderModal.mode === 'create-root' ? 'Ex : Documentation Produit' : 'Nom du dossier...'}
+                        className="w-full px-3.5 py-2.5 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
+                    />
+                    <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setFolderModal(null)} className="px-3 py-1.5 text-xs font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white">Annuler</button>
+                        <button
+                            type="submit"
+                            disabled={!folderModalName.trim() || submittingFolder}
+                            className="px-4 py-1.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-mono font-bold disabled:opacity-40"
+                        >
+                            {submittingFolder ? '...' : 'Valider'}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        );
+    };
+
+    const renderShareModal = () => {
+        if (!shareModalFolder) return null;
+        return (
+            <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShareModalFolder(null)}>
+                <div
+                    onClick={e => e.stopPropagation()}
+                    className="bg-white dark:bg-[#111113] rounded-xl p-5 w-full max-w-md border border-zinc-200 dark:border-zinc-800 shadow-2xl space-y-5"
+                >
+                    <div className="flex justify-between items-center">
+                        <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-2">
+                            <Users size={15} /> Partager &quot;{shareModalFolder.name}&quot;
+                        </h3>
+                        <button onClick={() => setShareModalFolder(null)} className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><X size={18} /></button>
+                    </div>
+
+                    <form onSubmit={addShare} className="flex gap-2">
+                        <input
+                            type="email"
+                            placeholder="Email du collaborateur..."
+                            value={shareEmailInput}
+                            onChange={e => setShareEmailInput(e.target.value)}
+                            className="flex-1 px-3.5 py-2 border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:border-zinc-500 bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-white text-sm"
+                        />
+                        <button
+                            type="submit"
+                            disabled={isSharing || !shareEmailInput.trim()}
+                            className="px-4 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-mono font-bold disabled:opacity-40 flex items-center gap-1.5"
+                        >
+                            {isSharing ? <Loader2 size={14} className="animate-spin" /> : 'Ajouter'}
+                        </button>
+                    </form>
+
+                    <div className="space-y-2">
+                        <h4 className="text-[10px] font-mono font-bold text-zinc-500 uppercase tracking-wider">Accès actifs ({folderShares.length})</h4>
+                        {folderShares.length === 0 ? (
+                            <p className="text-xs font-mono text-zinc-500 py-2">Carnet privé (aucun accès partagé).</p>
+                        ) : (
+                            <div className="max-h-56 overflow-y-auto space-y-1.5 custom-scrollbar">
+                                {folderShares.map(share => (
+                                    <div key={share.id} className="flex justify-between items-center px-3 py-2 bg-zinc-50 dark:bg-[#09090b] rounded-lg border border-zinc-200 dark:border-zinc-800">
+                                        <span className="text-xs font-mono text-zinc-800 dark:text-zinc-200 truncate">{share.user_email}</span>
+                                        <button onClick={() => removeShare(share.id)} disabled={isSharing} className="text-zinc-400 hover:text-rose-500 p-1" title="Retirer l'accès">
+                                            <Trash2 size={13} />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+        );
+    };
+
+    const renderMoveModal = () => {
+        if (!moveModalPage) return null;
+        return (
+            <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setMoveModalPage(null)}>
+                <div
+                    onClick={e => e.stopPropagation()}
+                    className="bg-white dark:bg-[#111113] rounded-xl p-5 w-full max-w-md border border-zinc-200 dark:border-zinc-800 shadow-2xl space-y-4"
+                >
+                    <div className="flex justify-between items-center">
+                        <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-2">
+                            <FolderInput size={15} /> Déplacer &quot;{moveModalPage.title || 'Sans titre'}&quot;
+                        </h3>
+                        <button onClick={() => setMoveModalPage(null)} className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto space-y-1 custom-scrollbar">
+                        {moveDestinations.map(dest => {
+                            const isCurrent = String(dest.id) === String(moveModalPage.folder_id);
                             return (
-                                <div key={nb.id} onClick={() => { setActiveNotebookId(nb.id); setCurrentFolderId(nb.id); }} className="group bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-lg hover:border-indigo-500 cursor-pointer transition-all min-h-[180px] flex flex-col justify-between relative overflow-hidden">
-                                    <div className="absolute top-0 right-0 w-20 h-20 bg-gradient-to-br from-slate-100 to-transparent dark:from-slate-800 rounded-bl-full -mr-10 -mt-10 transition-transform group-hover:scale-150"></div>
-                                    <div>
-                                        <div className="flex justify-between items-start mb-4 relative z-10">
-                                            <Book size={24} className="text-indigo-600 dark:text-indigo-400"/>
-                                            <div className="flex gap-1">
-                                                {isOwner && (
-                                                    <button onClick={(e) => openShareModal(nb, e)} className="p-1.5 text-slate-300 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors" title="Partager ce carnet"><Users size={16}/></button>
-                                                )}
-                                                <button onClick={(e) => { e.stopPropagation(); deleteItem(nb.id, 'folder'); }} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors" title={nb.user_id === data?.profile?.id ? "Supprimer d�finitivement" : "Quitter ce carnet"}><Trash2 size={16}/></button>
-                                            </div>
-                                        </div>
-                                        <h3 className="font-bold text-xl text-slate-800 dark:text-white line-clamp-2">{nb.name}</h3>
-                                        {!isOwner && <span className="text-[9px] font-black uppercase text-indigo-500 tracking-widest bg-indigo-50 dark:bg-indigo-900/30 px-2 py-0.5 rounded mt-2 inline-block">Partagé avec moi</span>}
-                                    </div>
-                                    <div className="text-xs text-slate-400 font-medium flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-4">
-                                        <span>{new Date(nb.created_at).toLocaleDateString()}</span>
-                                        <span className="flex items-center gap-1 text-indigo-500 opacity-0 group-hover:opacity-100 transition-opacity transform translate-x-2 group-hover:translate-x-0">Ouvrir <ArrowLeft size={12} className="rotate-180"/></span>
-                                    </div>
-                                </div>
+                                <button
+                                    key={dest.id}
+                                    disabled={isCurrent}
+                                    onClick={() => movePageToFolder(moveModalPage, dest.id)}
+                                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left text-xs border transition-colors ${isCurrent ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700 text-zinc-400 cursor-default' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-800 dark:text-zinc-200'}`}
+                                    style={{ paddingLeft: `${12 + dest.depth * 18}px` }}
+                                >
+                                    <span className="flex items-center gap-2 truncate">
+                                        {dest.depth === 0 ? <Book size={13} /> : <Folder size={13} />}
+                                        <span className="truncate font-medium">{dest.name}</span>
+                                    </span>
+                                    {isCurrent && <span className="text-[10px] font-mono text-zinc-400">ACTUEL</span>}
+                                </button>
                             );
                         })}
                     </div>
                 </div>
+            </div>
+        );
+    };
 
-                {/* MODALE DE PARTAGE */}
-                {shareModalFolder && (
-                    <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShareModalFolder(null)}>
-                        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 w-full max-w-md shadow-2xl border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
-                            <div className="flex justify-between items-center mb-6">
-                                <h3 className="text-lg font-black text-slate-800 dark:text-white flex items-center gap-2">
-                                    <Users size={20} className="text-blue-500"/> Partager "{shareModalFolder.name}"
-                                </h3>
-                                <button onClick={() => setShareModalFolder(null)} className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"><X size={20}/></button>
-                            </div>
-                            
-                            <div className="flex gap-2 mb-6">
-                                <input 
-                                    type="email" 
-                                    placeholder="Email du collaborateur..." 
-                                    value={shareEmailInput} 
-                                    onChange={(e) => setShareEmailInput(e.target.value)}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') addShare(); }}
-                                    className="flex-1 px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 bg-slate-50 dark:bg-slate-800 dark:text-white text-sm"
-                                />
-                                <button onClick={addShare} disabled={isSharing || !shareEmailInput.trim()} className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-bold hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center gap-2">
-                                    {isSharing ? <Loader2 size={16} className="animate-spin"/> : "Ajouter"}
+    // ====================================================
+    // 1. VUE HUB D'ACCUEIL DES CARNETS
+    // ====================================================
+    if (!activeNotebookId) {
+        const myRoots = rootFolders.filter(f => ownerId && f.user_id === ownerId);
+        const sharedRoots = rootFolders.filter(f => !ownerId || f.user_id !== ownerId);
+
+        const q = hubSearch.trim().toLowerCase();
+        const filteredNotebooks = rootFolders.filter(nb => {
+            const isOwner = ownerId && nb.user_id === ownerId;
+            if (hubFilter === 'mine' && !isOwner) return false;
+            if (hubFilter === 'shared' && isOwner) return false;
+            if (q && !(nb.name || '').toLowerCase().includes(q)) return false;
+            return true;
+        });
+
+        const recentPages = [...accessiblePages]
+            .sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at))
+            .slice(0, 8);
+
+        const hubMatchingPages = q
+            ? accessiblePages.filter(p => `${p.title || ''} ${stripHtml(p.content)}`.toLowerCase().includes(q)).slice(0, 12)
+            : hubFilter === 'favorites'
+                ? favoritePages
+                : hubFilter === 'recent'
+                    ? recentPages
+                    : [];
+
+        return (
+            <div className="h-full w-full bg-zinc-50 dark:bg-[#09090b] p-6 md:p-8 overflow-y-auto custom-scrollbar">
+                <div className="max-w-6xl mx-auto space-y-6">
+                    {/* HEADER BRUT */}
+                    <div className="flex flex-wrap justify-between items-center gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
+                        <div>
+                            <h2 className="text-2xl font-black tracking-tight text-zinc-900 dark:text-white flex items-center gap-2.5">
+                                <Book size={22} /> Carnets
+                            </h2>
+                            <p className="text-xs font-mono text-zinc-500 mt-1">
+                                Documentation structurée, notes collaboratives et archives
+                            </p>
+                        </div>
+                        <button
+                            onClick={() => openCreateFolderModal('create-root')}
+                            className="flex items-center gap-2 px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-mono font-bold hover:opacity-90 transition-opacity"
+                        >
+                            <FolderPlus size={15} /> Nouveau Carnet
+                        </button>
+                    </div>
+
+                    {/* COMPTEURS BRUTS */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Carnets</span>
+                            <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">{rootFolders.length}</p>
+                        </div>
+                        <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Documents</span>
+                            <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">{accessiblePages.length}</p>
+                        </div>
+                        <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Favoris</span>
+                            <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">{favoritePages.length}</p>
+                        </div>
+                        <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Partagés</span>
+                            <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">{sharedRoots.length}</p>
+                        </div>
+                    </div>
+
+                    {/* RECHERCHE GLOBALE & FILTRES */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg p-1 font-mono text-[11px]">
+                            {[
+                                { id: 'all', label: `Tous (${rootFolders.length})` },
+                                { id: 'mine', label: `Personnels (${myRoots.length})` },
+                                { id: 'shared', label: `Partagés (${sharedRoots.length})` },
+                                { id: 'favorites', label: `Favoris (${favoritePages.length})` },
+                                { id: 'recent', label: 'Récents' },
+                            ].map(tab => (
+                                <button
+                                    key={tab.id}
+                                    onClick={() => setHubFilter(tab.id)}
+                                    className={`px-3 py-1.5 rounded-md font-bold transition-colors ${hubFilter === tab.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                >
+                                    {tab.label}
                                 </button>
+                            ))}
+                        </div>
+
+                        <div className="relative w-full sm:w-72">
+                            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+                            <input
+                                type="text"
+                                value={hubSearch}
+                                onChange={e => setHubSearch(e.target.value)}
+                                placeholder="Rechercher un carnet ou document..."
+                                className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
+                            />
+                            {hubSearch && (
+                                <button onClick={() => setHubSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
+                                    <X size={13} />
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* VUE DOCUMENTS DIRECTS (Récents / Favoris / Recherche) */}
+                    {(q || hubFilter === 'favorites' || hubFilter === 'recent') && (
+                        <div className="space-y-2.5">
+                            <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                                {q ? `Documents correspondants (${hubMatchingPages.length})` : hubFilter === 'favorites' ? 'Documents favoris' : 'Modifiés récemment'}
                             </div>
+                            {hubMatchingPages.length === 0 ? (
+                                <div className="p-8 text-center bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl text-xs font-mono text-zinc-400">
+                                    Aucun document trouvé.
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                    {hubMatchingPages.map(page => {
+                                        const folderName = accessibleFolders.find(f => f.id === page.folder_id)?.name || 'Carnet';
+                                        const excerpt = stripHtml(page.content).slice(0, 110);
+                                        return (
+                                            <div
+                                                key={page.id}
+                                                onClick={() => openPageDirectly(page)}
+                                                className="p-4 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 rounded-xl cursor-pointer transition-colors flex flex-col gap-1.5"
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <FileText size={14} className="text-zinc-400 shrink-0" />
+                                                        <span className="font-bold text-sm text-zinc-900 dark:text-white truncate">{page.title || 'Sans titre'}</span>
+                                                    </div>
+                                                    <span className="text-[10px] font-mono text-zinc-400 shrink-0">{formatDateShort(page.updated_at || page.created_at)}</span>
+                                                </div>
+                                                {excerpt && <p className="text-xs text-zinc-500 line-clamp-1">{excerpt}</p>}
+                                                <div className="text-[10px] font-mono text-zinc-400 flex items-center gap-2">
+                                                    <Folder size={10} /> {folderName}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* GRILLE CARNETS */}
+                    {hubFilter !== 'favorites' && hubFilter !== 'recent' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                            <button
+                                onClick={() => openCreateFolderModal('create-root')}
+                                className="flex flex-col items-center justify-center p-6 border border-dashed border-zinc-300 dark:border-zinc-700 rounded-xl cursor-pointer hover:border-zinc-500 hover:bg-zinc-100/60 dark:hover:bg-zinc-900/50 min-h-[168px] group transition-colors"
+                            >
+                                <Plus size={22} className="text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-white mb-2" />
+                                <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-500">Nouveau Carnet</span>
+                            </button>
+
+                            {filteredNotebooks.map(nb => {
+                                const isOwner = ownerId && nb.user_id === ownerId;
+                                const subIds = getDescendantFolderIds(nb.id, accessibleFolders);
+                                const nbPages = accessiblePages.filter(p => subIds.includes(p.folder_id));
+                                const subCount = Math.max(0, subIds.length - 1);
+                                const shareCount = (data?.journal_shares || []).filter(s => String(s.folder_id) === String(nb.id)).length;
+                                const latestMs = Math.max(
+                                    new Date(nb.created_at || 0).getTime(),
+                                    ...nbPages.map(p => new Date(p.updated_at || p.created_at || 0).getTime())
+                                );
+
+                                return (
+                                    <div
+                                        key={nb.id}
+                                        onClick={() => { setActiveNotebookId(nb.id); setCurrentFolderId(nb.id); }}
+                                        className="group bg-white dark:bg-[#111113] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer transition-colors min-h-[168px] flex flex-col justify-between"
+                                    >
+                                        <div>
+                                            <div className="flex justify-between items-start gap-2 mb-3">
+                                                <div className="flex items-center gap-2">
+                                                    <Book size={17} className="text-zinc-700 dark:text-zinc-300 shrink-0" />
+                                                    <span className={`text-[9px] font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${isOwner ? 'border-zinc-200 dark:border-zinc-800 text-zinc-500' : 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'}`}>
+                                                        {isOwner ? (shareCount > 0 ? `Partagé (${shareCount})` : 'Privé') : 'Partagé'}
+                                                    </span>
+                                                </div>
+
+                                                <div className="flex items-center gap-0.5 opacity-70 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                                                    {isOwner && (
+                                                        <button
+                                                            onClick={(e) => openRenameFolderModal(nb, e)}
+                                                            className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded"
+                                                            title="Renommer"
+                                                        >
+                                                            <Edit2 size={13} />
+                                                        </button>
+                                                    )}
+                                                    {isOwner && (
+                                                        <button
+                                                            onClick={(e) => openShareModal(nb, e)}
+                                                            className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded"
+                                                            title="Partager"
+                                                        >
+                                                            <Users size={13} />
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        onClick={(e) => { e.stopPropagation(); deleteItem(nb.id, 'folder'); }}
+                                                        className="p-1.5 text-zinc-400 hover:text-rose-500 rounded"
+                                                        title={isOwner ? 'Supprimer définitivement' : 'Quitter ce carnet'}
+                                                    >
+                                                        <Trash2 size={13} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <h3 className="font-bold text-base text-zinc-900 dark:text-white line-clamp-2">{nb.name}</h3>
+                                        </div>
+
+                                        <div className="pt-3 mt-4 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between text-[10px] font-mono text-zinc-500">
+                                            <span>{subCount} dossier{subCount > 1 ? 's' : ''} · {nbPages.length} doc{nbPages.length > 1 ? 's' : ''}</span>
+                                            <span>{formatDateShort(latestMs)}</span>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+
+                {renderFolderModal()}
+                {renderShareModal()}
+            </div>
+        );
+    }
+
+    // ====================================================
+    // 2. VUE EXPLORATEUR + ÉDITEUR DE CARNET
+    // ====================================================
+    const subFoldersInCurrent = accessibleFolders.filter(f => String(f.parent_id) === String(currentFolderId));
+    const pagesInCurrent = accessiblePages.filter(p => String(p.folder_id) === String(currentFolderId));
+
+    const sq = sidebarSearch.trim().toLowerCase();
+    const displayedFolders = sq
+        ? accessibleFolders.filter(f => (f.name || '').toLowerCase().includes(sq))
+        : subFoldersInCurrent;
+
+    const rawDisplayedPages = sq
+        ? accessiblePages.filter(p => `${p.title || ''} ${stripHtml(p.content)}`.toLowerCase().includes(sq))
+        : pagesInCurrent;
+
+    const displayedPages = [...rawDisplayedPages].sort((a, b) => {
+        if (pageSort === 'alpha') return (a.title || '').localeCompare(b.title || '', 'fr');
+        if (pageSort === 'created') return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+        return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
+    });
+
+    const currentFolder = accessibleFolders.find(f => f.id === currentFolderId);
+    const activeNotebook = accessibleFolders.find(f => f.id === activeNotebookId);
+    const isNotebookOwner = activeNotebook && ownerId && activeNotebook.user_id === ownerId;
+
+    return (
+        <div className="flex h-full w-full bg-zinc-50 dark:bg-[#09090b] overflow-hidden">
+            {/* SIDEBAR EXPLORATEUR */}
+            <div className={`${isSidebarOpen && !isZenMode ? 'w-80' : 'w-0'} bg-white dark:bg-[#09090b] border-r border-zinc-200 dark:border-zinc-800 transition-all duration-200 flex flex-col shrink-0 overflow-hidden`}>
+                <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50 dark:bg-[#09090b] space-y-3">
+                    {/* Recherche */}
+                    <div className="relative">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={14} />
+                        <input
+                            type="text"
+                            placeholder="Rechercher partout..."
+                            value={sidebarSearch}
+                            onChange={e => setSidebarSearch(e.target.value)}
+                            className="w-full pl-9 pr-8 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 rounded-lg text-xs outline-none text-zinc-900 dark:text-white"
+                        />
+                        {sidebarSearch && (
+                            <button onClick={() => setSidebarSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
+                                <X size={13} />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Retour / Dossier actuel */}
+                    <div className="flex items-center gap-2">
+                        <button
+                            onClick={navigateUp}
+                            className="p-1.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300"
+                            title={currentFolderId === activeNotebookId ? 'Retour aux carnets' : 'Dossier parent'}
+                        >
+                            {currentFolderId === activeNotebookId ? <Home size={14} /> : <ArrowLeft size={14} />}
+                        </button>
+                        <div className="font-bold text-sm text-zinc-900 dark:text-white truncate flex-1">
+                            {sq ? `Résultats (${displayedPages.length + displayedFolders.length})` : (currentFolder?.name || 'Dossier')}
+                        </div>
+                        {currentFolder && !sq && (
+                            <button
+                                onClick={(e) => openRenameFolderModal(currentFolder, e)}
+                                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                title="Renommer ce dossier"
+                            >
+                                <Edit2 size={12} />
+                            </button>
+                        )}
+                        {isNotebookOwner && activeNotebookId === currentFolderId && !sq && (
+                            <button
+                                onClick={(e) => openShareModal(activeNotebook, e)}
+                                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                title="Partager ce carnet"
+                            >
+                                <Users size={13} />
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Fil d'Ariane */}
+                    {!sq && (
+                        <div className="flex items-center gap-1 text-[10px] font-mono text-zinc-500 overflow-x-auto whitespace-nowrap scrollbar-none">
+                            {breadcrumbs.map((f, i) => (
+                                <span key={f.id} className="flex items-center shrink-0">
+                                    <button onClick={() => navigateToFolder(f.id)} className="hover:text-zinc-900 dark:hover:text-white">
+                                        {f.name}
+                                    </button>
+                                    {i < breadcrumbs.length - 1 && <ChevronRight size={10} className="mx-1 opacity-50" />}
+                                </span>
+                            ))}
+                        </div>
+                    )}
+
+                    {/* Actions création + tri */}
+                    {!sq && (
+                        <div className="flex gap-2">
+                            <button
+                                onClick={() => openCreateFolderModal('create-sub')}
+                                className="flex-1 py-1.5 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] rounded-lg text-[11px] font-mono font-bold text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 flex items-center justify-center gap-1"
+                            >
+                                <FolderPlus size={13} /> Dossier
+                            </button>
+                            <button
+                                onClick={() => createPage()}
+                                className="flex-1 py-1.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-[11px] font-mono font-bold hover:opacity-90 flex items-center justify-center gap-1"
+                            >
+                                <Plus size={13} /> Document
+                            </button>
+                        </div>
+                    )}
+                </div>
+
+                {/* Liste arborescence */}
+                <div className="flex-1 overflow-y-auto p-2 space-y-1 custom-scrollbar">
+                    {favoritePages.length > 0 && !sq && (
+                        <div className="mb-3 pb-2 border-b border-zinc-100 dark:border-zinc-800/80">
+                            <div className="px-2.5 py-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-500 flex items-center gap-1.5">
+                                <Star size={10} className="fill-amber-500" /> Favoris ({favoritePages.length})
+                            </div>
+                            {favoritePages.map(page => (
+                                <div
+                                    key={`fav-${page.id}`}
+                                    onClick={() => openPageDirectly(page)}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer text-xs transition-colors ${activePageId === page.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'}`}
+                                >
+                                    <FileText size={12} className="shrink-0 opacity-75" />
+                                    <span className="truncate flex-1">{page.title || 'Sans titre'}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {/* Dossiers */}
+                    {displayedFolders.map(folder => (
+                        <div
+                            key={folder.id}
+                            onClick={() => navigateToFolder(folder.id)}
+                            className="group flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200 transition-colors"
+                        >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <Folder size={15} className="text-zinc-500 shrink-0" />
+                                <span className="truncate text-xs font-semibold">{folder.name}</span>
+                            </div>
+                            <div className="flex items-center gap-0.5 opacity-60 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                                <button onClick={(e) => openRenameFolderModal(folder, e)} className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white" title="Renommer">
+                                    <Edit2 size={11} />
+                                </button>
+                                <button onClick={(e) => { e.stopPropagation(); deleteItem(folder.id, 'folder'); }} className="p-1 text-zinc-400 hover:text-rose-500" title="Supprimer">
+                                    <Trash2 size={11} />
+                                </button>
+                                <ChevronRight size={13} className="text-zinc-400" />
+                            </div>
+                        </div>
+                    ))}
+
+                    {/* En-tête tri documents */}
+                    {displayedPages.length > 0 && (
+                        <div className="flex items-center justify-between px-2.5 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider">
+                            <span>Documents ({displayedPages.length})</span>
+                            <select
+                                value={pageSort}
+                                onChange={e => setPageSort(e.target.value)}
+                                className="bg-transparent outline-none cursor-pointer text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                            >
+                                <option value="updated">Récents</option>
+                                <option value="alpha">A–Z</option>
+                                <option value="created">Création</option>
+                            </select>
+                        </div>
+                    )}
+
+                    {/* Documents */}
+                    {displayedPages.map(page => {
+                        const isSelected = activePageId === page.id;
+                        return (
+                            <div
+                                key={page.id}
+                                onClick={() => (sq ? openPageDirectly(page) : selectPage(page.id))}
+                                className={`group flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer transition-colors border ${isSelected ? 'bg-zinc-100 dark:bg-[#141416] border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white' : 'border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/70 dark:hover:bg-zinc-900'}`}
+                            >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <FileText size={14} className={`shrink-0 ${isSelected ? 'text-zinc-900 dark:text-white' : 'text-zinc-400'}`} />
+                                    <div className="min-w-0 flex-1">
+                                        <div className={`truncate text-xs ${isSelected ? 'font-bold' : 'font-medium'}`}>
+                                            {page.title || 'Sans titre'}
+                                        </div>
+                                        <div className="text-[9px] font-mono text-zinc-400">
+                                            {formatDateShort(page.updated_at || page.created_at)}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                    {isPageFavorite(page.id) && <Star size={11} className="text-amber-500 fill-amber-500 mr-0.5" />}
+                                    <div className="flex items-center gap-0.5 opacity-60 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                                        <button onClick={(e) => duplicatePage(page, e)} className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white" title="Dupliquer">
+                                            <Copy size={11} />
+                                        </button>
+                                        <button onClick={(e) => { e.stopPropagation(); setMoveModalPage(page); }} className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white" title="Déplacer">
+                                            <FolderInput size={11} />
+                                        </button>
+                                        <button onClick={(e) => { e.stopPropagation(); deleteItem(page.id, 'page'); }} className="p-1 text-zinc-400 hover:text-rose-500" title="Supprimer">
+                                            <Trash2 size={11} />
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+
+                    {displayedFolders.length === 0 && displayedPages.length === 0 && (
+                        <div className="py-8 text-center text-[11px] font-mono text-zinc-400">
+                            Dossier vide.
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            {/* POIGNÉE SIDEBAR */}
+            {!isZenMode && (
+                <div
+                    className="flex flex-col items-center py-4 bg-zinc-100 dark:bg-[#09090b] border-r border-zinc-200 dark:border-zinc-800 w-3 shrink-0 hover:bg-zinc-200 dark:hover:bg-zinc-900 cursor-pointer transition-colors"
+                    onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+                    title={isSidebarOpen ? 'Replier le panneau' : 'Afficher le panneau'}
+                >
+                    <div className="w-1 h-8 bg-zinc-300 dark:bg-zinc-700 rounded-full my-auto" />
+                </div>
+            )}
+
+            {/* ZONE CONTENU PRINCIPAL */}
+            <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-[#09090b] relative min-w-0">
+                {activePage ? (
+                    <ErrorBoundary>
+                        <div className="flex-1 min-h-0 flex flex-col">
+                            <TiptapEditor
+                                key={activePage.id}
+                                pageId={activePage.id}
+                                initialTitle={activePage.title}
+                                initialContent={activePage.content}
+                                onUpdate={handleEditorUpdate}
+                                currentUserEmail={currentUserEmail}
+                                isZenMode={isZenMode}
+                                onToggleZenMode={() => setIsZenMode(!isZenMode)}
+                                onPrint={handlePrint}
+                                header={
+                                    <div className="text-[11px] font-mono text-zinc-400 mb-6 pb-4 border-b border-zinc-100 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-3">
+                                            <button
+                                                onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+                                                className="p-1 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded md:hidden"
+                                                title="Navigation"
+                                            >
+                                                <PanelLeft size={15} />
+                                            </button>
+                                            <span className="flex items-center gap-1.5 uppercase tracking-wider">
+                                                <Calendar size={12} /> Modifié : {formatDateTime(activePage.updated_at || activePage.created_at)}
+                                            </span>
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                onClick={() => toggleFavorite(activePage)}
+                                                className={`flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-bold uppercase transition-colors ${isPageFavorite(activePage.id) ? 'bg-amber-500/10 border-amber-500/30 text-amber-500' : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                                title="Ajouter / Retirer des favoris"
+                                            >
+                                                <Star size={12} className={isPageFavorite(activePage.id) ? 'fill-amber-500' : ''} />
+                                                {isPageFavorite(activePage.id) ? 'Favori' : 'Favoris'}
+                                            </button>
+
+                                            <button
+                                                onClick={() => handleCopyText(activePage)}
+                                                className="flex items-center gap-1 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Copier le contenu en Markdown"
+                                            >
+                                                {copiedPageId === activePage.id ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                                                {copiedPageId === activePage.id ? 'Copié' : 'Copier'}
+                                            </button>
+
+                                            <button
+                                                onClick={() => handleExportMarkdown(activePage)}
+                                                className="flex items-center gap-1 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Exporter en fichier Markdown (.md)"
+                                            >
+                                                <Download size={12} /> .MD
+                                            </button>
+
+                                            <button
+                                                onClick={() => setMoveModalPage(activePage)}
+                                                className="flex items-center gap-1 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Déplacer vers un autre dossier"
+                                            >
+                                                <FolderInput size={12} />
+                                            </button>
+                                        </div>
+                                    </div>
+                                }
+                            />
+                        </div>
+
+                        {/* BARRE D'ÉTAT BASSE BRUTE */}
+                        {!isZenMode && (
+                            <div className="px-5 py-2 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-500 shrink-0">
+                                <div className="flex items-center gap-4">
+                                    <span>{activeMetrics.words} mot{activeMetrics.words > 1 ? 's' : ''}</span>
+                                    <span>{activeMetrics.chars} car.</span>
+                                    {activeMetrics.readMin > 0 && (
+                                        <span className="flex items-center gap-1"><Clock size={11} /> ~{activeMetrics.readMin} min de lecture</span>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-3">
+                                    <button
+                                        onClick={() => handlePrint(activePage.content, activePage.title)}
+                                        className="flex items-center gap-1 hover:text-zinc-900 dark:hover:text-white"
+                                    >
+                                        <Printer size={11} /> PDF / Imprimer
+                                    </button>
+                                    <button
+                                        onClick={flushPendingSave}
+                                        className="flex items-center gap-1 hover:text-zinc-900 dark:hover:text-white"
+                                        title="Sauvegarder maintenant (Ctrl+S)"
+                                    >
+                                        <Save size={11} />
+                                        <span className={saveState === 'error' ? 'text-rose-500 font-bold' : saveState === 'saving' ? 'text-zinc-400' : 'text-emerald-500 font-bold'}>
+                                            {saveState === 'saving' ? 'ENREGISTREMENT...' : saveState === 'error' ? 'ERREUR SYNC' : saveState === 'saved' ? 'SYNC OK' : 'PRÊT'}
+                                        </span>
+                                    </button>
+                                    {saveState === 'error' && <AlertCircle size={12} className="text-rose-500" />}
+                                </div>
+                            </div>
+                        )}
+                    </ErrorBoundary>
+                ) : (
+                    /* VUE DOSSIER QUAND AUCUN DOCUMENT N'EST OUVERT */
+                    <div className="flex-1 overflow-y-auto p-6 md:p-8 custom-scrollbar">
+                        <div className="max-w-4xl mx-auto space-y-6">
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-4">
+                                <div>
+                                    <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                                        {breadcrumbs.map(b => b.name).join(' / ')}
+                                    </div>
+                                    <h2 className="text-xl font-black text-zinc-900 dark:text-white mt-0.5">
+                                        {currentFolder?.name || 'Dossier'}
+                                    </h2>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        onClick={() => openCreateFolderModal('create-sub')}
+                                        className="px-3 py-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] rounded-lg text-xs font-mono font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5"
+                                    >
+                                        <FolderPlus size={14} /> Nouveau dossier
+                                    </button>
+                                    <button
+                                        onClick={() => createPage()}
+                                        className="px-4 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-mono font-bold flex items-center gap-1.5"
+                                    >
+                                        <Plus size={14} /> Nouveau document
+                                    </button>
+                                </div>
+                            </div>
+
+                            {subFoldersInCurrent.length > 0 && (
+                                <div className="space-y-2">
+                                    <h3 className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                                        Sous-dossiers ({subFoldersInCurrent.length})
+                                    </h3>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                                        {subFoldersInCurrent.map(sf => (
+                                            <div
+                                                key={sf.id}
+                                                onClick={() => navigateToFolder(sf.id)}
+                                                className="flex items-center justify-between px-3.5 py-2.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 rounded-xl cursor-pointer transition-colors"
+                                            >
+                                                <div className="flex items-center gap-2.5 truncate">
+                                                    <Folder size={15} className="text-zinc-500 shrink-0" />
+                                                    <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 truncate">{sf.name}</span>
+                                                </div>
+                                                <ChevronRight size={14} className="text-zinc-400 shrink-0" />
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
 
                             <div className="space-y-2">
-                                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Accès actuels</h4>
-                                {folderShares.length === 0 ? (
-                                    <p className="text-sm text-slate-500 dark:text-slate-400 italic">Ce carnet est privé.</p>
+                                <h3 className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                                    Documents ({pagesInCurrent.length})
+                                </h3>
+                                {pagesInCurrent.length === 0 ? (
+                                    <div className="p-10 text-center bg-white dark:bg-[#111113] border border-dashed border-zinc-300 dark:border-zinc-800 rounded-xl space-y-3">
+                                        <FileText size={32} className="mx-auto text-zinc-300 dark:text-zinc-700" />
+                                        <p className="text-xs font-mono text-zinc-500">Aucun document dans ce dossier.</p>
+                                        <button
+                                            onClick={() => createPage()}
+                                            className="px-4 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-mono font-bold inline-flex items-center gap-1.5"
+                                        >
+                                            <Plus size={14} /> Créer le premier document
+                                        </button>
+                                    </div>
                                 ) : (
-                                    folderShares.map(share => (
-                                        <div key={share.id} className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-700">
-                                            <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{share.user_email}</span>
-                                            <button onClick={() => removeShare(share.id)} disabled={isSharing} className="text-slate-400 hover:text-red-500 p-1 transition-colors" title="Retirer l'accès"><Trash2 size={14}/></button>
-                                        </div>
-                                    ))
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        {pagesInCurrent.map(page => {
+                                            const plain = stripHtml(page.content);
+                                            const words = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+                                            return (
+                                                <div
+                                                    key={page.id}
+                                                    onClick={() => selectPage(page.id)}
+                                                    className="p-4 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 rounded-xl cursor-pointer transition-colors flex flex-col justify-between gap-3"
+                                                >
+                                                    <div>
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="font-bold text-sm text-zinc-900 dark:text-white truncate">{page.title || 'Sans titre'}</span>
+                                                            {isPageFavorite(page.id) && <Star size={12} className="text-amber-500 fill-amber-500 shrink-0" />}
+                                                        </div>
+                                                        <p className="text-xs text-zinc-500 mt-1 line-clamp-2">
+                                                            {plain || 'Document vierge'}
+                                                        </p>
+                                                    </div>
+                                                    <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400 pt-2 border-t border-zinc-100 dark:border-zinc-800/80">
+                                                        <span>{words} mot{words > 1 ? 's' : ''}</span>
+                                                        <span>{formatDateShort(page.updated_at || page.created_at)}</span>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
                                 )}
                             </div>
                         </div>
                     </div>
                 )}
             </div>
-        );
-    }
 
-    // --- VUE CONTENU ---
-    return (
-        <div className="flex h-full w-full bg-zinc-50 dark:bg-[#09090b] overflow-hidden">
-            {/* SIDEBAR */}
-            <div className={`${(isSidebarOpen && !isZenMode) ? 'w-80' : 'w-0'} bg-white dark:bg-[#09090b] border-r border-zinc-200 dark:border-zinc-800/80 transition-all duration-300 flex flex-col shrink-0 overflow-hidden`}>
-                <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50 dark:bg-[#09090b]">
-                    <div className="relative mb-3">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" size={15}/>
-                        <input type="text" placeholder="Rechercher..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-8 py-2 bg-zinc-100 dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 rounded-lg text-sm outline-none transition-all text-zinc-900 dark:text-white" />
-                        {searchQuery && <button onClick={() => setSearchQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-1 rounded-full"><X size={14}/></button>}
-                    </div>
-                    <div className="flex items-center gap-2 mb-3">
-                        <button onClick={navigateUp} className="p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300">
-                            {currentFolderId === activeNotebookId ? <Home size={15}/> : <ArrowLeft size={15}/>}
-                        </button>
-                        <div className="font-bold text-sm text-zinc-900 dark:text-white truncate flex-1">{searchQuery ? 'Résultats' : (allFolders.find(f => f.id === currentFolderId)?.name || 'Dossier')}</div>
-                    </div>
-                    {!searchQuery && (
-                        <div className="flex items-center gap-1 text-[10px] font-mono text-zinc-500 overflow-x-auto whitespace-nowrap mb-4 scrollbar-none">
-                            {breadcrumbs.map((f, i) => (
-                                <span key={f.id} className="flex items-center shrink-0">
-                                    <span onClick={() => navigateToFolder(f.id)} className="hover:text-zinc-900 dark:hover:text-white cursor-pointer">{f.name}</span>
-                                    {i < breadcrumbs.length - 1 && <ChevronRight size={10} className="mx-1 opacity-50"/>}
-                                </span>
-                            ))}
-                        </div>
-                    )}
-                    {!searchQuery && (
-                        <div className="flex gap-2">
-                            <button onClick={() => createItem('folder')} className="flex-1 py-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] rounded-lg text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all flex items-center justify-center gap-1"><FolderPlus size={14}/> Dossier</button>
-                            <button onClick={() => createItem('page')} className="flex-1 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-semibold hover:opacity-90 flex items-center justify-center gap-1"><Plus size={14}/> Page</button>
-                        </div>
-                    )}
-                </div>
-                <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                    {favoritePages.length > 0 && !searchQuery && (
-                        <div className="mb-4">
-                            <div className="px-3 py-2 text-[10px] font-black uppercase tracking-widest text-amber-500 flex items-center gap-2">
-                                <Star size={10} className="fill-amber-500"/> Favoris
-                            </div>
-                            {favoritePages.map(page => (
-                                <div key={`fav-${page.id}`} onClick={() => { setActivePageId(page.id); }} className={`group flex items-center justify-between px-3 py-2 rounded-lg cursor-pointer transition-all ${activePageId === page.id ? 'bg-indigo-50 dark:bg-indigo-900/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
-                                    <div className="flex items-center gap-3 overflow-hidden">
-                                        <FileText size={14} className="text-amber-500 shrink-0"/>
-                                        <span className={`truncate text-xs ${activePageId === page.id ? 'font-bold text-indigo-700 dark:text-indigo-300' : 'text-slate-600 dark:text-slate-400'}`}>{page.title || 'Sans titre'}</span>
-                                    </div>
-                                </div>
-                            ))}
-                            <div className="h-px bg-slate-100 dark:bg-slate-800 mx-3 my-2"></div>
-                        </div>
-                    )}
-                    {displayedFolders.map(folder => (
-                        <div key={folder.id} onClick={() => navigateToFolder(folder.id)} className="group flex items-center justify-between px-3 py-2.5 rounded-lg cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors">
-                            <div className="flex items-center gap-3 overflow-hidden">
-                                <Folder size={18} className="text-amber-400 fill-amber-100 dark:fill-amber-900/20 shrink-0"/>
-                                <span className="truncate text-sm font-medium">{folder.name}</span>
-                            </div>
-                            <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1">
-                                <button onClick={(e) => { e.stopPropagation(); deleteItem(folder.id, 'folder'); }} className="p-1 hover:bg-red-100 dark:hover:bg-red-900/30 text-red-400 rounded"><Trash2 size={12}/></button>
-                                <ChevronRight size={14} className="text-slate-300"/>
-                            </div>
-                        </div>
-                    ))}
-                    {displayedPages.map(page => (
-                        <div key={page.id} onClick={() => { if(activePageId !== page.id) { setActivePageId(page.id); } }} className={`group flex items-center justify-between px-3 py-2.5 rounded-lg cursor-pointer transition-all border border-transparent ${activePageId === page.id ? 'bg-white dark:bg-slate-800 border-indigo-200 dark:border-indigo-500/30 shadow-sm' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-                            <div className="flex items-center gap-3 overflow-hidden">
-                                <FileText size={16} className={`shrink-0 ${activePageId === page.id ? 'text-indigo-500' : 'text-slate-400'}`}/>
-                                <span className={`truncate text-sm ${activePageId === page.id ? 'font-bold text-indigo-900 dark:text-indigo-100' : 'text-slate-600 dark:text-slate-300'}`}>{page.title || 'Sans titre'}</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                                {isPageFavorite(page.id) && <Star size={12} className="text-amber-500 fill-amber-500"/>}
-                                <div className="opacity-0 group-hover:opacity-100">
-                                    <button onClick={(e) => { e.stopPropagation(); deleteItem(page.id, 'page'); }} className="p-1 hover:bg-red-100 dark:hover:bg-red-900/30 text-red-400 rounded"><Trash2 size={12}/></button>
-                                </div>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            </div>
-
-            {/* DIVISEUR */}
-            {!isZenMode && (
-                <div className="flex flex-col items-center py-4 bg-zinc-100 dark:bg-[#09090b] border-r border-zinc-200 dark:border-zinc-800 w-3 shrink-0 hover:bg-zinc-200 dark:hover:bg-zinc-900 cursor-pointer transition-colors" onClick={() => setIsSidebarOpen(!isSidebarOpen)}>
-                    <div className="w-1 h-8 bg-zinc-300 dark:bg-zinc-700 rounded-full my-auto"></div>
-                </div>
-            )}
-
-            {/* ÉDITEUR PRINCIPAL */}
-            <div className="flex-1 flex flex-col bg-zinc-100 dark:bg-[#09090b] relative min-w-0 transition-colors duration-300">
-                
-                {activePageId ? (
-                    <ErrorBoundary>
-                        <TiptapEditor 
-                            key={activePageId}
-                            pageId={activePageId}
-                            initialTitle={allPages.find(p => p.id === activePageId)?.title}
-                            initialContent={allPages.find(p => p.id === activePageId)?.content}
-                            onUpdate={handleEditorUpdate}
-                            currentUserEmail={currentUserEmail}
-                            isZenMode={isZenMode}
-                            onToggleZenMode={() => setIsZenMode(!isZenMode)}
-                            onPrint={handlePrint}
-                            header={
-                                <div className="text-xs text-slate-400 mb-8 font-mono flex items-center gap-2 uppercase tracking-widest flex justify-between">
-                                    <span className="flex items-center gap-2">
-                                        <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-1 mr-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded md:hidden"><PanelLeft size={16}/></button>
-                                        <Calendar size={12}/> {format(new Date(), 'd MMMM yyyy', {locale: fr})}
-                                    </span>
-                                    <button 
-                                        onClick={() => {
-                                            const page = allPages.find(p => p.id === activePageId);
-                                            if (page) toggleFavorite(page);
-                                        }}
-                                        className={`flex items-center gap-1 px-2 py-1 rounded-lg transition-all ${isPageFavorite(activePageId) ? 'bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400' : 'text-slate-300 hover:text-slate-500'}`}
-                                    >
-                                        <Star size={16} className={isPageFavorite(activePageId) ? 'fill-amber-500' : ''}/>
-                                        <span className="text-[10px] font-bold uppercase">{isPageFavorite(activePageId) ? 'Favori' : 'Favoris'}</span>
-                                    </button>
-                                </div>
-                            }
-                        />
-                    </ErrorBoundary>
-                ) : (
-                    <div className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-600 bg-white dark:bg-slate-950">
-                        <div className="w-24 h-24 bg-slate-50 dark:bg-slate-900 rounded-full flex items-center justify-center mb-6"><Book size={48} className="opacity-20"/></div>
-                        <p className="text-xl font-medium">Sélectionnez un document</p>
-                        <p className="text-sm opacity-60 mt-2">ou créez-en un nouveau pour commencer</p>
-                    </div>
-                )}
-            </div>
-            
-            <style>{`
-                .prose blockquote { border-left: 4px solid #e2e8f0; padding-left: 1em; margin-left: 0; color: #64748b; font-style: italic; background: #f9f9f9; padding: 10px 1em; border-radius: 4px; }
-                .dark .prose blockquote { background: #1e293b; border-color: #334155; color: #94a3b8; }
-                .prose ul { list-style-type: disc !important; padding-left: 1.5em !important; margin-bottom: 1em; }
-                .prose ol { list-style-type: decimal !important; padding-left: 1.5em !important; margin-bottom: 1em; }
-                .prose li { margin-bottom: 0.25em; }
-                .prose h2 { font-size: 1.8em !important; font-weight: 800 !important; margin-top: 1.5em !important; }
-                .prose h3 { font-size: 1.4em !important; font-weight: 700 !important; margin-top: 1.2em !important; }
-                .prose span[style*="background-color"] { color: black !important; padding: 0 2px; border-radius: 2px; }
-                
-                /* Masquage scrollbar en mode Zen */
-                .custom-scrollbar-none::-webkit-scrollbar { display: none; }
-                .custom-scrollbar-none { -ms-overflow-style: none; scrollbar-width: none; }
-            `}</style>
+            {renderFolderModal()}
+            {renderShareModal()}
+            {renderMoveModal()}
         </div>
     );
 }
