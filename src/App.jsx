@@ -25,6 +25,12 @@ import HabitTracker from './HabitTracker';
 import ChatManager from './ChatManager'; 
 import { Loader2, Lock } from 'lucide-react';
 
+const hasInvitedEmail = (invitedStr, targetEmail) => {
+  if (!invitedStr || !targetEmail) return false;
+  const cleanTarget = targetEmail.trim().toLowerCase();
+  return String(invitedStr).split(',').map(s => s.trim().toLowerCase()).includes(cleanTarget);
+};
+
 // --- AJOUT 1 : LE SON ---
 const POP_SOUND = "data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4LjIwLjEwMAAAAAAAAAAAAAAA//OEAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAEAAABIwAAERERERERERERERERERERMzMzMzMzMzMzMzMzMzMzMzMzREREREREREREREREREREREREZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZm//OEAAAAAAAAAAAAAAAAAAAAAAAATGF2YzU4LjM1LjEwMAAAAAAAAAAAAAAAJAAAAAAAAAAAASNmNs4AAAAAAAAB//OEZAAAAAAABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAQAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAf/7kmRAAAAAAABAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAABAAABAAAAAAAAAAAAAAAAAAAAAAAAAAA//uSZAADAAAAAAABAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAQAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -250,23 +256,18 @@ export default function App() {
  // --- GREFFE : ÉCOUTEUR TEMPS RÉEL CALENDRIER (SÉCURITÉ & DISPARITION INSTANTANÉE) ---
  useEffect(() => {
    if (!session || !session.user) return;
-   const userEmail = session.user.email?.toLowerCase();
+   const userEmail = session.user.email?.toLowerCase() || '';
    const userId = session.user.id;
-
-   const hasInvitedEmail = (invitedStr, targetEmail) => {
-     if (!invitedStr || !targetEmail) return false;
-     const cleanTarget = targetEmail.trim().toLowerCase();
-     return invitedStr.split(',').map(s => s.trim().toLowerCase()).includes(cleanTarget);
-   };
 
    const calendarChannel = supabase.channel('calendar-sync-master', { config: { broadcast: { self: false } } })
      .on('broadcast', { event: 'calendar_uninvite' }, ({ payload }) => {
        if (!payload) return;
-       const removed = (payload.removedEmails || []).map(e => e.toLowerCase());
+       const removed = (payload.removedEmails || []).map(e => String(e).toLowerCase());
        if (removed.includes(userEmail)) {
-         const targetIds = (payload.eventIds || [payload.eventId]).map(String);
+         const targetIds = (payload.eventIds || [payload.eventId]).filter(Boolean).map(String);
          setData(prev => ({
            ...prev,
+           all_participants: (prev.all_participants || []).filter(p => !(targetIds.includes(String(p.event_id)) && p?.user_email?.toLowerCase() === userEmail)),
            calendar_events: (prev.calendar_events || []).filter(e => !targetIds.includes(String(e.id)))
          }));
        }
@@ -274,11 +275,12 @@ export default function App() {
      .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_events' }, (payload) => {
        setData(prev => {
          let currentEvts = [...(prev.calendar_events || [])];
+         let nextAllParts = [...(prev.all_participants || [])];
          if (payload.eventType === 'INSERT') {
              const isForMe = payload.new.user_id === userId || hasInvitedEmail(payload.new.invited_email, userEmail);
              if (isForMe && !currentEvts.some(e => String(e.id) === String(payload.new.id))) {
-                 const parts = (prev.all_participants || []).filter(p => String(p.event_id) === String(payload.new.id));
-                 const myPart = parts.find(p => p.user_email?.toLowerCase() === userEmail);
+                 const parts = nextAllParts.filter(p => String(p.event_id) === String(payload.new.id) && hasInvitedEmail(payload.new.invited_email, p?.user_email));
+                 const myPart = parts.find(p => p?.user_email?.toLowerCase() === userEmail);
                  const computedMyStatus = myPart ? myPart.status : (payload.new.user_id === userId ? 'accepted' : 'pending');
                  currentEvts.push({ ...payload.new, participants: parts, my_status: computedMyStatus });
              }
@@ -293,9 +295,10 @@ export default function App() {
              if (isOwner || isInvited) {
                const idx = currentEvts.findIndex(e => String(e.id) === String(payload.new.id));
                const existingEv = idx !== -1 ? currentEvts[idx] : null;
-               const cachedParts = (prev.all_participants || []).filter(p => String(p.event_id) === String(payload.new.id));
-               const parts = existingEv?.participants?.length ? existingEv.participants : cachedParts;
-               const myPart = parts.find(p => p.user_email?.toLowerCase() === userEmail);
+               const cachedParts = nextAllParts.filter(p => String(p.event_id) === String(payload.new.id));
+               const rawParts = Array.isArray(existingEv?.participants) ? existingEv.participants : cachedParts;
+               const parts = rawParts.filter(p => hasInvitedEmail(payload.new.invited_email, p?.user_email));
+               const myPart = parts.find(p => p?.user_email?.toLowerCase() === userEmail);
                const computedMyStatus = myPart ? myPart.status : (isOwner ? 'accepted' : (existingEv?.my_status || 'pending'));
                
                if (idx !== -1) {
@@ -304,22 +307,26 @@ export default function App() {
                    currentEvts.push({ ...payload.new, participants: parts, my_status: computedMyStatus });
                }
              } else {
-             // Si je suis retiré ou que je n'ai plus accès, suppression locale immédiate
-             currentEvts = currentEvts.filter(e => String(e.id) !== String(payload.new.id));
-           }
+               // Si je suis retiré ou que je n'ai plus accès, suppression locale immédiate
+               currentEvts = currentEvts.filter(e => String(e.id) !== String(payload.new.id));
+               nextAllParts = nextAllParts.filter(p => !(String(p.event_id) === String(payload.new.id) && p?.user_email?.toLowerCase() === userEmail));
+             }
          } 
          else if (payload.eventType === 'DELETE') {
-           currentEvts = currentEvts.filter(e => String(e.id) !== String(payload.old.id));
+           currentEvts = currentEvts.filter(e => String(e.id) !== String(payload.old?.id));
+           nextAllParts = nextAllParts.filter(p => String(p.event_id) !== String(payload.old?.id));
          }
-         return { ...prev, calendar_events: currentEvts };
+         return { ...prev, all_participants: nextAllParts, calendar_events: currentEvts };
        });
      })
      // ÉCOUTE DES RÉPONSES POUR LA DISPARITION INSTANTANÉE DE L'INVITÉ
-     .on('postgres_changes', { event: '*', schema: 'public', table: 'event_participants' }, (payload) => {
+     .on('postgres_changes', { event: '*', schema: 'public', table: 'event_participants' }, async (payload) => {
+        const targetEventId = payload.new?.event_id || payload.old?.event_id;
+        const newEmail = payload.new?.user_email?.toLowerCase();
+        const oldEmail = payload.old?.user_email?.toLowerCase();
+        let needsFetchEvent = false;
+
         setData(prev => {
-            const targetEventId = payload.new?.event_id || payload.old?.event_id;
-            const newEmail = payload.new?.user_email?.toLowerCase();
-            const oldEmail = payload.old?.user_email?.toLowerCase();
             let nextAllParts = [...(prev.all_participants || [])];
             if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
                 const idx = nextAllParts.findIndex(p => String(p.event_id) === String(targetEventId) && p?.user_email?.toLowerCase() === newEmail);
@@ -331,10 +338,18 @@ export default function App() {
                     return true;
                 });
             }
+
+            const existingEvts = prev.calendar_events || [];
+            if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && targetEventId && newEmail === userEmail) {
+                if (!existingEvts.some(ev => String(ev.id) === String(targetEventId))) {
+                    needsFetchEvent = true;
+                }
+            }
+
             return {
                 ...prev,
                 all_participants: nextAllParts,
-                calendar_events: (prev.calendar_events || []).map(ev => {
+                calendar_events: existingEvts.map(ev => {
                     if (targetEventId && String(ev.id) !== String(targetEventId) && payload.eventType !== 'DELETE') return ev;
                     
                     let newParts = [...(ev.participants || [])];
@@ -360,6 +375,26 @@ export default function App() {
                 // LE .FILTER A ÉTÉ RETIRÉ ICI POUR GARDER EN MÉMOIRE LES REFUS
             };
         });
+
+        // Si une invitation arrive pour un événement absent localement (ex: invité ajouté sur un événement existant)
+        if (needsFetchEvent && targetEventId) {
+            const [{ data: evRow }, { data: partRows }] = await Promise.all([
+                supabase.from('calendar_events').select('*').eq('id', targetEventId).maybeSingle(),
+                supabase.from('event_participants').select('*').eq('event_id', targetEventId)
+            ]);
+            if (evRow && (evRow.user_id === userId || hasInvitedEmail(evRow.invited_email, userEmail))) {
+                const parts = partRows || [];
+                const myPart = parts.find(p => p?.user_email?.toLowerCase() === userEmail);
+                setData(prev => {
+                    if ((prev.calendar_events || []).some(e => String(e.id) === String(evRow.id))) return prev;
+                    return {
+                        ...prev,
+                        all_participants: [...(prev.all_participants || []).filter(p => String(p.event_id) !== String(evRow.id)), ...parts],
+                        calendar_events: [...(prev.calendar_events || []), { ...evRow, participants: parts, my_status: myPart ? myPart.status : 'pending' }]
+                    };
+                });
+            }
+        }
      })
      .subscribe();
 
@@ -709,25 +744,6 @@ export default function App() {
             if (projRes.data && projSharesRes.data) {
                 const mappedProjectsSync = projRes.data.map(p => ({ id: p.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linkedAccountId: p.linked_account_id, objectives: p.objectives, notes: p.internal_notes, user_id: p.user_id }));
                 setData(prev => ({ ...prev, projects: mappedProjectsSync, project_shares: projSharesRes.data }));
-            }
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'event_participants' }, async (payload) => {
-            const [eventsRes, partsRes] = await Promise.all([
-                supabase.from('calendar_events').select('*'),
-                supabase.from('event_participants').select('*')
-            ]);
-            if (eventsRes.data && partsRes.data) {
-                setData(prev => ({ 
-                    ...prev, 
-                    all_participants: partsRes.data,
-                    calendar_events: eventsRes.data
-                        .filter(ev => ev.user_id === userId || hasInvitedEmail(ev.invited_email, userEmail))
-                        .map(ev => {
-                            const parts = partsRes.data.filter(p => String(p.event_id) === String(ev.id));
-                            const myPart = parts.find(p => p.user_email?.toLowerCase() === userEmail);
-                            return { ...ev, participants: parts, my_status: myPart ? myPart.status : (ev.user_id === userId ? 'accepted' : 'pending') };
-                        })
-                }));
             }
         })
         .subscribe();
@@ -1091,7 +1107,7 @@ export default function App() {
 
        all_participants: all_participants || [],
        calendar_events: (calendar_events || [])
-          .filter(ev => ev.user_id === userId || (ev.invited_email || '').split(',').map(s => s.trim().toLowerCase()).includes((userEmail || '').toLowerCase()))
+          .filter(ev => ev.user_id === userId || hasInvitedEmail(ev.invited_email, userEmail))
           .map(ev => {
           const parts = (all_participants || []).filter(p => String(p.event_id) === String(ev.id));
           const myPart = parts.find(p => p?.user_email?.toLowerCase() === (userEmail || '').toLowerCase());
@@ -1241,7 +1257,9 @@ export default function App() {
      // --- NOUVEAU : Sauvegarde automatique des graphiques d'analyse Workspace ---
      await upsertInBatches('venture_analytics', data.venture_analytics, 50, a => ({ id: a.id, venture_id: a.venture_id, title: a.title, chart_type: a.chart_type, target_value: a.target_value, show_trend: a.show_trend, data_points: a.data_points }));
 
-     await upsertInBatches('calendar_events', (data.calendar_events || []).filter(e => !e.user_id || e.user_id === user.id), 50, e => ({ 
+     const ownEventsToSave = (data.calendar_events || []).filter(e => !e.user_id || e.user_id === user.id);
+     ownEventsToSave.forEach(e => { recentUpdatesRef.current[e.id] = Date.now(); });
+     await upsertInBatches('calendar_events', ownEventsToSave, 50, e => ({ 
          id: e.id, user_id: e.user_id || user.id, title: e.title, start_time: e.start_time, 
          end_time: e.end_time, color: e.color, recurrence_type: e.recurrence_type,
          recurrence_group_id: e.recurrence_group_id, is_all_day: e.is_all_day,

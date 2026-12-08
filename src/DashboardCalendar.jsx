@@ -9,12 +9,14 @@ export default function DashboardCalendar({ data, filter }) {
     const accountsList = Array.isArray(data?.budget?.accounts) ? data.budget.accounts : [];
 
     const pendingInvitesCount = useMemo(() => {
-        const email = (data?.profile?.email || '').toLowerCase();
+        const email = (data?.profile?.email || '').trim().toLowerCase();
         const uid = data?.profile?.id;
+        if (!email) return 0;
         return (data?.calendar_events || []).filter(e => {
             if (!e || e.user_id === uid) return false;
             const st = e.my_status || e.status;
-            return st === 'pending' && (e.invited_email || '').toLowerCase().includes(email);
+            const invitedList = String(e.invited_email || '').split(',').map(s => s.trim().toLowerCase());
+            return st === 'pending' && invitedList.includes(email);
         }).length;
     }, [data?.calendar_events, data?.profile?.email, data?.profile?.id]);
 

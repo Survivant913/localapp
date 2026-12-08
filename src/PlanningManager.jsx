@@ -142,19 +142,30 @@ export default function PlanningManager({ data, updateData }) {
             return;
         }
 
-        updateData(prev => ({
-            ...prev,
-            calendar_events: (prev.calendar_events || []).map(ev => {
-                if (!idsToUpdate.some(id => String(id) === String(ev.id))) return ev;
-                const prevParts = Array.isArray(ev.participants) ? ev.participants : [];
-                const idx = prevParts.findIndex(p => p.user_email?.toLowerCase() === currentUserEmail);
-                const nextPart = { event_id: ev.id, user_email: currentUserEmail, status: newStatus };
-                const nextParts = idx !== -1
-                    ? prevParts.map((p, i) => (i === idx ? { ...p, status: newStatus } : p))
-                    : [...prevParts, nextPart];
-                return { ...ev, my_status: newStatus, participants: nextParts };
-            }),
-        }));
+        updateData(prev => {
+            const idSet = new Set(idsToUpdate.map(String));
+            const nextAllParts = [...(prev.all_participants || [])];
+            idsToUpdate.forEach(evId => {
+                const idxAll = nextAllParts.findIndex(p => String(p.event_id) === String(evId) && p?.user_email?.toLowerCase() === currentUserEmail);
+                const rowObj = { event_id: evId, user_email: currentUserEmail, status: newStatus };
+                if (idxAll !== -1) nextAllParts[idxAll] = { ...nextAllParts[idxAll], status: newStatus };
+                else nextAllParts.push(rowObj);
+            });
+            return {
+                ...prev,
+                all_participants: nextAllParts,
+                calendar_events: (prev.calendar_events || []).map(ev => {
+                    if (!idSet.has(String(ev.id))) return ev;
+                    const prevParts = Array.isArray(ev.participants) ? ev.participants : [];
+                    const idx = prevParts.findIndex(p => p.user_email?.toLowerCase() === currentUserEmail);
+                    const nextPart = { event_id: ev.id, user_email: currentUserEmail, status: newStatus };
+                    const nextParts = idx !== -1
+                        ? prevParts.map((p, i) => (i === idx ? { ...p, status: newStatus } : p))
+                        : [...prevParts, nextPart];
+                    return { ...ev, my_status: newStatus, participants: nextParts };
+                }),
+            };
+        });
 
         setSelectedEvent(null);
         setConfirmMode(null);
@@ -180,7 +191,8 @@ export default function PlanningManager({ data, updateData }) {
         const { error } = await supabase
             .from('event_participants')
             .delete()
-            .match({ event_id: evt.id, user_email: cleanTarget });
+            .eq('event_id', evt.id)
+            .in('user_email', [...new Set([cleanTarget, emailToRemove.trim()])]);
 
         if (error) {
             alert(`Erreur : ${error.message}`);
@@ -195,6 +207,7 @@ export default function PlanningManager({ data, updateData }) {
 
         updateData(prev => ({
             ...prev,
+            all_participants: (prev.all_participants || []).filter(p => !(String(p.event_id) === String(evt.id) && p?.user_email?.toLowerCase() === cleanTarget)),
             calendar_events: (prev.calendar_events || []).map(ev =>
                 String(ev.id) === String(evt.id)
                     ? {
@@ -547,10 +560,23 @@ export default function PlanningManager({ data, updateData }) {
                     my_status: 'accepted',
                 }));
 
-                updateData(prev => ({
-                    ...prev,
-                    calendar_events: [...(prev.calendar_events || []), ...enriched],
-                }));
+                updateData(prev => {
+                    const prevEvts = prev.calendar_events || [];
+                    const enrichedIds = new Set(enriched.map(e => String(e.id)));
+                    const mergedEvts = [
+                        ...prevEvts.filter(e => !enrichedIds.has(String(e.id))),
+                        ...enriched,
+                    ];
+                    const nextAllParts = [
+                        ...(prev.all_participants || []).filter(p => !enrichedIds.has(String(p.event_id))),
+                        ...insertedParts,
+                    ];
+                    return {
+                        ...prev,
+                        all_participants: nextAllParts,
+                        calendar_events: mergedEvts,
+                    };
+                });
                 setIsCreating(false);
             } finally {
                 setIsSaving(false);
@@ -575,13 +601,11 @@ export default function PlanningManager({ data, updateData }) {
         const finalEmailStr = [...new Set(invitedEmails)].join(', ');
         const origEvt = events.find(e => String(e.id) === String(targetId));
 
-        let nextEventsSnapshot = [];
-        updateData(prev => {
-            let updated = [...(prev.calendar_events || [])];
+        const computeUpdatedList = (baseList) => {
             if (mode === 'series' && formData.recurrenceGroupId) {
-                const origStart = origEvt ? parseISO(origEvt.start_time) : startObj;
+                const origStart = origEvt?.start_time ? parseISO(origEvt.start_time) : startObj;
                 const dayDelta = Math.round((startOfDay(startObj) - startOfDay(origStart)) / 86400000);
-                updated = updated.map(ev => {
+                return (baseList || []).map(ev => {
                     if (ev.recurrence_group_id === formData.recurrenceGroupId) {
                         let s = parseISO(ev.start_time);
                         if (dayDelta !== 0) s = addDays(s, dayDelta);
@@ -599,30 +623,49 @@ export default function PlanningManager({ data, updateData }) {
                     }
                     return ev;
                 });
-            } else {
-                updated = updated.map(ev =>
-                    String(ev.id) === String(targetId)
-                        ? {
-                            ...ev,
-                            title: formData.title,
-                            color: formData.color,
-                            start_time: startObj.toISOString(),
-                            end_time: endObj.toISOString(),
-                            recurrence_group_id: null,
-                            is_all_day: formData.isAllDay,
-                            invited_email: finalEmailStr,
-                            my_status: isEventOwner(ev) ? 'accepted' : ev.my_status,
-                        }
-                        : ev
-                );
             }
-            nextEventsSnapshot = updated;
-            return { ...prev, calendar_events: updated };
-        });
+            return (baseList || []).map(ev => {
+                if (String(ev.id) !== String(targetId)) return ev;
+                const keptParts = (ev.participants || []).filter(p => invitedEmails.includes(p?.user_email?.toLowerCase()));
+                invitedEmails.forEach(em => {
+                    if (!keptParts.some(p => p?.user_email?.toLowerCase() === em)) {
+                        keptParts.push({ event_id: targetId, user_email: em, status: 'pending' });
+                    }
+                });
+                return {
+                    ...ev,
+                    title: formData.title,
+                    color: formData.color,
+                    start_time: startObj.toISOString(),
+                    end_time: endObj.toISOString(),
+                    recurrence_group_id: null,
+                    is_all_day: formData.isAllDay,
+                    invited_email: finalEmailStr,
+                    participants: keptParts,
+                    my_status: isEventOwner(ev) ? 'accepted' : ev.my_status,
+                };
+            });
+        };
 
-        const toSave = nextEventsSnapshot.filter(
+        const syncSnapshot = computeUpdatedList(events);
+        const toSave = syncSnapshot.filter(
             ev => String(ev.id) === String(targetId) || (mode === 'series' && formData.recurrenceGroupId && ev.recurrence_group_id === formData.recurrenceGroupId)
         );
+
+        updateData(prev => {
+            const nextEvents = computeUpdatedList(prev.calendar_events || []);
+            let nextAllParts = [...(prev.all_participants || [])];
+            if (mode !== 'series') {
+                nextAllParts = nextAllParts.filter(p => String(p.event_id) !== String(targetId) || invitedEmails.includes(p?.user_email?.toLowerCase()));
+                invitedEmails.forEach(em => {
+                    if (!nextAllParts.some(p => String(p.event_id) === String(targetId) && p?.user_email?.toLowerCase() === em)) {
+                        nextAllParts.push({ event_id: targetId, user_email: em, status: 'pending' });
+                    }
+                });
+            }
+            return { ...prev, all_participants: nextAllParts, calendar_events: nextEvents };
+        });
+
         for (const ev of toSave) {
             const { participants, my_status, ...cleanEv } = ev;
             void participants;
@@ -642,6 +685,13 @@ export default function PlanningManager({ data, updateData }) {
                     addedEmails.map(email => ({ event_id: targetId, user_email: email, status: 'pending' })),
                     { onConflict: 'event_id, user_email' }
                 );
+                const notifs = addedEmails.map(email => ({
+                    user_email: email,
+                    title: 'Invitation Agenda',
+                    message: `${currentUserEmail || 'Un collaborateur'} vous a invité à "${formData.title}" (${format(startObj, 'd MMM HH:mm', { locale: fr })}).`,
+                    type: 'calendar_invite',
+                }));
+                supabase.from('notifications').insert(notifs).then();
             }
             if (removedEmails.length > 0) {
                 await supabase.from('event_participants').delete().eq('event_id', targetId).in('user_email', removedEmails);
@@ -672,17 +722,31 @@ export default function PlanningManager({ data, updateData }) {
     };
 
     const performDelete = async (evt, series) => {
-        const targetIds = series && evt.recurrence_group_id
-            ? events.filter(e => e.recurrence_group_id === evt.recurrence_group_id).map(e => e.id)
-            : [evt.id];
+        const targetEvents = series && evt.recurrence_group_id
+            ? events.filter(e => e.recurrence_group_id === evt.recurrence_group_id)
+            : [evt];
+        const targetIds = targetEvents.map(e => e.id);
+        const removedEmails = [...new Set(
+            targetEvents.flatMap(e => (e.invited_email || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean))
+        )];
 
         if (targetIds.length > 0) {
             await supabase.from('event_participants').delete().in('event_id', targetIds);
         }
 
+        if (removedEmails.length > 0) {
+            supabase.channel('calendar-sync-master').send({
+                type: 'broadcast',
+                event: 'calendar_uninvite',
+                payload: { eventIds: targetIds, removedEmails },
+            });
+        }
+
+        const idSet = new Set(targetIds.map(String));
         updateData(
             prev => ({
                 ...prev,
+                all_participants: (prev.all_participants || []).filter(p => !idSet.has(String(p.event_id))),
                 calendar_events: (prev.calendar_events || []).filter(e =>
                     series ? e.recurrence_group_id !== evt.recurrence_group_id : String(e.id) !== String(evt.id)
                 ),
@@ -711,9 +775,9 @@ export default function PlanningManager({ data, updateData }) {
         let h = Math.floor(y / 60);
         let snap = Math.round((y % 60) / 15) * 15;
         if (snap === 60) { snap = 0; h++; }
-        const dur = draggedItem?.data.is_all_day
+        const dur = (draggedItem?.data.is_all_day || !draggedItem?.data.start_time || !draggedItem?.data.end_time)
             ? 60
-            : differenceInMinutes(parseISO(draggedItem.data.end_time), parseISO(draggedItem.data.start_time));
+            : Math.max(15, differenceInMinutes(parseISO(draggedItem.data.end_time), parseISO(draggedItem.data.start_time)));
         setPreviewSlot({ dayIndex: dayIdx, top: h * 60 + snap, height: Math.max(30, dur), timeLabel: `${h}:${snap.toString().padStart(2, '0')}` });
     };
 
@@ -728,7 +792,7 @@ export default function PlanningManager({ data, updateData }) {
         if (m === 60) { m = 0; h++; }
         const start = setMinutes(setHours(day, h), m);
         const evt = draggedItem.data;
-        const dur = evt.is_all_day ? 60 : Math.max(15, differenceInMinutes(parseISO(evt.end_time), parseISO(evt.start_time)));
+        const dur = (evt.is_all_day || !evt.start_time || !evt.end_time) ? 60 : Math.max(15, differenceInMinutes(parseISO(evt.end_time), parseISO(evt.start_time)));
         const newEnd = addMinutes(start, dur);
 
         if (evt.recurrence_group_id) {
