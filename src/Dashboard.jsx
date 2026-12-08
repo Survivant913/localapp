@@ -7,7 +7,8 @@ import {
     LayoutDashboard, Wallet, TrendingUp, TrendingDown, 
     CheckSquare, StickyNote, Plus, FolderKanban, 
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
-    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users
+    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users,
+    Pin, Copy, Link as LinkIcon, Square
 } from 'lucide-react'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
@@ -487,6 +488,7 @@ const PremiumChart = ({ data, height = 80 }) => {
 export default function Dashboard({ data, updateData, setView }) {
     const [dashboardFilter, setDashboardFilter] = useState('total');
     const [focusedProjectId, setFocusedProjectId] = useState(null);
+    const [copiedDashNoteId, setCopiedDashNoteId] = useState(null);
     
     const dc = data.settings || {};
     const showSolde = dc.dcSolde ?? true;
@@ -817,11 +819,69 @@ export default function Dashboard({ data, updateData, setView }) {
         updateProjectFromFocus({ ...project, objectives: updatedObjectives, progress: totalProg });
     };
 
-    const pinnedNotes = notes.filter(n => n.isPinned).slice(0, 4);
+    const DASH_NOTE_COLORS = {
+        'bg-gray-100': { dot: 'bg-zinc-400', leftBorder: 'border-l-zinc-400 dark:border-l-zinc-500' },
+        'bg-yellow-100': { dot: 'bg-amber-500', leftBorder: 'border-l-amber-500' },
+        'bg-blue-100': { dot: 'bg-sky-500', leftBorder: 'border-l-sky-500' },
+        'bg-green-100': { dot: 'bg-emerald-500', leftBorder: 'border-l-emerald-500' },
+        'bg-red-100': { dot: 'bg-rose-500', leftBorder: 'border-l-rose-500' },
+        'bg-purple-100': { dot: 'bg-violet-500', leftBorder: 'border-l-violet-500' },
+    };
+
+    const ownNotes = notes.filter(n => n && (!n.user_id || !currentUserId || n.user_id === currentUserId));
+    const pinnedNotes = ownNotes.filter(n => n.isPinned).slice(0, 4);
+    const dashboardNotes = pinnedNotes.length > 0 ? pinnedNotes : ownNotes.slice(0, 2);
+    const hasNotesContent = ownNotes.length > 0 || Boolean((data.mainNote || '').trim());
+
+    const openNoteInModule = (noteId) => {
+        if (noteId) {
+            try {
+                localStorage.setItem('pendingDeepLink', JSON.stringify({ type: 'note', itemId: noteId, timestamp: Date.now() }));
+            } catch (_) {}
+        }
+        setView('notes');
+    };
+
+    const toggleDashNotePin = (note, e) => {
+        e.stopPropagation();
+        const nextPinned = !note.isPinned;
+        const nextNotes = notes.map(n => (n.id === note.id ? { ...n, isPinned: nextPinned } : n));
+        updateData(
+            { ...data, notes: nextNotes },
+            { table: 'notes', id: note.id, action: 'update', data: { is_pinned: nextPinned } }
+        );
+    };
+
+    const copyDashNote = (note, e) => {
+        e.stopPropagation();
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(`${note.title || ''}\n\n${note.content || ''}`).then(() => {
+            setCopiedDashNoteId(note.id);
+            setTimeout(() => setCopiedDashNoteId(prev => (prev === note.id ? null : prev)), 1500);
+        });
+    };
+
+    const togglePinnedNoteChecklist = (note, lineIndex, e) => {
+        e.stopPropagation();
+        const lines = (note.content || '').split('\n');
+        const line = lines[lineIndex];
+        if (line === undefined) return;
+        const m = line.match(/^(\s*(?:[-*]\s+)?)\[( |x|X)\]\s+(.*)$/);
+        if (!m) return;
+        const nextMark = m[2].toLowerCase() === 'x' ? ' ' : 'x';
+        lines[lineIndex] = `${m[1] || '- '}[${nextMark}] ${m[3]}`;
+        const nextContent = lines.join('\n');
+        const nextNotes = notes.map(n => (n.id === note.id ? { ...n, content: nextContent } : n));
+        updateData(
+            { ...data, notes: nextNotes },
+            { table: 'notes', id: note.id, action: 'update', data: { content: nextContent } }
+        );
+    };
+
     const urgentTodos = todos.filter(t => !t.completed && (t.priority === 'high' || t.priority === 'warm')).slice(0, 5);
     const todayDate = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
-    const isLeftColumnVisible = (showRoutines && habits.length > 0) || showNotes || (showProjets && activeProjects.length > 0);
+    const isLeftColumnVisible = (showRoutines && habits.length > 0) || (showNotes && hasNotesContent) || (showProjets && activeProjects.length > 0);
     const isRightColumnVisible = showAgenda || (showPriorites && urgentTodos.length > 0);
 
     return (
@@ -973,16 +1033,124 @@ export default function Dashboard({ data, updateData, setView }) {
                         </div>
                     )}
 
-                    {/* --- ZONE NOTES ÉPINGLÉES --- */}
-                    {showNotes && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                        {pinnedNotes.map(n => (
-                            <div key={n.id} className={`p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 ${n.color} text-zinc-900 relative overflow-hidden cursor-pointer group hover:border-zinc-400 transition-all`} onClick={() => setView('notes')}>
-                                <div className="absolute top-5 right-6 opacity-20"><StickyNote size={22}/></div>
-                                <h4 className="font-bold text-base mb-2 tracking-tight uppercase">{n.title}</h4>
-                                <p className="text-sm opacity-80 leading-relaxed line-clamp-4">{n.content}</p>
+                    {/* --- ZONE NOTES ÉPINGLÉES / BLOC-NOTES --- */}
+                    {showNotes && hasNotesContent && (
+                    <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5">
+                                <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
+                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><StickyNote size={18}/></div>
+                                    {pinnedNotes.length > 0 ? 'Notes Épinglées' : 'Bloc-notes'}
+                                </h3>
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                    {pinnedNotes.length > 0 ? `${pinnedNotes.length} épinglée${pinnedNotes.length > 1 ? 's' : ''}` : `${ownNotes.length} note${ownNotes.length > 1 ? 's' : ''}`}
+                                </span>
                             </div>
-                        ))}
+                            <button
+                                type="button"
+                                onClick={() => setView('notes')}
+                                className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
+                            >
+                                Ouvrir Bloc-notes
+                            </button>
+                        </div>
+
+                        {dashboardNotes.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                {dashboardNotes.map(n => {
+                                    const accent = DASH_NOTE_COLORS[n.color] || DASH_NOTE_COLORS['bg-gray-100'];
+                                    const linkedProj = visibleProjects.find(p => String(p.id) === String(n.linkedProjectId));
+                                    const lines = (n.content || '').split('\n');
+                                    const checklistRows = lines
+                                        .map((line, idx) => {
+                                            const m = line.match(/^(\s*(?:[-*]\s+)?)\[( |x|X)\]\s+(.*)$/);
+                                            return m ? { idx, checked: m[2].toLowerCase() === 'x', text: m[3] } : null;
+                                        })
+                                        .filter(Boolean);
+
+                                    return (
+                                        <div
+                                            key={n.id}
+                                            onClick={() => openNoteInModule(n.id)}
+                                            className={`p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 border-l-4 ${accent.leftBorder} hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer group flex flex-col justify-between gap-3`}
+                                        >
+                                            <div>
+                                                <div className="flex items-start justify-between gap-2 mb-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <span className={`w-2 h-2 rounded-full ${accent.dot} shrink-0`} />
+                                                        <h4 className="font-bold text-sm text-zinc-900 dark:text-white truncate">{n.title || 'Note sans titre'}</h4>
+                                                    </div>
+                                                    <div className="flex items-center gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => copyDashNote(n, e)}
+                                                            className="p-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                            title="Copier le contenu"
+                                                        >
+                                                            {copiedDashNoteId === n.id ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => toggleDashNotePin(n, e)}
+                                                            className={`p-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] ${n.isPinned ? 'text-zinc-900 dark:text-white' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'}`}
+                                                            title={n.isPinned ? 'Détacher' : 'Épingler'}
+                                                        >
+                                                            <Pin size={12} className={n.isPinned ? 'fill-current' : ''} />
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                {checklistRows.length > 0 ? (
+                                                    <div className="space-y-1">
+                                                        {checklistRows.slice(0, 4).map(row => (
+                                                            <div
+                                                                key={row.idx}
+                                                                onClick={(e) => togglePinnedNoteChecklist(n, row.idx, e)}
+                                                                className="flex items-start gap-2 text-xs hover:bg-zinc-200/50 dark:hover:bg-zinc-900 px-1 -mx-1 py-0.5 rounded"
+                                                            >
+                                                                {row.checked ? <CheckSquare size={13} className="text-emerald-500 shrink-0 mt-0.5" /> : <Square size={13} className="text-zinc-400 shrink-0 mt-0.5" />}
+                                                                <span className={`truncate ${row.checked ? 'line-through text-zinc-400' : 'text-zinc-700 dark:text-zinc-300'}`}>{row.text}</span>
+                                                            </div>
+                                                        ))}
+                                                        {checklistRows.length > 4 && (
+                                                            <p className="text-[10px] font-mono text-zinc-400">+ {checklistRows.length - 4} autre(s)</p>
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-3 whitespace-pre-wrap">
+                                                        {n.content || 'Note sans texte.'}
+                                                    </p>
+                                                )}
+                                            </div>
+
+                                            {linkedProj && (
+                                                <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80 flex items-center gap-1.5 text-[10px] font-mono text-zinc-500">
+                                                    <LinkIcon size={10} className="shrink-0" />
+                                                    <span className="truncate">{linkedProj.title}</span>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {Boolean((data.mainNote || '').trim()) && (
+                            <div
+                                onClick={() => setView('notes')}
+                                className="px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer flex items-center justify-between gap-3 transition-colors"
+                            >
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 shrink-0">
+                                        Brouillon
+                                    </span>
+                                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate">
+                                        {(data.mainNote || '').replace(/\s+/g, ' ').trim()}
+                                    </p>
+                                </div>
+                                <ArrowRight size={13} className="text-zinc-400 shrink-0" />
+                            </div>
+                        )}
                     </div>
                     )}
 

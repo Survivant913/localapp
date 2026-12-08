@@ -123,11 +123,13 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 3. Notes (Bloc-notes)
         (data.notes || []).forEach(n => {
+            if (n.user_id && myId && n.user_id !== myId) return;
             if (n.title?.toLowerCase().includes(q) || n.content?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'notes',
+                    itemId: n.id,
                     title: n.title || 'Note sans titre',
-                    subtitle: 'Bloc-notes',
+                    subtitle: n.isPinned ? 'Bloc-notes (Épinglée)' : 'Bloc-notes',
                     type: 'note',
                     icon: <StickyNote size={16}/>,
                     score: 60
@@ -255,7 +257,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     }, [query, data]);
 
     const handleSelect = (item) => {
-        if (item.type === 'venture' || item.type === 'journal_folder' || item.type === 'journal_page') {
+        if (item.type === 'venture' || item.type === 'journal_folder' || item.type === 'journal_page' || item.type === 'note') {
             localStorage.setItem('pendingDeepLink', JSON.stringify({ type: item.type, itemId: item.itemId, timestamp: Date.now() }));
         }
         
