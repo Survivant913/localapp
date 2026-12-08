@@ -1538,17 +1538,24 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
 
                     {/* En-tête tri documents */}
                     {displayedPages.length > 0 && (
-                        <div className="flex items-center justify-between px-2.5 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider">
-                            <span>Documents ({displayedPages.length})</span>
-                            <select
-                                value={pageSort}
-                                onChange={e => setPageSort(e.target.value)}
-                                className="bg-transparent outline-none cursor-pointer text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                            >
-                                <option value="updated">Récents</option>
-                                <option value="alpha">A–Z</option>
-                                <option value="created">Création</option>
-                            </select>
+                        <div className="flex items-center justify-between gap-2 px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider">
+                            <span className="shrink-0">Docs ({displayedPages.length})</span>
+                            <div className="flex items-center gap-0.5 bg-zinc-100 dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded p-0.5">
+                                {[
+                                    { id: 'updated', label: 'Récents' },
+                                    { id: 'alpha', label: 'A–Z' },
+                                    { id: 'created', label: 'Date' },
+                                ].map(opt => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => setPageSort(opt.id)}
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-colors ${pageSort === opt.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                     )}
 

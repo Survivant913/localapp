@@ -13,6 +13,16 @@ body {
   color: #fafafa;
 }
 
+.dark {
+  color-scheme: dark;
+}
+
+.dark select,
+.dark option {
+  background-color: #111113;
+  color: #fafafa;
+}
+
 /* Animations */
 .fade-in { animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
