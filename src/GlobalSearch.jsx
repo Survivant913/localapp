@@ -80,13 +80,20 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             }
         });
 
-        // 2. Projets
+        // 2. Projets (avec vérification stricte propriétaire ou partagé)
+        const myEmail = data?.profile?.email?.trim().toLowerCase();
+        const myId = data?.profile?.id;
+        const myProjectShares = new Set((data?.project_shares || [])
+            .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
+            .map(s => String(s.project_id)));
+
         (data.projects || []).forEach(p => {
+            if (p.user_id && myId && p.user_id !== myId && !myProjectShares.has(String(p.id))) return;
             if (p.title?.toLowerCase().includes(q) || p.description?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'projects', // Redirection vers le module projects
                     title: p.title,
-                    subtitle: 'Projet',
+                    subtitle: p.user_id && myId && p.user_id !== myId ? 'Projet (Partagé)' : 'Projet',
                     type: 'project',
                     icon: <FolderKanban size={16}/>,
                     score: 80
@@ -95,10 +102,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
 
         // 2b. Workspace Projets (Ventures)
-        const myEmail = data?.profile?.email?.toLowerCase();
-        const myId = data?.profile?.id;
         const myShares = new Set((data?.venture_shares || [])
-            .filter(s => s.user_email?.toLowerCase() === myEmail)
+            .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
             .map(s => s.venture_id));
 
         (data.ventures || []).forEach(v => {

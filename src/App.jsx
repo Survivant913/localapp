@@ -770,15 +770,11 @@ export default function App() {
             const { data: venData } = await supabase.from('ventures').select('*');
             if (venData) setData(prev => ({ ...prev, ventures: venData }));
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'project_shares' }, async (payload) => {
-            const [projRes, projSharesRes] = await Promise.all([
-                supabase.from('projects').select('*'),
-                supabase.from('project_shares').select('*')
-            ]);
-            if (projRes.data && projSharesRes.data) {
-                const mappedProjectsSync = projRes.data.map(p => ({ id: p.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linkedAccountId: p.linked_account_id, objectives: p.objectives, notes: p.internal_notes, user_id: p.user_id }));
-                setData(prev => ({ ...prev, projects: mappedProjectsSync, project_shares: projSharesRes.data }));
-            }
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'project_shares' }, async () => {
+            await resyncProjectsState();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, async () => {
+            await resyncProjectsState();
         })
         .subscribe();
 
@@ -1171,6 +1167,30 @@ export default function App() {
    } catch (error) { console.error("Erreur chargement:", error); } finally { setLoading(false); }
  };
 
+ const resyncProjectsState = async () => {
+   const [projRes, projSharesRes] = await Promise.all([
+     supabase.from('projects').select('*'),
+     supabase.from('project_shares').select('*')
+   ]);
+   if (projRes.data && projSharesRes.data) {
+     const mappedProjectsSync = projRes.data.map(p => ({
+       id: p.id,
+       title: p.title,
+       description: p.description,
+       status: p.status,
+       priority: p.priority,
+       deadline: p.deadline,
+       progress: p.progress,
+       cost: p.cost,
+       linkedAccountId: p.linked_account_id,
+       objectives: p.objectives || [],
+       notes: p.internal_notes || '',
+       user_id: p.user_id
+     }));
+     setData(prev => ({ ...prev, projects: mappedProjectsSync, project_shares: projSharesRes.data }));
+   }
+ };
+
  const updateData = async (newData, dbRequest = null) => {
    setData(newData);
    setUnsavedChanges(true); 
@@ -1179,7 +1199,9 @@ export default function App() {
    for (const req of requests) {
      const { table, id, data: payload, action, filter } = req; 
      try {
-       if (action === 'insert' && table && payload) {
+       if (action === 'broadcast') {
+         // Already persisted by caller; proceed directly to broadcast block below
+       } else if (action === 'insert' && table && payload) {
            const { data: { session } } = await supabase.auth.getSession();
            const sanitize = (item) => {
                const copy = { ...item };
@@ -1282,7 +1304,12 @@ export default function App() {
                }).catch(err => console.error("Erreur broadcast:", err));
            }
        }
-     } catch (e) { console.error("Erreur action DB immédiate", e); }
+     } catch (e) {
+       console.error("Erreur action DB immédiate", e);
+       if (table === 'projects' || table === 'project_shares') {
+         await resyncProjectsState();
+       }
+     }
    }
  };
 
@@ -1319,7 +1346,8 @@ export default function App() {
      await upsertInBatches('todo_lists', listsToUpsert, 50, l => ({ id: l.id, user_id: l.user_id || user.id, name: l.name, color: l.color }));
      await upsertInBatches('todos', (data.todos || []).filter(t => !t.user_id || t.user_id === user.id), 50, t => ({ id: t.id, user_id: t.user_id || user.id, text: t.text, completed: t.completed, status: t.status, priority: t.priority, deadline: t.deadline, scheduled_date: t.scheduled_date, duration_minutes: t.duration_minutes, list_id: t.list_id || t.listId || 'default' }));
      await upsertInBatches('notes', data.notes, 50, n => ({ id: n.id, user_id: n.user_id || user.id, title: n.title, content: n.content, color: n.color, is_pinned: n.isPinned, linked_project_id: n.linkedProjectId, created_at: n.created_at || new Date().toISOString() }));
-     await upsertInBatches('projects', data.projects, 50, p => ({ id: p.id, user_id: p.user_id || user.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linked_account_id: p.linkedAccountId, internal_notes: p.notes }));
+     const ownProjects = (data.projects || []).filter(p => !p.user_id || p.user_id === user.id);
+     await upsertInBatches('projects', ownProjects, 50, p => ({ id: p.id, user_id: p.user_id || user.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linked_account_id: p.linkedAccountId, objectives: p.objectives || [], internal_notes: p.notes }));
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE RECURRING ---
      await upsertInBatches('recurring', data.budget.recurring, 50, r => ({ id: r.id, user_id: r.user_id || user.id, amount: r.amount, type: r.type, description: r.description, day_of_month: r.dayOfMonth, end_date: r.endDate, next_due_date: r.nextDueDate, account_id: r.accountId, target_account_id: r.targetAccountId, category: r.category || 'autre' }));
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE SCHEDULED ---

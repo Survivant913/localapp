@@ -7,7 +7,7 @@ import {
     LayoutDashboard, Wallet, TrendingUp, TrendingDown, 
     CheckSquare, StickyNote, Plus, FolderKanban, 
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
-    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle
+    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users
 } from 'lucide-react'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
@@ -486,7 +486,7 @@ const PremiumChart = ({ data, height = 80 }) => {
 
 export default function Dashboard({ data, updateData, setView }) {
     const [dashboardFilter, setDashboardFilter] = useState('total');
-    const [focusedProject, setFocusedProject] = useState(null);
+    const [focusedProjectId, setFocusedProjectId] = useState(null);
     
     const dc = data.settings || {};
     const showSolde = dc.dcSolde ?? true;
@@ -732,31 +732,89 @@ export default function Dashboard({ data, updateData, setView }) {
         return currentBalance - totalSafetyBase;
     })();
 
+    const currentUserId = data.profile?.id;
+    const currentEmail = (data.profile?.email || '').trim().toLowerCase();
+    const projectShares = Array.isArray(data.project_shares) ? data.project_shares : [];
+    const myProjectShareIds = new Set(
+        projectShares
+            .filter(s => s.user_email?.trim().toLowerCase() === currentEmail)
+            .map(s => String(s.project_id))
+    );
+    const visibleProjects = projects.filter(p => !p.user_id || !currentUserId || p.user_id === currentUserId || myProjectShareIds.has(String(p.id)));
+    const focusedProject = visibleProjects.find(p => String(p.id) === String(focusedProjectId)) || null;
+
     const priorityWeight = { high: 3, medium: 2, low: 1, none: 0 };
-    const activeProjects = projects.filter(p => p.status !== 'done' && p.status !== 'on_hold').sort((a, b) => {
-        const weightA = priorityWeight[a.priority] || 0;
-        const weightB = priorityWeight[b.priority] || 0;
-        return weightB - weightA; 
-    }).slice(0, 3);
+    const allActiveProjects = [...visibleProjects.filter(p => p.status !== 'done' && p.status !== 'on_hold')].sort((a, b) => {
+        const diffP = (priorityWeight[b.priority] || 0) - (priorityWeight[a.priority] || 0);
+        if (diffP !== 0) return diffP;
+        if (a.deadline && b.deadline) return new Date(`${a.deadline}T00:00:00`) - new Date(`${b.deadline}T00:00:00`);
+        if (a.deadline) return -1;
+        if (b.deadline) return 1;
+        return 0;
+    });
+    const activeProjects = allActiveProjects.slice(0, 4);
 
     const handleAutoFocus = () => {
-        const active = projects.filter(p => p.status !== 'done' && p.status !== 'on_hold');
-        if (active.length === 0) return;
-        const sorted = active.sort((a, b) => {
-            const diffP = (priorityWeight[b.priority || 'none'] || 0) - (priorityWeight[a.priority || 'none'] || 0);
-            if (diffP !== 0) return diffP;
-            if (a.deadline && b.deadline) return new Date(a.deadline) - new Date(b.deadline);
-            if (a.deadline) return -1;
-            if (b.deadline) return 1;
-            return 0;
-        });
-        setFocusedProject(sorted[0]);
+        if (allActiveProjects.length === 0) return;
+        setFocusedProjectId(allActiveProjects[0].id);
     };
 
+    const mapProjectForDB = (p) => ({
+        id: p.id,
+        user_id: p.user_id,
+        title: p.title,
+        description: p.description,
+        status: p.status,
+        priority: p.priority,
+        deadline: p.deadline,
+        progress: p.progress,
+        cost: p.cost,
+        linked_account_id: p.linkedAccountId,
+        objectives: p.objectives || [],
+        internal_notes: p.notes,
+    });
+
     const updateProjectFromFocus = (updatedProject) => {
-        const updatedProjects = projects.map(p => p.id === updatedProject.id ? updatedProject : p);
-        updateData({ ...data, projects: updatedProjects });
-        setFocusedProject(updatedProject);
+        const updatedProjects = projects.map(p => (p.id === updatedProject.id ? updatedProject : p));
+        updateData(
+            { ...data, projects: updatedProjects },
+            { table: 'projects', id: updatedProject.id, action: 'update', data: mapProjectForDB(updatedProject) }
+        );
+    };
+
+    const getNextProjectAction = (project) => {
+        for (const obj of project.objectives || []) {
+            if (obj.subObjectives && obj.subObjectives.length > 0) {
+                const nextSub = obj.subObjectives.find(s => !s.completed);
+                if (nextSub) return { type: 'sub', objId: obj.id, item: nextSub };
+            } else if (!obj.completed) {
+                return { type: 'main', item: obj };
+            }
+        }
+        return null;
+    };
+
+    const completeNextProjectStep = (project, nextStep, e) => {
+        e.stopPropagation();
+        if (!nextStep) return;
+        let updatedObjectives = [...(project.objectives || [])];
+        if (nextStep.type === 'sub') {
+            updatedObjectives = updatedObjectives.map(o =>
+                o.id === nextStep.objId
+                    ? { ...o, subObjectives: o.subObjectives.map(s => (s.id === nextStep.item.id ? { ...s, completed: true } : s)) }
+                    : o
+            );
+        } else {
+            updatedObjectives = updatedObjectives.map(o => (o.id === nextStep.item.id ? { ...o, completed: true } : o));
+        }
+        const totalProg = updatedObjectives.length === 0 ? 0 : Math.round(
+            updatedObjectives.reduce((acc, obj) => {
+                if (!obj.subObjectives || obj.subObjectives.length === 0) return acc + (obj.completed ? 100 : 0);
+                const doneSubs = obj.subObjectives.filter(s => s.completed).length;
+                return acc + (doneSubs / obj.subObjectives.length) * 100;
+            }, 0) / updatedObjectives.length
+        );
+        updateProjectFromFocus({ ...project, objectives: updatedObjectives, progress: totalProg });
     };
 
     const pinnedNotes = notes.filter(n => n.isPinned).slice(0, 4);
@@ -769,7 +827,16 @@ export default function Dashboard({ data, updateData, setView }) {
     return (
         <div className="space-y-6 fade-in p-6 pb-24 md:pb-20 w-full transition-all duration-300">
             {focusedProject && (
-                <FocusProjectModal project={focusedProject} onClose={() => setFocusedProject(null)} updateProject={updateProjectFromFocus} accounts={accounts} availableForProjects={availableForProjectsGlobal} getAccountBalance={getAccountBalanceForProject} />
+                <FocusProjectModal
+                    project={focusedProject}
+                    onClose={() => setFocusedProjectId(null)}
+                    updateProject={updateProjectFromFocus}
+                    accounts={accounts}
+                    availableForProjects={availableForProjectsGlobal}
+                    getAccountBalance={getAccountBalanceForProject}
+                    currentUserId={currentUserId}
+                    isPrivacyMode={isPrivacyMode}
+                />
             )}
 
             {/* HEADER */}
@@ -922,70 +989,155 @@ export default function Dashboard({ data, updateData, setView }) {
                     {/* --- ZONE PROJETS ACTIFS --- */}
                     {showProjets && activeProjects.length > 0 && (
                     <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                        <div className="flex justify-between items-center mb-6">
-                            <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
-                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><FolderKanban size={18}/></div>
-                                Projets Actifs
-                            </h3>
-                            <button onClick={handleAutoFocus} className="px-4 py-1.5 bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] rounded-lg text-[10px] font-mono font-bold uppercase tracking-widest active:scale-95 transition-all">FOCUS</button>
+                        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+                            <div className="flex items-center gap-2.5">
+                                <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
+                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><FolderKanban size={18}/></div>
+                                    Projets Actifs
+                                </h3>
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                    {allActiveProjects.length} en cours
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button onClick={() => setView('projects')} className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider">
+                                    Tous les projets
+                                </button>
+                                <button onClick={handleAutoFocus} className="px-3.5 py-1.5 bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] rounded-lg text-[10px] font-mono font-bold uppercase tracking-widest active:scale-95 transition-all">
+                                    FOCUS
+                                </button>
+                            </div>
                         </div>
-                        <div className="space-y-3">
-                            {activeProjects.length === 0 ? (
-                                <p className="text-center text-zinc-500 py-10 font-mono text-xs opacity-50 tracking-widest uppercase">Aucun projet actif</p>
-                            ) : (
-                                activeProjects.map(p => {
-                                    const cost = parseFloat(p.cost || 0);
-                                    let budgetAvailable = p.linkedAccountId ? getAccountBalanceForProject(p.linkedAccountId) : Math.max(0, availableForProjectsGlobal);
-                                    const fundingPercentage = cost > 0 ? Math.min(100, (Math.max(0, budgetAvailable) / cost) * 100) : 0;
-                                    const isFunded = budgetAvailable >= cost;
-                                    const safeProgress = Math.min(100, Math.max(0, p.progress || 0));
-                                    const safeFunding = Math.min(100, Math.max(0, fundingPercentage));
-                                    const globalScore = cost > 0 ? (safeProgress + safeFunding) / 2 : safeProgress;
 
-                                    return (
-                                        <div key={p.id} className="bg-zinc-50 dark:bg-[#09090b] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all cursor-pointer group" onClick={() => setView('projects')}>
-                                            <div className="flex items-center gap-4 mb-5">
-                                                <div className="relative w-14 h-14 shrink-0">
+                        <div className="space-y-3">
+                            {activeProjects.map(p => {
+                                const isOwner = !p.user_id || !currentUserId || p.user_id === currentUserId;
+                                const sharesCount = projectShares.filter(s => String(s.project_id) === String(p.id)).length;
+                                const cost = parseFloat(p.cost || 0);
+                                const hasAccAccess = p.linkedAccountId
+                                    ? accounts.some(a => String(a.id) === String(p.linkedAccountId))
+                                    : isOwner;
+
+                                let budgetAvailable = 0;
+                                if (hasAccAccess) {
+                                    budgetAvailable = p.linkedAccountId ? getAccountBalanceForProject(p.linkedAccountId) : Math.max(0, availableForProjectsGlobal);
+                                }
+                                const fundingPercentage = cost > 0 && hasAccAccess ? Math.min(100, (Math.max(0, budgetAvailable) / cost) * 100) : 0;
+                                const isFunded = hasAccAccess && budgetAvailable >= cost;
+                                const safeProgress = Math.min(100, Math.max(0, p.progress || 0));
+                                const safeFunding = Math.min(100, Math.max(0, fundingPercentage));
+                                const globalScore = cost > 0 && hasAccAccess ? (safeProgress + safeFunding) / 2 : safeProgress;
+                                const nextAction = getNextProjectAction(p);
+
+                                let deadlineTag = null;
+                                if (p.deadline) {
+                                    const d = new Date(`${p.deadline}T00:00:00`);
+                                    const todayZero = new Date();
+                                    todayZero.setHours(0, 0, 0, 0);
+                                    if (!Number.isNaN(d.getTime())) {
+                                        const diff = Math.round((d - todayZero) / 86400000);
+                                        if (diff < 0) deadlineTag = { text: `RETARD ${Math.abs(diff)}J`, cls: 'text-rose-500 border-rose-500/30 bg-rose-500/10' };
+                                        else if (diff === 0) deadlineTag = { text: "AUJOURD'HUI", cls: 'text-rose-500 border-rose-500/30 bg-rose-500/10' };
+                                        else if (diff <= 7) deadlineTag = { text: `J-${diff}`, cls: 'text-amber-500 border-amber-500/30 bg-amber-500/10' };
+                                    }
+                                }
+
+                                let totalSteps = 0;
+                                let doneSteps = 0;
+                                (p.objectives || []).forEach(o => {
+                                    if (o.subObjectives && o.subObjectives.length > 0) {
+                                        totalSteps += o.subObjectives.length;
+                                        doneSteps += o.subObjectives.filter(s => s.completed).length;
+                                    } else {
+                                        totalSteps += 1;
+                                        if (o.completed) doneSteps += 1;
+                                    }
+                                });
+
+                                return (
+                                    <div key={p.id} className="bg-zinc-50 dark:bg-[#09090b] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer group" onClick={() => setView('projects')}>
+                                        <div className="flex items-start justify-between gap-3 mb-3.5">
+                                            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                                                <div className="relative w-12 h-12 shrink-0">
                                                     <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
                                                         <path className="text-zinc-200 dark:text-zinc-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
-                                                        <path className="text-zinc-900 dark:text-white transition-all duration-1000" strokeDasharray={`${globalScore}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                                                        <path className={`transition-all duration-700 ${globalScore >= 100 ? 'text-emerald-500' : 'text-zinc-900 dark:text-white'}`} strokeDasharray={`${globalScore}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
                                                     </svg>
                                                     <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono font-bold dark:text-white">{Math.round(globalScore)}%</span>
                                                 </div>
+
                                                 <div className="min-w-0 flex-1">
-                                                    <h4 className="font-bold text-zinc-900 dark:text-white text-sm truncate">{p.title}</h4>
-                                                    <div className="flex items-center gap-2 mt-1">
-                                                        <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${p.status === 'in_progress' ? 'bg-white' : 'bg-zinc-500'}`}></span>
-                                                        <p className="text-xs text-zinc-500 truncate">{p.description || "Aucun descriptif"}</p>
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <h4 className="font-bold text-zinc-900 dark:text-white text-sm truncate">{p.title}</h4>
+                                                        {!isOwner ? (
+                                                            <span className="text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 flex items-center gap-1">
+                                                                <Users size={9} /> Invité
+                                                            </span>
+                                                        ) : sharesCount > 0 && (
+                                                            <span className="text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500 flex items-center gap-1">
+                                                                <Users size={9} /> Partagé ({sharesCount})
+                                                            </span>
+                                                        )}
+                                                        {deadlineTag && (
+                                                            <span className={`text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border ${deadlineTag.cls}`}>
+                                                                {deadlineTag.text}
+                                                            </span>
+                                                        )}
                                                     </div>
+                                                    <p className="text-xs text-zinc-500 truncate mt-0.5">{p.description || 'Aucun descriptif'}</p>
                                                 </div>
                                             </div>
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 md:gap-4">
-                                                <div className="space-y-1.5">
+
+                                            <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); setFocusedProjectId(p.id); }}
+                                                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-400 hover:text-zinc-900 dark:hover:text-white opacity-70 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                                                title="Mode Focus sur ce projet"
+                                            >
+                                                <Maximize2 size={13} />
+                                            </button>
+                                        </div>
+
+                                        {nextAction && (
+                                            <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 flex items-center gap-2 text-xs">
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => completeNextProjectStep(p, nextAction, e)}
+                                                    className="w-4 h-4 rounded border border-zinc-400 dark:border-zinc-600 hover:border-emerald-500 flex items-center justify-center shrink-0"
+                                                    title="Valider cette prochaine étape"
+                                                />
+                                                <span className="text-[9px] font-mono uppercase text-zinc-400 shrink-0">Suivant :</span>
+                                                <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">{nextAction.item.title}</span>
+                                            </div>
+                                        )}
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <div className="space-y-1">
+                                                <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
+                                                    <span className="flex items-center gap-1"><List size={10}/> Étapes ({doneSteps}/{totalSteps})</span>
+                                                    <span className="dark:text-white font-bold">{Math.round(safeProgress)}%</span>
+                                                </div>
+                                                <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
+                                                    <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-500" style={{ width: `${safeProgress}%` }} />
+                                                </div>
+                                            </div>
+                                            {cost > 0 && hasAccAccess && (
+                                                <div className="space-y-1">
                                                     <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                        <span className="flex items-center gap-1"><List size={10}/> Tâches</span>
-                                                        <span className="dark:text-white">{Math.round(safeProgress)}%</span>
+                                                        <span className="flex items-center gap-1"><Euro size={10}/> Budget</span>
+                                                        <span className={isFunded ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
+                                                            {isPrivacyMode ? '•••' : `${Math.round(safeFunding)}%`}
+                                                        </span>
                                                     </div>
                                                     <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                        <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-500" style={{ width: `${safeProgress}%` }}></div>
+                                                        <div className={`h-full rounded-full transition-all duration-500 ${isFunded ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${isPrivacyMode ? 0 : safeFunding}%` }} />
                                                     </div>
                                                 </div>
-                                                {cost > 0 && (
-                                                    <div className="space-y-1.5">
-                                                        <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                            <span className="flex items-center gap-1"><Euro size={10}/> Budget</span>
-                                                            <span className={isFunded ? "text-emerald-500" : "text-zinc-400"}>{Math.round(safeFunding)}%</span>
-                                                        </div>
-                                                        <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                            <div className={`h-full rounded-full transition-all duration-500 ${isFunded ? 'bg-emerald-500' : 'bg-zinc-500'}`} style={{ width: `${safeFunding}%` }}></div>
-                                                        </div>
-                                                    </div>
-                                                )}
-                                            </div>
+                                            )}
                                         </div>
-                                    );
-                                })
-                            )}
+                                    </div>
+                                );
+                            })}
                         </div>
                     </div>
                     )}
