@@ -678,10 +678,24 @@ export default function App() {
                       return { ...prev, todo_list_shares: currentShares, todoLists: currentLists, todos: currentTodos };
                   });
               } else if (payload.eventType === 'DELETE') {
-                  setData(prev => ({
-                      ...prev,
-                      todo_list_shares: (prev.todo_list_shares || []).filter(s => String(s.id) !== String(payload.old.id))
-                  }));
+                  const [listsRes, sharesRes, todosRes] = await Promise.all([
+                      supabase.from('todo_lists').select('*'),
+                      supabase.from('todo_list_shares').select('*'),
+                      supabase.from('todos').select('*')
+                  ]);
+                  if (listsRes.data && sharesRes.data && todosRes.data) {
+                      setData(prev => ({
+                          ...prev,
+                          todoLists: listsRes.data,
+                          todo_list_shares: sharesRes.data,
+                          todos: todosRes.data
+                      }));
+                  } else {
+                      setData(prev => ({
+                          ...prev,
+                          todo_list_shares: (prev.todo_list_shares || []).filter(s => String(s.id) !== String(payload.old.id))
+                      }));
+                  }
               }
           })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'todo_lists' }, (payload) => {
@@ -1197,12 +1211,52 @@ export default function App() {
             if (table === 'calendar_events') {
                 recentUpdatesRef.current[id] = Date.now();
             }
-            const { error } = await supabase.from(table).update(payload).eq('id', id);
-            if (error) throw error;
+            if (table === 'todos' && req.expected_list_id) {
+                const { data: updatedRows, error } = await supabase
+                    .from(table)
+                    .update(payload)
+                    .eq('id', id)
+                    .eq('list_id', req.expected_list_id)
+                    .select('id');
+                if (error) throw error;
+                if (!updatedRows || updatedRows.length === 0) {
+                    const [listsRes, sharesRes, todosRes] = await Promise.all([
+                        supabase.from('todo_lists').select('*'),
+                        supabase.from('todo_list_shares').select('*'),
+                        supabase.from('todos').select('*')
+                    ]);
+                    if (listsRes.data && sharesRes.data && todosRes.data) {
+                        setData(prev => ({ ...prev, todoLists: listsRes.data, todo_list_shares: sharesRes.data, todos: todosRes.data }));
+                    }
+                    continue;
+                }
+            } else {
+                const { error } = await supabase.from(table).update(payload).eq('id', id);
+                if (error) throw error;
+            }
         }
        else if ((action === 'delete' || (!action && table && id)) || (filter)) {
            if (filter && filter.column && filter.value) {
                await supabase.from(table).delete().eq(filter.column, filter.value);
+           } else if (table === 'todos' && id && req.expected_list_id) {
+               const { data: delRows, error } = await supabase
+                   .from(table)
+                   .delete()
+                   .eq('id', id)
+                   .eq('list_id', req.expected_list_id)
+                   .select('id');
+               if (error) throw error;
+               if (!delRows || delRows.length === 0) {
+                   const [listsRes, sharesRes, todosRes] = await Promise.all([
+                       supabase.from('todo_lists').select('*'),
+                       supabase.from('todo_list_shares').select('*'),
+                       supabase.from('todos').select('*')
+                   ]);
+                   if (listsRes.data && sharesRes.data && todosRes.data) {
+                       setData(prev => ({ ...prev, todoLists: listsRes.data, todo_list_shares: sharesRes.data, todos: todosRes.data }));
+                   }
+                   continue;
+               }
            } else if (table && id) {
                await supabase.from(table).delete().eq('id', id);
            }
@@ -1258,11 +1312,12 @@ export default function App() {
      await upsertInBatches('quotes', data.quotes, 50, q => ({ id: q.id, user_id: user.id, number: q.number, client_id: q.client_id, client_name: q.client_name, client_address: q.client_address, date: q.date, due_date: q.dueDate, items: q.items, total: q.total, status: q.status, notes: q.notes }));
      await upsertInBatches('invoices', data.invoices, 50, i => ({ id: i.id, user_id: user.id, number: i.number, client_id: i.client_id, client_name: i.client_name, client_address: i.client_address, date: i.date, due_date: i.dueDate, items: i.items, total: i.total, status: i.status, target_account_id: i.target_account_id, notes: i.notes }));
      await upsertInBatches('catalog_items', data.catalog, 50, c => ({ id: c.id, user_id: user.id, name: c.name, price: c.price }));
-     const listsToUpsert = (data.todoLists || []).some(l => l.id === 'default')
-         ? data.todoLists
-         : [{ id: 'default', name: 'To-Do', color: 'zinc', user_id: user.id }, ...(data.todoLists || [])];
+     const ownListsRaw = (data.todoLists || []).filter(l => !l.user_id || l.user_id === user.id);
+     const listsToUpsert = ownListsRaw.some(l => l.id === 'default')
+         ? ownListsRaw
+         : [{ id: 'default', name: 'To-Do', color: 'zinc', user_id: user.id }, ...ownListsRaw];
      await upsertInBatches('todo_lists', listsToUpsert, 50, l => ({ id: l.id, user_id: l.user_id || user.id, name: l.name, color: l.color }));
-     await upsertInBatches('todos', data.todos, 50, t => ({ id: t.id, user_id: t.user_id || user.id, text: t.text, completed: t.completed, status: t.status, priority: t.priority, deadline: t.deadline, scheduled_date: t.scheduled_date, duration_minutes: t.duration_minutes, list_id: t.list_id || t.listId || 'default' }));
+     await upsertInBatches('todos', (data.todos || []).filter(t => !t.user_id || t.user_id === user.id), 50, t => ({ id: t.id, user_id: t.user_id || user.id, text: t.text, completed: t.completed, status: t.status, priority: t.priority, deadline: t.deadline, scheduled_date: t.scheduled_date, duration_minutes: t.duration_minutes, list_id: t.list_id || t.listId || 'default' }));
      await upsertInBatches('notes', data.notes, 50, n => ({ id: n.id, user_id: n.user_id || user.id, title: n.title, content: n.content, color: n.color, is_pinned: n.isPinned, linked_project_id: n.linkedProjectId, created_at: n.created_at || new Date().toISOString() }));
      await upsertInBatches('projects', data.projects, 50, p => ({ id: p.id, user_id: p.user_id || user.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linked_account_id: p.linkedAccountId, internal_notes: p.notes }));
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE RECURRING ---

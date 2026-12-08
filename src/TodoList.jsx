@@ -1,9 +1,8 @@
 import { useState, useMemo, useEffect } from 'react';
 import {
-    CheckCircle2, Plus, Trash2, Clock, Hash,
-    GripVertical, Edit2, Users, Search, X, List,
-    LayoutDashboard, PanelLeftClose, PanelLeftOpen,
-    FolderInput, Copy, ChevronLeft, ChevronRight, Layers, Check
+    Plus, Trash2, Clock, Hash, GripVertical, Edit2, Users,
+    Search, X, List, LayoutDashboard, PanelLeftClose, PanelLeftOpen,
+    FolderInput, Copy, ChevronLeft, ChevronRight, Layers, Check, AlertCircle
 } from 'lucide-react';
 
 const PRIORITIES = {
@@ -33,8 +32,6 @@ const COLUMNS = [
     { id: 'done', label: 'Terminé', dot: 'bg-emerald-500' },
 ];
 
-const DURATIONS = [15, 30, 60, 120];
-
 const generateUUID = () => {
     try {
         if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -48,15 +45,6 @@ const generateUUID = () => {
         const v = c === 'x' ? r : (r & 0x3) | 0x8;
         return v.toString(16);
     });
-};
-
-const formatDuration = (mins) => {
-    const m = Number(mins);
-    if (!Number.isFinite(m) || m <= 0) return null;
-    if (m < 60) return `${m}m`;
-    const h = Math.floor(m / 60);
-    const rem = m % 60;
-    return rem ? `${h}h${rem}` : `${h}h`;
 };
 
 const getDeadlineMeta = (deadline, isCompleted) => {
@@ -86,7 +74,6 @@ export default function TodoList({ data, updateData }) {
     const [newTaskText, setNewTaskText] = useState('');
     const [newTaskPriority, setNewTaskPriority] = useState('medium');
     const [newTaskDeadline, setNewTaskDeadline] = useState('');
-    const [newTaskDuration, setNewTaskDuration] = useState(60);
     const [newTaskStatus, setNewTaskStatus] = useState('todo');
     const [editingTaskId, setEditingTaskId] = useState(null);
 
@@ -95,10 +82,10 @@ export default function TodoList({ data, updateData }) {
     const [sortBy, setSortBy] = useState('priority'); // 'priority' | 'deadline' | 'recent' | 'alpha'
     const [searchQuery, setSearchQuery] = useState('');
 
-    // Navigation & Vue
+    // Navigation & Vue (menu latéral plié par défaut)
     const [viewMode, setViewMode] = useState('list'); // 'list' | 'kanban'
     const [activeListId, setActiveListId] = useState('default');
-    const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+    const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
     const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
     // Listes (Ajout / Renommage)
@@ -107,12 +94,13 @@ export default function TodoList({ data, updateData }) {
     const [renamingListId, setRenamingListId] = useState(null);
     const [renamingListValue, setRenamingListValue] = useState('');
 
-    // Drag & drop + modales
+    // Drag & drop + modales + alerte synchro
     const [draggingTaskId, setDraggingTaskId] = useState(null);
     const [dragOverCol, setDragOverCol] = useState(null);
     const [movingTask, setMovingTask] = useState(null);
     const [showShareModal, setShowShareModal] = useState(false);
     const [shareEmail, setShareEmail] = useState('');
+    const [syncNotice, setSyncNotice] = useState(null);
 
     const todos = data?.todos || [];
     const todoListsFromData = data?.todoLists || [];
@@ -133,6 +121,19 @@ export default function TodoList({ data, updateData }) {
         ),
     ], [todoListsFromData, currentUserId, sharedListIds]);
 
+    const accessibleListIdsSet = useMemo(() => new Set(allLists.map(l => String(l.id))), [allLists]);
+
+    const accessibleTodos = useMemo(() => {
+        return todos.filter(t => {
+            if (!t) return false;
+            const lid = String(t.listId || t.list_id || 'default');
+            if (lid === 'default') {
+                return !t.user_id || !currentUserId || t.user_id === currentUserId;
+            }
+            return accessibleListIdsSet.has(lid);
+        });
+    }, [todos, accessibleListIdsSet, currentUserId]);
+
     const isSharedWithMe = (listId) => {
         if (listId === 'default' || listId === '__all__') return false;
         const list = todoListsFromData.find(l => String(l.id) === String(listId));
@@ -144,15 +145,41 @@ export default function TodoList({ data, updateData }) {
         return todoListShares.filter(s => String(s.list_id) === String(listId) && s.user_email?.trim().toLowerCase() !== currentEmail).length;
     };
 
-    // Sécurité : si la liste active est supprimée ou retirée du partage à distance
+    const canMoveTask = (todo) => {
+        if (!todo) return false;
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (lid === 'default') return !todo.user_id || !currentUserId || todo.user_id === currentUserId;
+        const list = allLists.find(l => String(l.id) === lid);
+        return Boolean(list && (!list.user_id || !currentUserId || list.user_id === currentUserId));
+    };
+
+    const cancelEditing = () => {
+        setEditingTaskId(null);
+        setNewTaskText('');
+        setNewTaskPriority('medium');
+        setNewTaskDeadline('');
+        setNewTaskStatus('todo');
+    };
+
+    // Sécurité temps réel : éjection si liste active ou tâche en cours d'édition déplacée / retirée du partage
     useEffect(() => {
         if (activeListId !== '__all__' && !allLists.some(l => String(l.id) === String(activeListId))) {
             setActiveListId('default');
             setShowShareModal(false);
+            setSyncNotice("Vous n'avez plus accès à cette liste.");
         }
     }, [allLists, activeListId]);
 
-    // Raccourci Échap pour annuler édition / modales
+    useEffect(() => {
+        if (editingTaskId && !accessibleTodos.some(t => String(t.id) === String(editingTaskId))) {
+            cancelEditing();
+            setSyncNotice('La tâche en cours de modification a été déplacée vers une liste privée ou supprimée.');
+        }
+        if (movingTask && !accessibleTodos.some(t => String(t.id) === String(movingTask.id))) {
+            setMovingTask(null);
+        }
+    }, [accessibleTodos, editingTaskId, movingTask]);
+
     useEffect(() => {
         const onKeyDown = (e) => {
             if (e.key === 'Escape') {
@@ -167,15 +194,10 @@ export default function TodoList({ data, updateData }) {
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [editingTaskId]);
 
-    const accessibleListIdsSet = useMemo(() => new Set(allLists.map(l => String(l.id))), [allLists]);
-
     const currentListTodos = useMemo(() => {
-        return todos.filter(t => {
-            const lid = String(t.listId || t.list_id || 'default');
-            if (activeListId === '__all__') return accessibleListIdsSet.has(lid);
-            return lid === String(activeListId);
-        });
-    }, [todos, activeListId, accessibleListIdsSet]);
+        if (activeListId === '__all__') return accessibleTodos;
+        return accessibleTodos.filter(t => String(t.listId || t.list_id || 'default') === String(activeListId));
+    }, [accessibleTodos, activeListId]);
 
     const stats = useMemo(() => {
         const total = currentListTodos.length;
@@ -183,11 +205,8 @@ export default function TodoList({ data, updateData }) {
         const doing = currentListTodos.filter(t => !t.completed && t.status === 'doing').length;
         const urgent = currentListTodos.filter(t => !t.completed && t.priority === 'high').length;
         const overdue = currentListTodos.filter(t => getDeadlineMeta(t.deadline, t.completed)?.isOverdue).length;
-        const remainingMinutes = currentListTodos
-            .filter(t => !t.completed)
-            .reduce((sum, t) => sum + (Number(t.duration_minutes) || 0), 0);
         const percentage = total === 0 ? 0 : Math.round((completed / total) * 100);
-        return { total, completed, doing, urgent, overdue, remainingMinutes, percentage };
+        return { total, completed, doing, urgent, overdue, percentage };
     }, [currentListTodos]);
 
     const filteredTodos = useMemo(() => {
@@ -223,22 +242,14 @@ export default function TodoList({ data, updateData }) {
     const circumference = 2 * Math.PI * radius;
     const strokeDashoffset = circumference - (stats.percentage / 100) * circumference;
 
-    // Actions tâches
-    const cancelEditing = () => {
-        setEditingTaskId(null);
-        setNewTaskText('');
-        setNewTaskPriority('medium');
-        setNewTaskDeadline('');
-        setNewTaskDuration(60);
-        setNewTaskStatus('todo');
-    };
-
+    // Actions tâches (avec garde expected_list_id pour éviter toute écriture après déplacement vers privé)
     const handleSaveTask = (e) => {
         if (e) e.preventDefault();
         if (!newTaskText.trim()) return;
+        setSyncNotice(null);
 
         if (editingTaskId) {
-            const target = todos.find(t => String(t.id) === String(editingTaskId));
+            const target = accessibleTodos.find(t => String(t.id) === String(editingTaskId));
             if (!target) {
                 cancelEditing();
                 return;
@@ -249,14 +260,13 @@ export default function TodoList({ data, updateData }) {
                 text: newTaskText.trim(),
                 priority: newTaskPriority,
                 deadline: newTaskDeadline || null,
-                duration_minutes: newTaskDuration,
                 status: nextStatus,
                 completed: nextCompleted,
             };
             const nextTodos = todos.map(t => (String(t.id) === String(editingTaskId) ? { ...t, ...patch } : t));
             updateData(
                 { ...data, todos: nextTodos },
-                { table: 'todos', id: editingTaskId, data: patch, action: 'update' }
+                { table: 'todos', id: editingTaskId, data: patch, action: 'update', expected_list_id: target.listId || target.list_id || 'default' }
             );
             cancelEditing();
             return;
@@ -269,7 +279,6 @@ export default function TodoList({ data, updateData }) {
             completed: newTaskStatus === 'done',
             priority: newTaskPriority,
             deadline: newTaskDeadline || null,
-            duration_minutes: newTaskDuration,
             list_id: targetListId,
             status: newTaskStatus || 'todo',
             user_id: currentUserId,
@@ -283,7 +292,6 @@ export default function TodoList({ data, updateData }) {
         setNewTaskText('');
         setNewTaskDeadline('');
         setNewTaskPriority('medium');
-        setNewTaskDuration(60);
         setNewTaskStatus('todo');
     };
 
@@ -292,30 +300,29 @@ export default function TodoList({ data, updateData }) {
         setNewTaskText(todo.text || '');
         setNewTaskPriority(todo.priority || 'medium');
         setNewTaskDeadline(todo.deadline || '');
-        setNewTaskDuration(Number(todo.duration_minutes) || 60);
         setNewTaskStatus(todo.completed ? 'done' : (todo.status || 'todo'));
     };
 
     const toggleTodo = (id) => {
-        const target = todos.find(t => String(t.id) === String(id));
+        const target = accessibleTodos.find(t => String(t.id) === String(id));
         if (!target) return;
         const nextCompleted = !target.completed;
         const nextStatus = nextCompleted ? 'done' : 'todo';
         const nextTodos = todos.map(t => (String(t.id) === String(id) ? { ...t, completed: nextCompleted, status: nextStatus } : t));
         updateData(
             { ...data, todos: nextTodos },
-            { table: 'todos', id: target.id, data: { completed: nextCompleted, status: nextStatus }, action: 'update' }
+            { table: 'todos', id: target.id, data: { completed: nextCompleted, status: nextStatus }, action: 'update', expected_list_id: target.listId || target.list_id || 'default' }
         );
     };
 
     const updateStatus = (id, newStatus) => {
-        const target = todos.find(t => String(t.id) === String(id));
+        const target = accessibleTodos.find(t => String(t.id) === String(id));
         if (!target) return;
         const nextCompleted = newStatus === 'done';
         const nextTodos = todos.map(t => (String(t.id) === String(id) ? { ...t, status: newStatus, completed: nextCompleted } : t));
         updateData(
             { ...data, todos: nextTodos },
-            { table: 'todos', id: target.id, data: { status: newStatus, completed: nextCompleted }, action: 'update' }
+            { table: 'todos', id: target.id, data: { status: newStatus, completed: nextCompleted }, action: 'update', expected_list_id: target.listId || target.list_id || 'default' }
         );
     };
 
@@ -326,19 +333,19 @@ export default function TodoList({ data, updateData }) {
         const nextTodos = todos.map(t => (String(t.id) === String(todo.id) ? { ...t, priority: next } : t));
         updateData(
             { ...data, todos: nextTodos },
-            { table: 'todos', id: todo.id, data: { priority: next }, action: 'update' }
+            { table: 'todos', id: todo.id, data: { priority: next }, action: 'update', expected_list_id: todo.listId || todo.list_id || 'default' }
         );
     };
 
     const duplicateTodo = (todo) => {
+        const targetList = todo.listId || todo.list_id || 'default';
         const copy = {
             id: Date.now(),
             text: `${todo.text} (copie)`,
             completed: false,
             priority: todo.priority || 'medium',
             deadline: todo.deadline || null,
-            duration_minutes: todo.duration_minutes || 60,
-            list_id: todo.listId || todo.list_id || 'default',
+            list_id: targetList,
             status: 'todo',
             user_id: currentUserId,
         };
@@ -353,26 +360,48 @@ export default function TodoList({ data, updateData }) {
             setMovingTask(null);
             return;
         }
+        if (!canMoveTask(todo)) {
+            alert("Vous ne pouvez pas déplacer une tâche hors d'une liste qui ne vous appartient pas.");
+            setMovingTask(null);
+            return;
+        }
+        const targetListObj = allLists.find(l => String(l.id) === String(targetListId));
+        if (!targetListObj || (targetListObj.user_id && currentUserId && targetListObj.user_id !== currentUserId)) {
+            alert("Vous ne pouvez déplacer une tâche que vers l'une de vos listes.");
+            setMovingTask(null);
+            return;
+        }
+
         const curList = String(todo.listId || todo.list_id || 'default');
         if (curList === String(targetListId)) {
             setMovingTask(null);
             return;
         }
-        const nextTodos = todos.map(t => (String(t.id) === String(todo.id) ? { ...t, list_id: targetListId, listId: targetListId } : t));
+        const nextOwnerId = currentUserId || todo.user_id;
+        const patch = nextOwnerId && todo.user_id !== nextOwnerId
+            ? { list_id: targetListId, user_id: nextOwnerId }
+            : { list_id: targetListId };
+
+        const nextTodos = todos.map(t => (
+            String(t.id) === String(todo.id)
+                ? { ...t, list_id: targetListId, listId: targetListId, ...(patch.user_id ? { user_id: patch.user_id } : {}) }
+                : t
+        ));
         updateData(
             { ...data, todos: nextTodos },
-            { table: 'todos', id: todo.id, data: { list_id: targetListId }, action: 'update' }
+            { table: 'todos', id: todo.id, data: patch, action: 'update', expected_list_id: curList }
         );
+        if (String(editingTaskId) === String(todo.id)) cancelEditing();
         setMovingTask(null);
     };
 
     const deleteTodo = (id) => {
         if (!window.confirm('Supprimer cette tâche ?')) return;
-        const target = todos.find(t => String(t.id) === String(id));
+        const target = accessibleTodos.find(t => String(t.id) === String(id));
         if (String(editingTaskId) === String(id)) cancelEditing();
         updateData(
             { ...data, todos: todos.filter(t => String(t.id) !== String(id)) },
-            { table: 'todos', id, action: 'delete', data: { list_id: target?.listId || target?.list_id } }
+            { table: 'todos', id, action: 'delete', expected_list_id: target?.listId || target?.list_id || 'default' }
         );
     };
 
@@ -383,7 +412,12 @@ export default function TodoList({ data, updateData }) {
 
         const deleteIds = new Set(todosToDelete.map(t => String(t.id)));
         const remainingTodos = todos.filter(t => !deleteIds.has(String(t.id)));
-        const dbActions = todosToDelete.map(t => ({ table: 'todos', id: t.id, action: 'delete' }));
+        const dbActions = todosToDelete.map(t => ({
+            table: 'todos',
+            id: t.id,
+            action: 'delete',
+            expected_list_id: t.listId || t.list_id || 'default',
+        }));
         updateData({ ...data, todos: remainingTodos }, dbActions);
     };
 
@@ -476,8 +510,12 @@ export default function TodoList({ data, updateData }) {
 
     const getPriorityObj = (prioKey) => PRIORITIES[prioKey] || PRIORITIES.medium;
 
+    const ownedMoveDestinations = useMemo(() => {
+        return allLists.filter(l => !l.user_id || !currentUserId || l.user_id === currentUserId);
+    }, [allLists, currentUserId]);
+
     const renderSidebarContent = (collapsed = false) => (
-        <div className="p-4 flex flex-col h-full">
+        <div className={`${collapsed ? 'p-2.5' : 'p-4'} flex flex-col h-full`}>
             <div className={`flex items-center gap-3 mb-5 ${collapsed ? 'justify-center' : 'justify-between'}`}>
                 {!collapsed && (
                     <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-500">
@@ -490,6 +528,7 @@ export default function TodoList({ data, updateData }) {
                         else setIsSidebarCollapsed(!isSidebarCollapsed);
                     }}
                     className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-500"
+                    title={collapsed ? 'Déplier le menu' : 'Replier le menu'}
                 >
                     {isMobileSidebarOpen ? <X size={16} /> : (collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />)}
                 </button>
@@ -499,7 +538,7 @@ export default function TodoList({ data, updateData }) {
                 {/* Vue globale Toutes les tâches */}
                 <button
                     onClick={() => { setActiveListId('__all__'); setIsMobileSidebarOpen(false); }}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-colors ${activeListId === '__all__' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'} ${collapsed ? 'justify-center' : ''}`}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-colors ${activeListId === '__all__' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'} ${collapsed ? 'justify-center px-0' : ''}`}
                     title="Toutes les tâches"
                 >
                     <span className="flex items-center gap-2.5 truncate">
@@ -508,7 +547,7 @@ export default function TodoList({ data, updateData }) {
                     </span>
                     {!collapsed && (
                         <span className="text-[10px] font-mono opacity-75">
-                            {todos.filter(t => !t.completed && accessibleListIdsSet.has(String(t.listId || t.list_id || 'default'))).length}
+                            {accessibleTodos.filter(t => !t.completed).length}
                         </span>
                     )}
                 </button>
@@ -517,7 +556,7 @@ export default function TodoList({ data, updateData }) {
 
                 {allLists.map(list => {
                     const isActive = String(activeListId) === String(list.id);
-                    const openCount = todos.filter(t => !t.completed && String(t.listId || t.list_id || 'default') === String(list.id)).length;
+                    const openCount = accessibleTodos.filter(t => !t.completed && String(t.listId || t.list_id || 'default') === String(list.id)).length;
                     const shared = isSharedWithMe(list.id);
                     const isRenaming = String(renamingListId) === String(list.id);
 
@@ -541,8 +580,8 @@ export default function TodoList({ data, updateData }) {
                             ) : (
                                 <button
                                     onClick={() => { setActiveListId(list.id); setIsMobileSidebarOpen(false); }}
-                                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-colors ${isActive ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'} ${collapsed ? 'justify-center' : ''}`}
-                                    title={list.name}
+                                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-colors ${isActive ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'} ${collapsed ? 'justify-center px-0' : ''}`}
+                                    title={`${list.name} (${openCount})`}
                                 >
                                     <span className="flex items-center gap-2.5 min-w-0">
                                         <Hash size={14} className="shrink-0" />
@@ -589,8 +628,12 @@ export default function TodoList({ data, updateData }) {
 
             <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800">
                 <button
-                    onClick={() => setIsAddingList(v => !v)}
-                    className={`w-full flex items-center gap-2 py-2 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 ${collapsed ? 'justify-center' : ''}`}
+                    onClick={() => {
+                        if (collapsed) setIsSidebarCollapsed(false);
+                        setIsAddingList(v => !v);
+                    }}
+                    className={`w-full flex items-center gap-2 py-2 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 ${collapsed ? 'justify-center px-0' : ''}`}
+                    title="Nouvelle liste"
                 >
                     <Plus size={13} /> {!collapsed && 'Nouvelle liste'}
                 </button>
@@ -615,8 +658,8 @@ export default function TodoList({ data, updateData }) {
 
     return (
         <div className={`flex h-screen transition-colors duration-200 ${isDark ? 'bg-[#09090b] text-zinc-100' : 'bg-zinc-50 text-zinc-900'}`}>
-            {/* SIDEBAR DESKTOP */}
-            <aside className={`border-r hidden md:flex flex-col shrink-0 transition-all duration-200 ${isSidebarCollapsed ? 'w-16' : 'w-64'} bg-white dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800`}>
+            {/* SIDEBAR DESKTOP (Repliée par défaut) */}
+            <aside className={`border-r hidden md:flex flex-col shrink-0 transition-all duration-200 ${isSidebarCollapsed ? 'w-14' : 'w-64'} bg-white dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800`}>
                 {renderSidebarContent(isSidebarCollapsed)}
             </aside>
 
@@ -680,7 +723,6 @@ export default function TodoList({ data, updateData }) {
                                 {stats.doing > 0 && <span className="text-amber-500">· {stats.doing} en cours</span>}
                                 {stats.urgent > 0 && <span className="text-rose-500">· {stats.urgent} urgente{stats.urgent > 1 ? 's' : ''}</span>}
                                 {stats.overdue > 0 && <span className="text-rose-500 font-bold">· {stats.overdue} en retard</span>}
-                                {stats.remainingMinutes > 0 && <span>· Charge ~{formatDuration(stats.remainingMinutes)}</span>}
                             </div>
                         </div>
                     </div>
@@ -712,6 +754,13 @@ export default function TodoList({ data, updateData }) {
                 </header>
 
                 <div className="flex-1 overflow-y-auto px-6 py-5 pb-20 custom-scrollbar space-y-5">
+                    {syncNotice && (
+                        <div className="flex items-center justify-between gap-3 px-4 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-mono">
+                            <span className="flex items-center gap-2"><AlertCircle size={14} /> {syncNotice}</span>
+                            <button onClick={() => setSyncNotice(null)} className="hover:opacity-70"><X size={14} /></button>
+                        </div>
+                    )}
+
                     {/* FORMULAIRE AJOUT / ÉDITION RAPIDE */}
                     <form
                         onSubmit={handleSaveTask}
@@ -743,7 +792,7 @@ export default function TodoList({ data, updateData }) {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-3 mt-2.5 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 text-[10px] font-mono">
-                            {/* Priorité segmentée (0 select moche) */}
+                            {/* Priorité segmentée */}
                             <div className="flex items-center gap-1">
                                 <span className="text-zinc-400 uppercase mr-1">Priorité:</span>
                                 {['low', 'medium', 'high'].map(key => (
@@ -754,23 +803,6 @@ export default function TodoList({ data, updateData }) {
                                         className={`px-2 py-1 rounded border font-bold transition-colors ${newTaskPriority === key ? PRIORITIES[key].badge : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
                                     >
                                         {PRIORITIES[key].label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            <div className="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800 hidden sm:block" />
-
-                            {/* Durée */}
-                            <div className="flex items-center gap-1">
-                                <span className="text-zinc-400 uppercase mr-1">Durée:</span>
-                                {DURATIONS.map(d => (
-                                    <button
-                                        key={d}
-                                        type="button"
-                                        onClick={() => setNewTaskDuration(d)}
-                                        className={`px-2 py-1 rounded font-bold transition-colors ${newTaskDuration === d ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
-                                    >
-                                        {formatDuration(d)}
                                     </button>
                                 ))}
                             </div>
@@ -834,7 +866,6 @@ export default function TodoList({ data, updateData }) {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                            {/* Tri sans menu natif buggé */}
                             <div className="flex items-center gap-0.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 p-1 rounded-lg text-[10px] font-mono">
                                 {[
                                     { id: 'priority', label: 'Priorité' },
@@ -888,10 +919,10 @@ export default function TodoList({ data, updateData }) {
                                 filteredTodos.map(todo => {
                                     const pConf = getPriorityObj(todo.priority);
                                     const dMeta = getDeadlineMeta(todo.deadline, todo.completed);
-                                    const durStr = formatDuration(todo.duration_minutes);
                                     const todoListObj = activeListId === '__all__'
                                         ? allLists.find(l => String(l.id) === String(todo.listId || todo.list_id || 'default'))
                                         : null;
+                                    const movable = canMoveTask(todo) && ownedMoveDestinations.length > 1;
 
                                     return (
                                         <div
@@ -938,12 +969,6 @@ export default function TodoList({ data, updateData }) {
                                                         </span>
                                                     )}
 
-                                                    {durStr && (
-                                                        <span className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                                                            {durStr}
-                                                        </span>
-                                                    )}
-
                                                     {todoListObj && (
                                                         <span className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 text-zinc-400">
                                                             #{todoListObj.name}
@@ -953,7 +978,7 @@ export default function TodoList({ data, updateData }) {
                                             </div>
 
                                             <div className="flex items-center gap-0.5 opacity-60 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                                {allLists.length > 1 && (
+                                                {movable && (
                                                     <button onClick={() => setMovingTask(todo)} className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white" title="Déplacer vers une autre liste">
                                                         <FolderInput size={14} />
                                                     </button>
@@ -986,7 +1011,6 @@ export default function TodoList({ data, updateData }) {
                                 );
                                 const colIdx = colOrder.indexOf(column.id);
                                 const isDragTarget = dragOverCol === column.id;
-                                const colMins = colTodos.reduce((s, t) => s + (Number(t.duration_minutes) || 0), 0);
 
                                 return (
                                     <div
@@ -1002,16 +1026,12 @@ export default function TodoList({ data, updateData }) {
                                                 <span className="text-xs font-mono font-bold uppercase tracking-wider">{column.label}</span>
                                                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] text-zinc-500">{colTodos.length}</span>
                                             </div>
-                                            {colMins > 0 && (
-                                                <span className="text-[10px] font-mono text-zinc-400">{formatDuration(colMins)}</span>
-                                            )}
                                         </div>
 
                                         <div className="flex-1 space-y-2.5">
                                             {colTodos.map(todo => {
                                                 const pConf = getPriorityObj(todo.priority);
                                                 const dMeta = getDeadlineMeta(todo.deadline, todo.completed);
-                                                const durStr = formatDuration(todo.duration_minutes);
                                                 const isDragged = String(draggingTaskId) === String(todo.id);
 
                                                 return (
@@ -1039,7 +1059,6 @@ export default function TodoList({ data, updateData }) {
                                                             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9px]">
                                                                 <span className={`font-bold uppercase px-1.5 py-0.5 rounded border ${pConf.badge}`}>{pConf.label}</span>
                                                                 {dMeta && <span className={`font-bold px-1.5 py-0.5 rounded border ${dMeta.cls}`}>{dMeta.label}</span>}
-                                                                {durStr && <span className="text-zinc-400">{durStr}</span>}
                                                             </div>
                                                             <div className="flex items-center gap-1 shrink-0">
                                                                 {colIdx > 0 && (
@@ -1088,9 +1107,15 @@ export default function TodoList({ data, updateData }) {
                             <button onClick={() => setMovingTask(null)} className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
                         </div>
                         <p className="text-xs font-medium text-zinc-500 truncate">{movingTask.text}</p>
+                        <div className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500">
+                            {getShareCount(movingTask.listId || movingTask.list_id || 'default') > 0
+                                ? "Déplacer hors de cette liste partagée retirera immédiatement la tâche aux invités."
+                                : "Déplacer vers une liste partagée la rendra immédiatement visible à ses collaborateurs."}
+                        </div>
                         <div className="space-y-1 max-h-60 overflow-y-auto custom-scrollbar">
-                            {allLists.map(l => {
+                            {ownedMoveDestinations.map(l => {
                                 const isCur = String(l.id) === String(movingTask.listId || movingTask.list_id || 'default');
+                                const isShared = getShareCount(l.id) > 0;
                                 return (
                                     <button
                                         key={l.id}
@@ -1099,7 +1124,12 @@ export default function TodoList({ data, updateData }) {
                                         className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-mono border ${isCur ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700 text-zinc-400' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-800 dark:text-zinc-200'}`}
                                     >
                                         <span className="flex items-center gap-2 truncate"><Hash size={12} /> {l.name}</span>
-                                        {isCur && <span className="text-[9px]">ACTUEL</span>}
+                                        <span className="flex items-center gap-1.5 shrink-0">
+                                            <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded border ${isShared ? 'border-amber-500/30 text-amber-500' : 'border-zinc-300 dark:border-zinc-700 text-zinc-400'}`}>
+                                                {isShared ? 'Partagée' : 'Privée'}
+                                            </span>
+                                            {isCur && <span className="text-[9px]">ACTUEL</span>}
+                                        </span>
                                     </button>
                                 );
                             })}
