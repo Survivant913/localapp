@@ -1150,7 +1150,10 @@ export default function App() {
          recurring: mappedRecurring, scheduled: mappedScheduled,
          planner: { base: 0, items: mappedPlannerItems, safetyBases: plannerBases }
        },
-       clients: clients || [], quotes: quotes || [], invoices: invoices || [], catalog: catalog || [],
+       clients: clients || [],
+       quotes: (quotes || []).map(q => ({ ...q, dueDate: q.dueDate || q.due_date || '' })),
+       invoices: (invoices || []).map(i => ({ ...i, dueDate: i.dueDate || i.due_date || '' })),
+       catalog: catalog || [],
        ventures: ventures || [], 
        venture_analytics: venture_analytics || [], // --- NOUVEAU
        account_shares: account_shares || [], // PARTAGES DE COMPTES
@@ -1335,10 +1338,10 @@ export default function App() {
      await upsertInBatches('accounts', data.budget.accounts.filter(a => a && a.name && a.id).map(a => ({ id: a.id, user_id: a.user_id || user.id, name: a.name })), 50, a => a);
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE TRANSACTIONS ---
      await upsertInBatches('transactions', data.budget.transactions, 50, t => ({ id: t.id, user_id: t.user_id || user.id, amount: t.amount, type: t.type, description: t.description, date: t.date, account_id: t.accountId || t.account_id, archived: t.archived, category: t.category || 'autre' }));
-     await upsertInBatches('clients', data.clients, 50, c => ({ id: c.id, user_id: user.id, name: c.name, contact_person: c.contact_person, email: c.email, phone: c.phone, address: c.address, status: c.status }));
-     await upsertInBatches('quotes', data.quotes, 50, q => ({ id: q.id, user_id: user.id, number: q.number, client_id: q.client_id, client_name: q.client_name, client_address: q.client_address, date: q.date, due_date: q.dueDate, items: q.items, total: q.total, status: q.status, notes: q.notes }));
-     await upsertInBatches('invoices', data.invoices, 50, i => ({ id: i.id, user_id: user.id, number: i.number, client_id: i.client_id, client_name: i.client_name, client_address: i.client_address, date: i.date, due_date: i.dueDate, items: i.items, total: i.total, status: i.status, target_account_id: i.target_account_id, notes: i.notes }));
-     await upsertInBatches('catalog_items', data.catalog, 50, c => ({ id: c.id, user_id: user.id, name: c.name, price: c.price }));
+     await upsertInBatches('clients', (data.clients || []).filter(c => !c.user_id || c.user_id === user.id), 50, c => ({ id: c.id, user_id: user.id, name: c.name, contact_person: c.contact_person, email: c.email, phone: c.phone, address: c.address, status: c.status }));
+     await upsertInBatches('quotes', (data.quotes || []).filter(q => !q.user_id || q.user_id === user.id), 50, q => ({ id: q.id, user_id: user.id, number: q.number, client_id: q.client_id, client_name: q.client_name, client_address: q.client_address, date: q.date, due_date: q.dueDate || q.due_date || null, items: q.items, total: q.total, status: q.status, notes: q.notes }));
+     await upsertInBatches('invoices', (data.invoices || []).filter(i => !i.user_id || i.user_id === user.id), 50, i => ({ id: i.id, user_id: user.id, number: i.number, client_id: i.client_id, client_name: i.client_name, client_address: i.client_address, date: i.date, due_date: i.dueDate || i.due_date || null, items: i.items, total: i.total, status: i.status, target_account_id: i.target_account_id || null, notes: i.notes }));
+     await upsertInBatches('catalog_items', (data.catalog || []).filter(c => !c.user_id || c.user_id === user.id), 50, c => ({ id: c.id, user_id: user.id, name: c.name, price: c.price }));
      const ownListsRaw = (data.todoLists || []).filter(l => !l.user_id || l.user_id === user.id);
      const listsToUpsert = ownListsRaw.some(l => l.id === 'default')
          ? ownListsRaw

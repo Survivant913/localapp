@@ -227,11 +227,13 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 8. Factures & Devis
         (data.invoices || []).forEach(i => {
-            if (i.client_name?.toLowerCase().includes(q) || i.invoice_number?.toLowerCase().includes(q)) {
+            const num = i.number || i.invoice_number || '';
+            if (i.client_name?.toLowerCase().includes(q) || num.toLowerCase().includes(q)) {
                 res.push({
                     id: 'clients',
-                    title: `Facture ${i.invoice_number}`,
-                    subtitle: i.client_name,
+                    itemId: i.id,
+                    title: `Facture ${num || '—'}`,
+                    subtitle: i.client_name || 'Facture',
                     type: 'invoice',
                     icon: <Wallet size={16}/>,
                     score: 65
@@ -240,11 +242,13 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
         
         (data.quotes || []).forEach(quote => {
-            if (quote.client_name?.toLowerCase().includes(q) || quote.quote_number?.toLowerCase().includes(q)) {
+            const num = quote.number || quote.quote_number || '';
+            if (quote.client_name?.toLowerCase().includes(q) || num.toLowerCase().includes(q)) {
                 res.push({
                     id: 'clients',
-                    title: `Devis ${quote.quote_number}`,
-                    subtitle: quote.client_name,
+                    itemId: quote.id,
+                    title: `Devis ${num || '—'}`,
+                    subtitle: quote.client_name || 'Devis',
                     type: 'quote',
                     icon: <StickyNote size={16}/>,
                     score: 65
@@ -257,7 +261,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     }, [query, data]);
 
     const handleSelect = (item) => {
-        if (item.type === 'venture' || item.type === 'journal_folder' || item.type === 'journal_page' || item.type === 'note') {
+        if (item.type === 'venture' || item.type === 'journal_folder' || item.type === 'journal_page' || item.type === 'note' || item.type === 'invoice' || item.type === 'quote') {
             localStorage.setItem('pendingDeepLink', JSON.stringify({ type: item.type, itemId: item.itemId, timestamp: Date.now() }));
         }
         
