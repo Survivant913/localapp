@@ -383,7 +383,11 @@ export default function DashboardCalendar({ data, filter }) {
                                                     </div>
                                                     <div className="flex-1 min-w-0">
                                                         <p className="font-semibold text-sm text-zinc-900 dark:text-white truncate">{evt.title}</p>
-                                                        <p className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mt-0.5">{evt.type}</p>
+                                                        <div className="flex items-center gap-2 mt-0.5">
+                                                            <p className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">{evt.label || evt.type}</p>
+                                                            {evt.time && <span className="text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300">{evt.time}</span>}
+                                                            {evt.isPending && <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">En attente</span>}
+                                                        </div>
                                                     </div>
                                                 </div>
                                             ))}

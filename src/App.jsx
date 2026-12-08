@@ -324,7 +324,6 @@ export default function App() {
         const targetEventId = payload.new?.event_id || payload.old?.event_id;
         const newEmail = payload.new?.user_email?.toLowerCase();
         const oldEmail = payload.old?.user_email?.toLowerCase();
-        let needsFetchEvent = false;
 
         setData(prev => {
             let nextAllParts = [...(prev.all_participants || [])];
@@ -340,11 +339,6 @@ export default function App() {
             }
 
             const existingEvts = prev.calendar_events || [];
-            if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && targetEventId && newEmail === userEmail) {
-                if (!existingEvts.some(ev => String(ev.id) === String(targetEventId))) {
-                    needsFetchEvent = true;
-                }
-            }
 
             return {
                 ...prev,
@@ -377,7 +371,7 @@ export default function App() {
         });
 
         // Si une invitation arrive pour un événement absent localement (ex: invité ajouté sur un événement existant)
-        if (needsFetchEvent && targetEventId) {
+        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && targetEventId && newEmail === userEmail) {
             const [{ data: evRow }, { data: partRows }] = await Promise.all([
                 supabase.from('calendar_events').select('*').eq('id', targetEventId).maybeSingle(),
                 supabase.from('event_participants').select('*').eq('event_id', targetEventId)

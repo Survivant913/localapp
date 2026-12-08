@@ -110,11 +110,20 @@ export default function PlanningManager({ data, updateData }) {
 
     const isItemAllDay = (item) => Boolean(item?.data?.is_all_day);
 
-    const safeFormatDate = (isoStr, fmtStr) => {
-        if (!isoStr || typeof isoStr !== 'string') return '';
+    const safeParseISO = (isoStr) => {
+        if (!isoStr || typeof isoStr !== 'string') return null;
         const d = parseISO(isoStr);
-        return isValid(d) ? format(d, fmtStr, { locale: fr }) : '';
+        return isValid(d) ? d : null;
     };
+
+    const safeFormatDate = (isoStr, fmtStr) => {
+        const d = safeParseISO(isoStr);
+        return d ? format(d, fmtStr, { locale: fr }) : '';
+    };
+
+    const activeSelectedEvent = selectedEvent?.data
+        ? (visibleEvents.find(e => String(e.id) === String(selectedEvent.data.id)) || null)
+        : null;
 
     const handleInvitation = async (evt, newStatus, applyToSeries = false) => {
         if (!currentUserEmail) return;
@@ -233,19 +242,33 @@ export default function PlanningManager({ data, updateData }) {
 
     const cleanPastEvents = async () => {
         const now = new Date();
-        const ownPastIds = events
-            .filter(ev => isEventOwner(ev) && (!ev.end_time || parseISO(ev.end_time) <= now))
-            .map(ev => ev.id);
+        const ownPastEvents = events.filter(ev => {
+            if (!isEventOwner(ev)) return false;
+            const endDt = safeParseISO(ev.end_time);
+            return !endDt || endDt <= now;
+        });
+        const ownPastIds = ownPastEvents.map(ev => ev.id);
         if (ownPastIds.length === 0) return alert('Agenda déjà propre !');
         if (window.confirm(`Supprimer ${ownPastIds.length} événement(s) passé(s) dont vous êtes propriétaire ?`)) {
             const idSet = new Set(ownPastIds.map(String));
+            const removedEmails = [...new Set(
+                ownPastEvents.flatMap(e => (e.invited_email || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean))
+            )];
             updateData(prev => ({
                 ...prev,
+                all_participants: (prev.all_participants || []).filter(p => !idSet.has(String(p.event_id))),
                 calendar_events: (prev.calendar_events || []).filter(ev => !idSet.has(String(ev.id))),
             }));
             try {
                 await supabase.from('event_participants').delete().in('event_id', ownPastIds);
                 await supabase.from('calendar_events').delete().in('id', ownPastIds);
+                if (removedEmails.length > 0) {
+                    supabase.channel('calendar-sync-master').send({
+                        type: 'broadcast',
+                        event: 'calendar_uninvite',
+                        payload: { eventIds: ownPastIds, removedEmails },
+                    });
+                }
             } catch (err) {
                 console.error(err);
             }
@@ -667,13 +690,16 @@ export default function PlanningManager({ data, updateData }) {
         });
 
         for (const ev of toSave) {
-            const { participants, my_status, ...cleanEv } = ev;
+            const { id, user_id, participants, my_status, ...cleanEv } = ev;
+            void id;
+            void user_id;
             void participants;
             void my_status;
-            await supabase
+            const { error: updErr } = await supabase
                 .from('calendar_events')
                 .update({ ...cleanEv, organizer_email: currentUserEmail || cleanEv.organizer_email })
                 .eq('id', ev.id);
+            if (updErr) console.error('Erreur mise à jour événement:', updErr);
         }
 
         if (mode !== 'series' && origEvt) {
@@ -854,8 +880,11 @@ export default function PlanningManager({ data, updateData }) {
 
     // Vue Agenda (prochains événements triés)
     const upcomingAgenda = [...visibleEvents]
-        .filter(e => e.start_time && parseISO(e.end_time || e.start_time) >= startOfDay(new Date()))
-        .sort((a, b) => parseISO(a.start_time) - parseISO(b.start_time));
+        .filter(e => {
+            const refDt = safeParseISO(e.end_time || e.start_time);
+            return refDt && refDt >= startOfDay(new Date());
+        })
+        .sort((a, b) => (safeParseISO(a.start_time)?.getTime() || 0) - (safeParseISO(b.start_time)?.getTime() || 0));
 
     const durationOptions = [];
     for (let m = 15; m <= 720; m += 15) {
@@ -962,7 +991,10 @@ export default function PlanningManager({ data, updateData }) {
                                     {weekDays.map((day, dayIndex) => {
                                         const isToday = isSameDay(day, new Date());
                                         const rawEvents = visibleEvents
-                                            .filter(e => e.start_time && isSameDay(parseISO(e.start_time), day))
+                                            .filter(e => {
+                                                const st = safeParseISO(e.start_time);
+                                                return st && isSameDay(st, day);
+                                            })
                                             .map(e => ({ data: e, startStr: e.start_time, endStr: e.end_time }));
                                         const layoutItems = getLayoutForDay(rawEvents);
 
@@ -1080,8 +1112,11 @@ export default function PlanningManager({ data, updateData }) {
                                     const inMonth = isSameMonth(day, currentMonthStart);
                                     const isToday = isSameDay(day, new Date());
                                     const dayEvts = visibleEvents
-                                        .filter(e => e.start_time && isSameDay(parseISO(e.start_time), day))
-                                        .sort((a, b) => parseISO(a.start_time) - parseISO(b.start_time));
+                                        .filter(e => {
+                                            const st = safeParseISO(e.start_time);
+                                            return st && isSameDay(st, day);
+                                        })
+                                        .sort((a, b) => (safeParseISO(a.start_time)?.getTime() || 0) - (safeParseISO(b.start_time)?.getTime() || 0));
 
                                     return (
                                         <div
@@ -1108,7 +1143,7 @@ export default function PlanningManager({ data, updateData }) {
                                                             className={`px-1.5 py-0.5 rounded border border-l-[3px] text-[10px] font-medium truncate flex items-center gap-1 ${styleSet.pill} ${isPending ? 'border-dashed' : ''}`}
                                                         >
                                                             {!ev.is_all_day && (
-                                                                <span className="font-mono text-[9px] opacity-70 shrink-0">{format(parseISO(ev.start_time), 'HH:mm')}</span>
+                                                                <span className="font-mono text-[9px] opacity-70 shrink-0">{safeFormatDate(ev.start_time, 'HH:mm')}</span>
                                                             )}
                                                             <span className="truncate">{ev.title}</span>
                                                         </div>
@@ -1293,7 +1328,7 @@ export default function PlanningManager({ data, updateData }) {
             )}
 
             {/* MODAL DÉTAIL / INVITATION */}
-            {selectedEvent && (
+            {activeSelectedEvent && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
                     <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl shadow-2xl w-full max-w-sm border border-zinc-200 dark:border-zinc-800 animate-in zoom-in-95">
                         {confirmMode === 'ask_delete' || confirmMode === 'ask_cancel_series' ? (
@@ -1301,35 +1336,35 @@ export default function PlanningManager({ data, updateData }) {
                                 <div className="w-12 h-12 bg-red-500/10 border border-red-500/20 text-red-500 rounded-full flex items-center justify-center mx-auto mb-2"><Trash2 size={22} /></div>
                                 <h3 className="font-bold text-lg dark:text-white">{confirmMode === 'ask_delete' ? 'Supprimer la récurrence ?' : 'Quitter la récurrence ?'}</h3>
                                 <div className="grid gap-2.5">
-                                    <button onClick={() => confirmMode === 'ask_delete' ? performDelete(selectedEvent.data, false) : handleInvitation(selectedEvent.data, 'declined', false)} className="w-full py-2.5 border border-zinc-200 dark:border-zinc-800 rounded-xl font-semibold text-sm hover:bg-zinc-50 dark:hover:bg-zinc-900 dark:text-white">Juste celui-là</button>
-                                    <button onClick={() => confirmMode === 'ask_delete' ? performDelete(selectedEvent.data, true) : handleInvitation(selectedEvent.data, 'declined', true)} className="w-full py-2.5 bg-red-600 text-white rounded-xl font-semibold text-sm hover:bg-red-700">Toute la série</button>
+                                    <button onClick={() => confirmMode === 'ask_delete' ? performDelete(activeSelectedEvent, false) : handleInvitation(activeSelectedEvent, 'declined', false)} className="w-full py-2.5 border border-zinc-200 dark:border-zinc-800 rounded-xl font-semibold text-sm hover:bg-zinc-50 dark:hover:bg-zinc-900 dark:text-white">Juste celui-là</button>
+                                    <button onClick={() => confirmMode === 'ask_delete' ? performDelete(activeSelectedEvent, true) : handleInvitation(activeSelectedEvent, 'declined', true)} className="w-full py-2.5 bg-red-600 text-white rounded-xl font-semibold text-sm hover:bg-red-700">Toute la série</button>
                                     <button onClick={() => setConfirmMode(null)} className="text-xs text-zinc-500 hover:underline mt-2">Annuler</button>
                                 </div>
                             </div>
                         ) : (
                             <>
                                 <div className="flex justify-between items-start mb-5">
-                                    <h3 className="text-lg font-bold text-zinc-900 dark:text-white leading-tight pr-4">{selectedEvent.data.title}</h3>
+                                    <h3 className="text-lg font-bold text-zinc-900 dark:text-white leading-tight pr-4">{activeSelectedEvent.title}</h3>
                                     <button onClick={() => { setSelectedEvent(null); setConfirmMode(null); }} className="p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg"><X size={18} className="text-zinc-400" /></button>
                                 </div>
 
-                                {isPendingInviteForMe(selectedEvent.data) ? (
+                                {isPendingInviteForMe(activeSelectedEvent) ? (
                                     <div className="space-y-5">
                                         <div className="p-4 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl text-sm flex gap-3 text-zinc-700 dark:text-zinc-300">
                                             <Bell size={18} className="shrink-0 text-amber-500" />
-                                            <span>Invitation reçue de <strong>{selectedEvent.data.organizer_email || 'un collaborateur'}</strong>.</span>
+                                            <span>Invitation reçue de <strong>{activeSelectedEvent.organizer_email || 'un collaborateur'}</strong>.</span>
                                         </div>
                                         <div className="grid gap-2.5">
-                                            {selectedEvent.data.recurrence_group_id ? (
+                                            {activeSelectedEvent.recurrence_group_id ? (
                                                 <>
-                                                    <button onClick={() => handleInvitation(selectedEvent.data, 'accepted', true)} className="w-full py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl font-semibold flex items-center justify-center gap-2 transition-colors"><Check size={16} /> Accepter toute la série</button>
-                                                    <button onClick={() => handleInvitation(selectedEvent.data, 'accepted', false)} className="w-full py-2.5 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white rounded-xl font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors">Juste ce jour</button>
-                                                    <button onClick={() => handleInvitation(selectedEvent.data, 'declined', true)} className="w-full py-2.5 bg-red-500/10 text-red-500 rounded-xl font-semibold hover:bg-red-500/20 transition-colors">Refuser tout</button>
+                                                    <button onClick={() => handleInvitation(activeSelectedEvent, 'accepted', true)} className="w-full py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl font-semibold flex items-center justify-center gap-2 transition-colors"><Check size={16} /> Accepter toute la série</button>
+                                                    <button onClick={() => handleInvitation(activeSelectedEvent, 'accepted', false)} className="w-full py-2.5 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white rounded-xl font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors">Juste ce jour</button>
+                                                    <button onClick={() => handleInvitation(activeSelectedEvent, 'declined', true)} className="w-full py-2.5 bg-red-500/10 text-red-500 rounded-xl font-semibold hover:bg-red-500/20 transition-colors">Refuser tout</button>
                                                 </>
                                             ) : (
                                                 <>
-                                                    <button onClick={() => handleInvitation(selectedEvent.data, 'accepted', false)} className="w-full py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl font-semibold flex items-center justify-center gap-2 transition-colors"><Check size={16} /> Accepter l'invitation</button>
-                                                    <button onClick={() => handleInvitation(selectedEvent.data, 'declined', false)} className="w-full py-2.5 bg-red-500/10 text-red-500 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-red-500/20 transition-colors"><Ban size={16} /> Refuser</button>
+                                                    <button onClick={() => handleInvitation(activeSelectedEvent, 'accepted', false)} className="w-full py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl font-semibold flex items-center justify-center gap-2 transition-colors"><Check size={16} /> Accepter l'invitation</button>
+                                                    <button onClick={() => handleInvitation(activeSelectedEvent, 'declined', false)} className="w-full py-2.5 bg-red-500/10 text-red-500 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-red-500/20 transition-colors"><Ban size={16} /> Refuser</button>
                                                 </>
                                             )}
                                         </div>
@@ -1341,25 +1376,25 @@ export default function PlanningManager({ data, updateData }) {
                                             <div>
                                                 <p className="text-[10px] font-mono text-zinc-500 uppercase tracking-wide">Horaire</p>
                                                 <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
-                                                    {selectedEvent.data.is_all_day
-                                                        ? `${safeFormatDate(selectedEvent.data.start_time, 'EEEE d MMMM')} • Toute la journée`
-                                                        : `${safeFormatDate(selectedEvent.data.start_time, 'EEEE d MMMM • HH:mm')} - ${safeFormatDate(selectedEvent.data.end_time, 'HH:mm')}`}
+                                                    {activeSelectedEvent.is_all_day
+                                                        ? `${safeFormatDate(activeSelectedEvent.start_time, 'EEEE d MMMM')} • Toute la journée`
+                                                        : `${safeFormatDate(activeSelectedEvent.start_time, 'EEEE d MMMM • HH:mm')} - ${safeFormatDate(activeSelectedEvent.end_time, 'HH:mm')}`}
                                                 </p>
                                             </div>
                                         </div>
                                         <div className="mb-5 space-y-4">
                                             <div className="flex items-center gap-2 text-xs text-zinc-500">
                                                 <Users size={14} />
-                                                <span>Organisé par : <strong>{selectedEvent.data.organizer_email || 'Moi'}</strong></span>
+                                                <span>Organisé par : <strong>{activeSelectedEvent.organizer_email || 'Moi'}</strong></span>
                                             </div>
 
-                                            {selectedEvent.data.invited_email && (
+                                            {activeSelectedEvent.invited_email && (
                                                 <div className="flex flex-col gap-2 border-t border-zinc-200 dark:border-zinc-800 pt-4">
                                                     <div className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-1">Participants :</div>
                                                     <div className="space-y-2">
-                                                        {selectedEvent.data.invited_email.split(',').filter(s => s.trim()).map((email, idx) => {
+                                                        {activeSelectedEvent.invited_email.split(',').filter(s => s.trim()).map((email, idx) => {
                                                             const cleanEmail = email.trim().toLowerCase();
-                                                            const part = (selectedEvent.data.participants || []).find(p => p.user_email?.toLowerCase() === cleanEmail);
+                                                            const part = (activeSelectedEvent.participants || []).find(p => p.user_email?.toLowerCase() === cleanEmail);
                                                             const status = part ? part.status : 'pending';
                                                             return (
                                                                 <div key={idx} className="flex items-center justify-between group/user">
@@ -1369,8 +1404,8 @@ export default function PlanningManager({ data, updateData }) {
                                                                         </div>
                                                                         <span className={`text-[11px] font-medium truncate max-w-[170px] ${status === 'declined' ? 'line-through text-zinc-500' : 'dark:text-zinc-300'}`}>{cleanEmail}</span>
                                                                     </div>
-                                                                    {isEventOwner(selectedEvent.data) && (
-                                                                        <button onClick={() => handleUninviteSingle(selectedEvent.data, cleanEmail)} className="opacity-0 group-hover/user:opacity-100 p-1 text-zinc-400 hover:text-red-500 transition-all" title="Retirer l'invité">
+                                                                    {isEventOwner(activeSelectedEvent) && (
+                                                                        <button onClick={() => handleUninviteSingle(activeSelectedEvent, cleanEmail)} className="opacity-70 sm:opacity-0 group-hover/user:opacity-100 p-1 text-zinc-400 hover:text-red-500 transition-all" title="Retirer l'invité">
                                                                             <UserX size={14} />
                                                                         </button>
                                                                     )}
@@ -1382,10 +1417,10 @@ export default function PlanningManager({ data, updateData }) {
                                             )}
                                         </div>
                                         <div className="flex gap-3">
-                                            {isEventOwner(selectedEvent.data) && (
-                                                <button onClick={() => openEditModal(selectedEvent.data)} className="flex-1 py-2.5 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors text-sm"><Pencil size={15} /> Modifier</button>
+                                            {isEventOwner(activeSelectedEvent) && (
+                                                <button onClick={() => openEditModal(activeSelectedEvent)} className="flex-1 py-2.5 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors text-sm"><Pencil size={15} /> Modifier</button>
                                             )}
-                                            <button onClick={() => handleDeleteRequest(selectedEvent.data)} className="flex-1 py-2.5 bg-red-500/10 text-red-500 border border-red-500/20 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-red-500/20 transition-colors text-sm"><Trash2 size={15} /> {isEventOwner(selectedEvent.data) ? 'Supprimer' : 'Quitter'}</button>
+                                            <button onClick={() => handleDeleteRequest(activeSelectedEvent)} className="flex-1 py-2.5 bg-red-500/10 text-red-500 border border-red-500/20 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-red-500/20 transition-colors text-sm"><Trash2 size={15} /> {isEventOwner(activeSelectedEvent) ? 'Supprimer' : 'Quitter'}</button>
                                         </div>
                                     </>
                                 )}
