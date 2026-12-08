@@ -1,16 +1,28 @@
 import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, CheckCircle2, Target, Wallet, Calendar as CalendarIcon, X, List } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CheckCircle2, Target, Wallet, Calendar as CalendarIcon, X, List, Bell } from 'lucide-react';
 
 export default function DashboardCalendar({ data, filter }) {
     const [offsetDays, setOffsetDays] = useState(0);
+    const [typeFilter, setTypeFilter] = useState('ALL'); // ALL | calendar | task | finance
+
+    const accountsList = Array.isArray(data?.budget?.accounts) ? data.budget.accounts : [];
+
+    const pendingInvitesCount = useMemo(() => {
+        const email = (data?.profile?.email || '').toLowerCase();
+        const uid = data?.profile?.id;
+        return (data?.calendar_events || []).filter(e => {
+            if (!e || e.user_id === uid) return false;
+            const st = e.my_status || e.status;
+            return st === 'pending' && (e.invited_email || '').toLowerCase().includes(email);
+        }).length;
+    }, [data?.calendar_events, data?.profile?.email, data?.profile?.id]);
 
     const timeline = useMemo(() => {
         const days = [];
         const today = new Date();
-        today.setHours(0,0,0,0);
+        today.setHours(0, 0, 0, 0);
 
-        // Build 14 days array
         for (let i = 0; i < 14; i++) {
             const d = new Date(today);
             d.setDate(today.getDate() + offsetDays + i);
@@ -20,24 +32,34 @@ export default function DashboardCalendar({ data, filter }) {
                 dayName: d.toLocaleDateString('fr-FR', { weekday: 'short' }),
                 dayNum: d.getDate(),
                 isToday: d.getTime() === today.getTime(),
-                events: []
+                events: [],
             });
         }
 
         const events = [];
+        const validAccountIds = new Set(accountsList.map(a => String(a.id)));
+        const recurringMeta = data?.settings?.recurringMeta || data?.profile?.settings?.recurringMeta || {};
 
-        // 1. Calendar Events
+        // 1. Calendar Events (avec horaire)
         (data.calendar_events || []).forEach(e => {
             const isOwner = e.user_id === data.profile?.id;
             const isDeclined = (e.my_status || e.status) === 'declined';
             if (isOwner || !isDeclined) {
                 if (e.start_time) {
+                    const startDt = new Date(e.start_time);
+                    const timeStr = e.is_all_day
+                        ? 'Journée'
+                        : `${String(startDt.getHours()).padStart(2, '0')}:${String(startDt.getMinutes()).padStart(2, '0')}`;
+                    const isPending = !isOwner && (e.my_status || e.status) === 'pending';
                     events.push({
                         type: 'calendar',
+                        group: 'calendar',
+                        label: isPending ? 'Invitation' : 'Agenda',
+                        time: timeStr,
                         title: e.title,
-                        date: new Date(e.start_time).toLocaleDateString('fr-CA'),
-                        color: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
-                        icon: <CalendarIcon size={12} />
+                        date: startDt.toLocaleDateString('fr-CA'),
+                        isPending,
+                        icon: <CalendarIcon size={12} />,
                     });
                 }
             }
@@ -48,10 +70,11 @@ export default function DashboardCalendar({ data, filter }) {
             if (p.deadline && p.status !== 'done') {
                 events.push({
                     type: 'project',
+                    group: 'task',
+                    label: 'Projet',
                     title: p.title,
                     date: p.deadline,
-                    color: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-                    icon: <Target size={12} />
+                    icon: <Target size={12} />,
                 });
             }
         });
@@ -61,30 +84,30 @@ export default function DashboardCalendar({ data, filter }) {
             if (!t.completed && (t.deadline || t.scheduled_date)) {
                 let dStr = t.deadline;
                 if (t.scheduled_date) {
-                     const sd = new Date(t.scheduled_date);
-                     if (!isNaN(sd.getTime())) {
-                         dStr = sd.toLocaleDateString('fr-CA');
-                     }
+                    const sd = new Date(t.scheduled_date);
+                    if (!isNaN(sd.getTime())) dStr = sd.toLocaleDateString('fr-CA');
                 }
                 if (dStr) {
                     events.push({
                         type: 'task',
+                        group: 'task',
+                        label: 'Tâche',
                         title: t.text,
                         date: dStr,
-                        color: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-                        icon: <CheckCircle2 size={12} />
+                        icon: <CheckCircle2 size={12} />,
                     });
                 }
             }
         });
 
         const isRelevant = (item) => {
-            const hiddenAccounts = data.settings?.hidden_accounts || [];
+            const hiddenAccounts = data.settings?.hidden_accounts || data.profile?.settings?.hidden_accounts || [];
             const accId = String(item.accountId || item.account_id || '');
             const targetId = String(item.targetAccountId || item.target_account_id || '');
-            
+            if (!validAccountIds.has(accId)) return false;
+
             if (!filter || filter === 'total') {
-                if (accId && hiddenAccounts.includes(accId)) return false;
+                if (hiddenAccounts.includes(accId)) return false;
                 if (targetId && hiddenAccounts.includes(targetId)) return false;
                 return true;
             }
@@ -92,21 +115,18 @@ export default function DashboardCalendar({ data, filter }) {
         };
 
         // 4. Budget (Scheduled)
-        if (data.budget && data.budget.scheduled) {
+        if (data.budget?.scheduled) {
             data.budget.scheduled.forEach(s => {
-                if (s.date && s.status !== 'paid' && isRelevant(s)) {
-                    let dStr;
-                    try {
-                        const d = new Date(s.date);
-                        if (!isNaN(d.getTime())) dStr = d.toLocaleDateString('fr-CA');
-                    } catch(e){}
-                    if (dStr) {
+                if (s.date && s.status === 'pending' && isRelevant(s)) {
+                    const d = new Date(s.date);
+                    if (!isNaN(d.getTime())) {
                         events.push({
                             type: 'scheduled',
-                            title: s.description || 'Opération',
-                            date: dStr,
-                            color: s.type === 'income' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
-                            icon: <Wallet size={12} />
+                            group: 'finance',
+                            label: 'Planifié',
+                            title: `${s.description || 'Opération'} (${s.type === 'income' ? '+' : '-'}${Number(s.amount || 0).toFixed(0)}€)`,
+                            date: d.toLocaleDateString('fr-CA'),
+                            icon: <Wallet size={12} />,
                         });
                     }
                 }
@@ -114,22 +134,20 @@ export default function DashboardCalendar({ data, filter }) {
         }
 
         // 5. Budget (Recurring)
-        if (data.budget && data.budget.recurring) {
+        if (data.budget?.recurring) {
             data.budget.recurring.forEach(r => {
+                if (recurringMeta?.[r.id]?.paused) return;
                 const ndd = r.nextDueDate || r.next_due_date;
                 if (ndd && isRelevant(r)) {
-                    let dStr;
-                    try {
-                        const d = new Date(ndd);
-                        if (!isNaN(d.getTime())) dStr = d.toLocaleDateString('fr-CA');
-                    } catch(e){}
-                    if (dStr) {
+                    const d = new Date(ndd);
+                    if (!isNaN(d.getTime())) {
                         events.push({
                             type: 'recurring',
-                            title: r.description || 'Récurrent',
-                            date: dStr,
-                            color: r.type === 'income' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
-                            icon: <Wallet size={12} />
+                            group: 'finance',
+                            label: 'Récurrent',
+                            title: `${r.description || 'Récurrent'} (${r.type === 'income' ? '+' : '-'}${Number(r.amount || 0).toFixed(0)}€)`,
+                            date: d.toLocaleDateString('fr-CA'),
+                            icon: <Wallet size={12} />,
                         });
                     }
                 }
@@ -137,34 +155,33 @@ export default function DashboardCalendar({ data, filter }) {
         }
 
         // 6. Budget (Transactions)
-        if (data.budget && data.budget.transactions) {
+        if (data.budget?.transactions) {
             data.budget.transactions.forEach(t => {
                 if (t.date && isRelevant(t)) {
-                    let dStr;
-                    try {
-                        const d = new Date(t.date);
-                        if (!isNaN(d.getTime())) dStr = d.toLocaleDateString('fr-CA');
-                    } catch(e){}
-                    if (dStr) {
+                    const d = new Date(t.date);
+                    if (!isNaN(d.getTime())) {
                         events.push({
                             type: 'transaction',
-                            title: t.description || 'Opération',
-                            date: dStr,
-                            color: t.type === 'income' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
-                            icon: <Wallet size={12} />
+                            group: 'finance',
+                            label: 'Transaction',
+                            title: `${t.description || 'Opération'} (${t.type === 'income' ? '+' : '-'}${Number(t.amount || 0).toFixed(0)}€)`,
+                            date: d.toLocaleDateString('fr-CA'),
+                            icon: <Wallet size={12} />,
                         });
                     }
                 }
             });
         }
 
-        // Map events to days
+        const filtered = typeFilter === 'ALL' ? events : events.filter(e => e.group === typeFilter);
         days.forEach(day => {
-            day.events = events.filter(e => e.date === day.dateStr);
+            day.events = filtered
+                .filter(e => e.date === day.dateStr)
+                .sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99'));
         });
 
         return days;
-    }, [data, offsetDays, filter]);
+    }, [data, offsetDays, filter, typeFilter]);
 
     const [selectedDateStr, setSelectedDateStr] = useState(new Date().toLocaleDateString('fr-CA'));
     const [showGlobalDetail, setShowGlobalDetail] = useState(false);
@@ -186,18 +203,43 @@ export default function DashboardCalendar({ data, filter }) {
         <>
             <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 mb-6 group transition-all relative overflow-hidden flex flex-col">
                 {/* Header */}
-                <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6 relative z-10">
-                    <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
-                        <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><CalendarIcon size={18} strokeWidth={2}/></div>
-                        Timeline
-                    </h3>
-                    <div className="flex items-center gap-1.5 bg-zinc-100 dark:bg-[#09090b] p-1 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                        <button onClick={() => setShowGlobalDetail(true)} className="p-2 hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all" title="Vue détaillée globale"><List size={16}/></button>
-                        <div className="w-px h-5 bg-zinc-200 dark:bg-zinc-800 mx-0.5"></div>
-                        <button onClick={handleToday} className="px-3 py-1.5 hover:bg-white dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white rounded-lg text-[11px] font-mono font-bold uppercase tracking-wider transition-all">Auj.</button>
-                        <div className="w-px h-5 bg-zinc-200 dark:bg-zinc-800 mx-0.5"></div>
-                        <button onClick={handlePrev} className="p-2 hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all"><ChevronLeft size={16}/></button>
-                        <button onClick={handleNext} className="p-2 hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all"><ChevronRight size={16}/></button>
+                <div className="flex flex-wrap justify-between items-center gap-3 mb-5 relative z-10">
+                    <div className="flex items-center gap-3">
+                        <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
+                            <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><CalendarIcon size={18} strokeWidth={2}/></div>
+                            Timeline
+                        </h3>
+                        {pendingInvitesCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-500 text-[10px] font-mono font-bold flex items-center gap-1">
+                                <Bell size={10} /> {pendingInvitesCount} invit.
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex bg-zinc-100 dark:bg-[#09090b] p-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono font-bold">
+                            {[
+                                { id: 'ALL', label: 'Tout' },
+                                { id: 'calendar', label: 'Agenda' },
+                                { id: 'task', label: 'Tâches' },
+                                { id: 'finance', label: 'Finance' },
+                            ].map(f => (
+                                <button
+                                    key={f.id}
+                                    onClick={() => setTypeFilter(f.id)}
+                                    className={`px-2 py-1 rounded-md transition-all ${typeFilter === f.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                >
+                                    {f.label}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="flex items-center gap-1 bg-zinc-100 dark:bg-[#09090b] p-1 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                            <button onClick={() => setShowGlobalDetail(true)} className="p-1.5 hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all" title="Vue détaillée globale"><List size={15}/></button>
+                            <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-800 mx-0.5"></div>
+                            <button onClick={handleToday} className="px-2.5 py-1 hover:bg-white dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider transition-all">Auj.</button>
+                            <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-800 mx-0.5"></div>
+                            <button onClick={handlePrev} className="p-1.5 hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all"><ChevronLeft size={15}/></button>
+                            <button onClick={handleNext} className="p-1.5 hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all"><ChevronRight size={15}/></button>
+                        </div>
                     </div>
                 </div>
 
@@ -247,7 +289,7 @@ export default function DashboardCalendar({ data, filter }) {
                         <div>
                             <p className="text-[11px] font-mono uppercase tracking-widest text-zinc-500 mb-1">Programme du jour</p>
                             <h4 className="text-2xl font-bold text-zinc-900 dark:text-white capitalize">
-                                {new Date(selectedDateStr).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                                {new Date(`${selectedDateStr}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
                             </h4>
                         </div>
                         <div className="text-right hidden sm:block">
@@ -278,8 +320,18 @@ export default function DashboardCalendar({ data, filter }) {
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                                                    {evt.type}
+                                                    {evt.label || evt.type}
                                                 </span>
+                                                {evt.time && (
+                                                    <span className="text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300">
+                                                        {evt.time}
+                                                    </span>
+                                                )}
+                                                {evt.isPending && (
+                                                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                                                        En attente
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
                                     </div>
@@ -288,25 +340,6 @@ export default function DashboardCalendar({ data, filter }) {
                         )}
                     </div>
                 </div>
-
-                <style jsx>{`
-                    .scrollbar-hide::-webkit-scrollbar {
-                        display: none;
-                    }
-                    .custom-scrollbar::-webkit-scrollbar {
-                        width: 6px;
-                    }
-                    .custom-scrollbar::-webkit-scrollbar-track {
-                        background: transparent;
-                    }
-                    .custom-scrollbar::-webkit-scrollbar-thumb {
-                        background-color: #d4d4d8;
-                        border-radius: 9999px;
-                    }
-                    :global(.dark) .custom-scrollbar::-webkit-scrollbar-thumb {
-                        background-color: #27272a;
-                    }
-                `}</style>
             </div>
 
             {/* Modal Focus Global (Agenda) MOVED TO PORTAL */}

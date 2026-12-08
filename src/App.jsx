@@ -1063,7 +1063,7 @@ export default function App() {
        venture_analytics: venture_analytics || [], // --- NOUVEAU
        account_shares: account_shares || [], // PARTAGES DE COMPTES
        notifications: notifications || [], // NOTIFICATIONS
-       profile: { ...(profile || {}), email: userEmail }, 
+       profile: { ...(profile || {}), id: profile?.id || userId, email: userEmail }, 
        settings: { ...(profile?.settings || {}), theme: loadedTheme },
        customLabels: profile?.custom_labels || {}, mainNote: profile?.settings?.mainNote || ""
      };
@@ -1196,7 +1196,7 @@ export default function App() {
      // --- NOUVEAU : Sauvegarde automatique des graphiques d'analyse Workspace ---
      await upsertInBatches('venture_analytics', data.venture_analytics, 50, a => ({ id: a.id, venture_id: a.venture_id, title: a.title, chart_type: a.chart_type, target_value: a.target_value, show_trend: a.show_trend, data_points: a.data_points }));
 
-     await upsertInBatches('calendar_events', data.calendar_events, 50, e => ({ 
+     await upsertInBatches('calendar_events', (data.calendar_events || []).filter(e => !e.user_id || e.user_id === user.id), 50, e => ({ 
          id: e.id, user_id: e.user_id || user.id, title: e.title, start_time: e.start_time, 
          end_time: e.end_time, color: e.color, recurrence_type: e.recurrence_type,
          recurrence_group_id: e.recurrence_group_id, is_all_day: e.is_all_day,
