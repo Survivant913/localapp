@@ -253,12 +253,29 @@ export default function App() {
    const userEmail = session.user.email?.toLowerCase();
    const userId = session.user.id;
 
-   const calendarChannel = supabase.channel('calendar-sync-master')
+   const hasInvitedEmail = (invitedStr, targetEmail) => {
+     if (!invitedStr || !targetEmail) return false;
+     const cleanTarget = targetEmail.trim().toLowerCase();
+     return invitedStr.split(',').map(s => s.trim().toLowerCase()).includes(cleanTarget);
+   };
+
+   const calendarChannel = supabase.channel('calendar-sync-master', { config: { broadcast: { self: false } } })
+     .on('broadcast', { event: 'calendar_uninvite' }, ({ payload }) => {
+       if (!payload) return;
+       const removed = (payload.removedEmails || []).map(e => e.toLowerCase());
+       if (removed.includes(userEmail)) {
+         const targetIds = (payload.eventIds || [payload.eventId]).map(String);
+         setData(prev => ({
+           ...prev,
+           calendar_events: (prev.calendar_events || []).filter(e => !targetIds.includes(String(e.id)))
+         }));
+       }
+     })
      .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_events' }, (payload) => {
        setData(prev => {
          let currentEvts = [...prev.calendar_events];
          if (payload.eventType === 'INSERT') {
-             const isForMe = payload.new.user_id === userId || (payload.new.invited_email && payload.new.invited_email.toLowerCase().includes(userEmail));
+             const isForMe = payload.new.user_id === userId || hasInvitedEmail(payload.new.invited_email, userEmail);
              if (isForMe && !currentEvts.some(e => String(e.id) === String(payload.new.id))) {
                  const parts = (prev.all_participants || []).filter(p => String(p.event_id) === String(payload.new.id));
                  const myPart = parts.find(p => p.user_email?.toLowerCase() === userEmail);
@@ -271,13 +288,15 @@ export default function App() {
              if (Date.now() - lastUpdate < 3000) return { ...prev }; // Ignorer les updates de la BDD si on vient juste de modifier (anti rubber-banding)
 
              const isOwner = payload.new.user_id === userId;
-             const isInvited = (payload.new.invited_email || "").toLowerCase().includes(userEmail);
+             const isInvited = hasInvitedEmail(payload.new.invited_email, userEmail);
              
              if (isOwner || isInvited) {
                const idx = currentEvts.findIndex(e => String(e.id) === String(payload.new.id));
-               const parts = (prev.all_participants || []).filter(p => String(p.event_id) === String(payload.new.id));
+               const existingEv = idx !== -1 ? currentEvts[idx] : null;
+               const cachedParts = (prev.all_participants || []).filter(p => String(p.event_id) === String(payload.new.id));
+               const parts = existingEv?.participants?.length ? existingEv.participants : cachedParts;
                const myPart = parts.find(p => p.user_email?.toLowerCase() === userEmail);
-               const computedMyStatus = myPart ? myPart.status : (isOwner ? 'accepted' : 'pending');
+               const computedMyStatus = myPart ? myPart.status : (isOwner ? 'accepted' : (existingEv?.my_status || 'pending'));
                
                if (idx !== -1) {
                    currentEvts[idx] = { ...payload.new, participants: parts, my_status: computedMyStatus };
@@ -297,29 +316,39 @@ export default function App() {
      })
      // ÉCOUTE DES RÉPONSES POUR LA DISPARITION INSTANTANÉE DE L'INVITÉ
      .on('postgres_changes', { event: '*', schema: 'public', table: 'event_participants' }, (payload) => {
-        setData(prev => ({
-            ...prev,
-            calendar_events: prev.calendar_events.map(ev => {
-                const targetEventId = payload.new?.event_id || payload.old?.event_id;
-                if (String(ev.id) !== String(targetEventId)) return ev;
-                
-                let newParts = [...(ev.participants || [])];
-                if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-                    const pIdx = newParts.findIndex(p => p.user_email.toLowerCase() === payload.new.user_email.toLowerCase());
-                    if (pIdx !== -1) newParts[pIdx] = payload.new; else newParts.push(payload.new);
-                } else if (payload.eventType === 'DELETE') {
-                    newParts = newParts.filter(p => p.user_email.toLowerCase() !== payload.old.user_email.toLowerCase());
-                }
+        setData(prev => {
+            const targetEventId = payload.new?.event_id || payload.old?.event_id;
+            let nextAllParts = [...(prev.all_participants || [])];
+            if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+                const idx = nextAllParts.findIndex(p => String(p.event_id) === String(targetEventId) && p.user_email?.toLowerCase() === payload.new.user_email?.toLowerCase());
+                if (idx !== -1) nextAllParts[idx] = payload.new; else nextAllParts.push(payload.new);
+            } else if (payload.eventType === 'DELETE') {
+                nextAllParts = nextAllParts.filter(p => !(String(p.event_id) === String(targetEventId) && p.user_email?.toLowerCase() === payload.old.user_email?.toLowerCase()));
+            }
+            return {
+                ...prev,
+                all_participants: nextAllParts,
+                calendar_events: prev.calendar_events.map(ev => {
+                    if (String(ev.id) !== String(targetEventId)) return ev;
+                    
+                    let newParts = [...(ev.participants || [])];
+                    if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+                        const pIdx = newParts.findIndex(p => p.user_email.toLowerCase() === payload.new.user_email.toLowerCase());
+                        if (pIdx !== -1) newParts[pIdx] = payload.new; else newParts.push(payload.new);
+                    } else if (payload.eventType === 'DELETE') {
+                        newParts = newParts.filter(p => p.user_email.toLowerCase() !== payload.old.user_email.toLowerCase());
+                    }
 
-                const myPart = newParts.find(p => p.user_email.toLowerCase() === userEmail);
-                return { 
-                    ...ev, 
-                    participants: newParts, 
-                    my_status: myPart ? myPart.status : (ev.user_id === userId ? 'accepted' : 'pending') 
-                };
-            })
-            // LE .FILTER A ÉTÉ RETIRÉ ICI POUR GARDER EN MÉMOIRE LES REFUS
-        }));
+                    const myPart = newParts.find(p => p.user_email.toLowerCase() === userEmail);
+                    return { 
+                        ...ev, 
+                        participants: newParts, 
+                        my_status: myPart ? myPart.status : (ev.user_id === userId ? 'accepted' : (ev.my_status === 'declined' ? 'declined' : 'pending'))
+                    };
+                })
+                // LE .FILTER A ÉTÉ RETIRÉ ICI POUR GARDER EN MÉMOIRE LES REFUS
+            };
+        });
      })
      .subscribe();
 
@@ -680,11 +709,13 @@ export default function App() {
                 setData(prev => ({ 
                     ...prev, 
                     all_participants: partsRes.data,
-                    calendar_events: eventsRes.data.map(ev => {
-                        const parts = partsRes.data.filter(p => String(p.event_id) === String(ev.id));
-                        const myPart = parts.find(p => p.user_email?.toLowerCase() === session?.user?.email?.toLowerCase());
-                        return { ...ev, participants: parts, my_status: myPart ? myPart.status : (ev.user_id === session?.user?.id ? 'accepted' : 'pending') };
-                    })
+                    calendar_events: eventsRes.data
+                        .filter(ev => ev.user_id === userId || hasInvitedEmail(ev.invited_email, userEmail))
+                        .map(ev => {
+                            const parts = partsRes.data.filter(p => String(p.event_id) === String(ev.id));
+                            const myPart = parts.find(p => p.user_email?.toLowerCase() === userEmail);
+                            return { ...ev, participants: parts, my_status: myPart ? myPart.status : (ev.user_id === userId ? 'accepted' : 'pending') };
+                        })
                 }));
             }
         })
@@ -1047,7 +1078,10 @@ export default function App() {
            return h;
        }),
 
-       calendar_events: (calendar_events || []).map(ev => {
+       all_participants: all_participants || [],
+       calendar_events: (calendar_events || [])
+          .filter(ev => ev.user_id === userId || (ev.invited_email || '').split(',').map(s => s.trim().toLowerCase()).includes(userEmail.toLowerCase()))
+          .map(ev => {
           const parts = (all_participants || []).filter(p => String(p.event_id) === String(ev.id));
           const myPart = parts.find(p => p.user_email.toLowerCase() === userEmail.toLowerCase());
           return { ...ev, participants: parts, my_status: myPart ? myPart.status : (ev.user_id === userId ? 'accepted' : 'pending') };

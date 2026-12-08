@@ -89,10 +89,16 @@ export default function PlanningManager({ data, updateData }) {
 
     const isEventOwner = (evt) => Boolean(evt && currentUserId && evt.user_id === currentUserId);
 
+    const hasInvitedEmail = (invitedStr, targetEmail) => {
+        if (!invitedStr || !targetEmail) return false;
+        const cleanTarget = targetEmail.trim().toLowerCase();
+        return invitedStr.split(',').map(s => s.trim().toLowerCase()).includes(cleanTarget);
+    };
+
     const isPendingInviteForMe = (evt) => {
         if (!evt || isEventOwner(evt)) return false;
         const st = evt.my_status || evt.status;
-        return st === 'pending' && (evt.invited_email || '').toLowerCase().includes(currentUserEmail);
+        return st === 'pending' && hasInvitedEmail(evt.invited_email, currentUserEmail);
     };
 
     const visibleEvents = events.filter(e => {
@@ -155,6 +161,16 @@ export default function PlanningManager({ data, updateData }) {
         const currentEmails = (evt.invited_email || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
         const newEmailString = currentEmails.filter(e => e !== cleanTarget).join(', ');
 
+        const { error: evErr } = await supabase
+            .from('calendar_events')
+            .update({ invited_email: newEmailString })
+            .eq('id', evt.id);
+
+        if (evErr) {
+            alert(`Erreur : ${evErr.message}`);
+            return;
+        }
+
         const { error } = await supabase
             .from('event_participants')
             .delete()
@@ -164,6 +180,12 @@ export default function PlanningManager({ data, updateData }) {
             alert(`Erreur : ${error.message}`);
             return;
         }
+
+        supabase.channel('calendar-sync-master').send({
+            type: 'broadcast',
+            event: 'calendar_uninvite',
+            payload: { eventIds: [evt.id], removedEmails: [cleanTarget] },
+        });
 
         updateData(prev => ({
             ...prev,
@@ -176,12 +198,7 @@ export default function PlanningManager({ data, updateData }) {
                     }
                     : ev
             ),
-        }), {
-            table: 'calendar_events',
-            id: evt.id,
-            action: 'update',
-            data: { invited_email: newEmailString },
-        });
+        }));
 
         if (selectedEvent) {
             setSelectedEvent(prev => prev ? ({
@@ -622,6 +639,11 @@ export default function PlanningManager({ data, updateData }) {
             }
             if (removedEmails.length > 0) {
                 await supabase.from('event_participants').delete().eq('event_id', targetId).in('user_email', removedEmails);
+                supabase.channel('calendar-sync-master').send({
+                    type: 'broadcast',
+                    event: 'calendar_uninvite',
+                    payload: { eventIds: [targetId], removedEmails },
+                });
             }
         }
 
