@@ -97,7 +97,17 @@ const getDescendantFolderIds = (rootId, folders) => {
     return ids;
 };
 
-export default function JournalManager({ data, updateData, currentUserEmail }) {
+const getRootFolder = (folderId, folders) => {
+    let curr = folders.find(f => String(f.id) === String(folderId));
+    let safety = 0;
+    while (curr && curr.parent_id && safety < 20) {
+        curr = folders.find(f => String(f.id) === String(curr.parent_id));
+        safety++;
+    }
+    return curr || null;
+};
+
+export default function JournalManager({ data, updateData, currentUserEmail, resyncJournal, onJournalSync }) {
     const ownerId = data?.profile?.id;
     const cleanEmail = (currentUserEmail || '').trim().toLowerCase();
 
@@ -120,6 +130,7 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
     const [isLoading, setIsLoading] = useState(true);
     const [saveState, setSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
     const [copiedPageId, setCopiedPageId] = useState(null);
+    const [accessNotice, setAccessNotice] = useState(null);
 
     // Modales propres (remplace prompt())
     const [folderModal, setFolderModal] = useState(null); // { mode: 'create-root' | 'create-sub' | 'rename', folder?: obj, initialName: string }
@@ -136,9 +147,11 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
 
     // Refs synchro & flush sauvegarde
     const saveTimeoutRef = useRef(null);
-    const dirtyPageRef = useRef(null); // { id, title, content }
+    const dirtyPageRef = useRef(null); // { id, folderId, title, content }
     const recentLocalIdsRef = useRef(new Map()); // string(id) -> timestamp
     const copyTimerRef = useRef(null);
+    const suppressNoticeRef = useRef(false);
+    const lastVisibilitySyncRef = useRef(0);
 
     const markRecentLocalId = (id) => {
         recentLocalIdsRef.current.set(String(id), Date.now());
@@ -180,36 +193,37 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
 
         setSaveState('saving');
         const now = new Date().toISOString();
-        const { error } = await supabase
+        let query = supabase
             .from('journal_pages')
             .update({ title: pending.title, content: pending.content, updated_at: now })
             .eq('id', pending.id);
 
+        if (pending.folderId !== null && pending.folderId !== undefined) {
+            query = query.eq('folder_id', pending.folderId);
+        } else {
+            query = query.is('folder_id', null);
+        }
+
+        const { data: updatedRows, error } = await query.select('id, folder_id');
+
         if (error) {
             console.error('Erreur sauvegarde page Carnet:', error);
             setSaveState('error');
-        } else {
-            setAllPages(prev => prev.map(p => (p.id === pending.id ? { ...p, updated_at: now } : p)));
-            setSaveState('saved');
+            return;
         }
+
+        if (!updatedRows || updatedRows.length === 0) {
+            // La page a été déplacée dans un autre dossier ou supprimée pendant la saisie
+            setSaveState('idle');
+            await resyncJournal?.();
+            return;
+        }
+
+        setAllPages(prev => prev.map(p => (p.id === pending.id ? { ...p, updated_at: now } : p)));
+        setSaveState('saved');
     };
 
-    // Éjection automatique si perte d'accès (suppression de partage en direct)
-    useEffect(() => {
-        if (activeNotebookId && !hasAccessToItem({ id: activeNotebookId })) {
-            setActiveNotebookId(null);
-            setCurrentFolderId(null);
-            setActivePageId(null);
-        }
-        if (activePageId) {
-            const page = allPages.find(p => p.id === activePageId);
-            if (page && !hasAccessToItem(page)) {
-                setActivePageId(null);
-            }
-        }
-    }, [data?.journal_shares, allPages, allFolders, activeNotebookId, activePageId, ownerId, cleanEmail]);
-
-    // Chargement initial + cleanup
+    // Chargement initial + resync au retour focus/onglet + cleanup
     useEffect(() => {
         let isMounted = true;
         const fetchData = async () => {
@@ -230,8 +244,19 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
         };
         fetchData();
 
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible' && Date.now() - lastVisibilitySyncRef.current > 2000) {
+                lastVisibilitySyncRef.current = Date.now();
+                resyncJournal?.();
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('focus', handleVisibility);
+
         return () => {
             isMounted = false;
+            document.removeEventListener('visibilitychange', handleVisibility);
+            window.removeEventListener('focus', handleVisibility);
             flushPendingSave();
             if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
         };
@@ -313,29 +338,31 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
         return () => channel.close();
     }, []);
 
-    // Réconciliation temps réel avec App.jsx sans écraser les frappes ou créations locales récentes
+    // Réconciliation temps réel atomique (dossiers + pages) avec App.jsx sans écraser les frappes en cours
     useEffect(() => {
+        if (!data?.journal_folders && !data?.journal_pages) return;
+        const now = Date.now();
+
         if (data?.journal_folders) {
             setAllFolders(prev => {
-                const now = Date.now();
                 const incomingMap = new Map(data.journal_folders.map(f => [String(f.id), f]));
+                incomingMap.forEach((_, k) => recentLocalIdsRef.current.delete(k));
                 const keptLocal = prev.filter(f => {
                     if (incomingMap.has(String(f.id))) return false;
                     const ts = recentLocalIdsRef.current.get(String(f.id));
-                    return ts && now - ts < 6000;
+                    return ts && now - ts < 5000;
                 });
                 return [...data.journal_folders, ...keptLocal];
             });
         }
-    }, [data?.journal_folders]);
 
-    useEffect(() => {
         if (data?.journal_pages) {
             setAllPages(prev => {
-                const now = Date.now();
                 const incomingMap = new Map(data.journal_pages.map(p => [String(p.id), p]));
+                incomingMap.forEach((_, k) => recentLocalIdsRef.current.delete(k));
                 const mergedIncoming = data.journal_pages.map(dp => {
                     if (dirtyPageRef.current && String(dirtyPageRef.current.id) === String(dp.id)) {
+                        // On garde le folder_id du serveur (pour détecter un déplacement), tout en préservant titre/contenu tapés
                         return { ...dp, title: dirtyPageRef.current.title, content: dirtyPageRef.current.content };
                     }
                     return dp;
@@ -343,12 +370,12 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                 const keptLocal = prev.filter(p => {
                     if (incomingMap.has(String(p.id))) return false;
                     const ts = recentLocalIdsRef.current.get(String(p.id));
-                    return ts && now - ts < 6000;
+                    return ts && now - ts < 5000;
                 });
                 return [...mergedIncoming, ...keptLocal];
             });
         }
-    }, [data?.journal_pages]);
+    }, [data?.journal_folders, data?.journal_pages]);
 
     // Breadcrumbs calculés proprement
     const breadcrumbs = useMemo(() => {
@@ -368,36 +395,29 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
     const openPageDirectly = async (page) => {
         if (!page) return;
         await flushPendingSave();
-        let root = allFolders.find(f => String(f.id) === String(page.folder_id));
-        let safety = 0;
-        while (root && root.parent_id && safety < 20) {
-            root = allFolders.find(f => String(f.id) === String(root.parent_id));
-            safety++;
-        }
+        const root = getRootFolder(page.folder_id, allFolders);
         if (root) setActiveNotebookId(root.id);
         setCurrentFolderId(page.folder_id);
         setActivePageId(page.id);
         setSidebarSearch('');
+        setAccessNotice(null);
     };
 
     const navigateToFolder = async (folderId) => {
         await flushPendingSave();
-        let root = allFolders.find(f => String(f.id) === String(folderId));
-        let safety = 0;
-        while (root && root.parent_id && safety < 20) {
-            root = allFolders.find(f => String(f.id) === String(root.parent_id));
-            safety++;
-        }
+        const root = getRootFolder(folderId, allFolders);
         if (root) setActiveNotebookId(root.id);
         setCurrentFolderId(folderId);
         setActivePageId(null);
         setSidebarSearch('');
+        setAccessNotice(null);
     };
 
     const selectPage = async (pageId) => {
         if (pageId === activePageId) return;
         await flushPendingSave();
         setActivePageId(pageId);
+        setAccessNotice(null);
     };
 
     const navigateUp = async () => {
@@ -418,8 +438,10 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
     const handleEditorUpdate = (title, content) => {
         if (!activePageId) return;
         const now = new Date().toISOString();
+        const currentPageObj = allPages.find(p => p.id === activePageId);
+        const expectedFolderId = currentPageObj?.folder_id ?? currentFolderId;
         setAllPages(prev => prev.map(p => (p.id === activePageId ? { ...p, title, content, updated_at: now } : p)));
-        dirtyPageRef.current = { id: activePageId, title, content };
+        dirtyPageRef.current = { id: activePageId, folderId: expectedFolderId, title, content };
         setSaveState('saving');
 
         if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
@@ -455,6 +477,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                     .eq('id', targetId);
                 if (error) throw error;
                 setAllFolders(prev => prev.map(f => (f.id === targetId ? { ...f, name: cleanName } : f)));
+                onJournalSync?.({ kind: 'folder_renamed', folderId: targetId });
+                resyncJournal?.();
             } else {
                 const { data: authData, error: authErr } = await supabase.auth.getUser();
                 if (authErr || !authData?.user) throw new Error('Session expirée');
@@ -474,6 +498,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                         setActiveNotebookId(created[0].id);
                         setCurrentFolderId(created[0].id);
                     }
+                    onJournalSync?.({ kind: 'folder_created', folderId: created[0].id });
+                    resyncJournal?.();
                 }
             }
             setFolderModal(null);
@@ -510,6 +536,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
             if (created && created.length > 0) {
                 setAllPages(prev => (prev.some(p => p.id === created[0].id) ? prev : [created[0], ...prev]));
                 setActivePageId(created[0].id);
+                onJournalSync?.({ kind: 'page_created', pageId: created[0].id, folderId: targetFolder });
+                resyncJournal?.();
             }
         } catch (err) {
             console.error('Erreur création page:', err);
@@ -542,6 +570,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
             if (created && created.length > 0) {
                 setAllPages(prev => [created[0], ...prev]);
                 setActivePageId(created[0].id);
+                onJournalSync?.({ kind: 'page_created', pageId: created[0].id, folderId: page.folder_id });
+                resyncJournal?.();
             }
         } catch (err) {
             console.error('Erreur duplication page:', err);
@@ -549,24 +579,52 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
         }
     };
 
+    const canMovePageToFolder = (page, destinationFolderId) => {
+        if (!page || !destinationFolderId) return false;
+        const sourceRoot = getRootFolder(page.folder_id, allFolders);
+        const destRoot = getRootFolder(destinationFolderId, allFolders);
+        if (!sourceRoot || !destRoot) return false;
+
+        const isSourceOwner = Boolean(ownerId && sourceRoot.user_id === ownerId);
+        if (isSourceOwner) {
+            return Boolean(ownerId && destRoot.user_id === ownerId);
+        }
+        // Un invité ne peut déplacer que dans les dossiers du même carnet partagé
+        return String(sourceRoot.id) === String(destRoot.id);
+    };
+
     const movePageToFolder = async (page, destinationFolderId) => {
         if (!page || !destinationFolderId || String(page.folder_id) === String(destinationFolderId)) {
             setMoveModalPage(null);
             return;
         }
+        if (!canMovePageToFolder(page, destinationFolderId)) {
+            alert("Action non autorisée : vous ne pouvez pas déplacer ce document en dehors de son carnet d'origine.");
+            return;
+        }
         await flushPendingSave();
         const now = new Date().toISOString();
-        const { error } = await supabase
+        const { data: updatedRows, error } = await supabase
             .from('journal_pages')
             .update({ folder_id: destinationFolderId, updated_at: now })
-            .eq('id', page.id);
+            .eq('id', page.id)
+            .select('id, folder_id');
         if (error) {
             alert('Déplacement impossible : ' + error.message);
             return;
         }
+        if (!updatedRows || updatedRows.length === 0) {
+            alert('Ce document ne peut plus être déplacé (permissions ou suppression récente).');
+            await resyncJournal?.();
+            setMoveModalPage(null);
+            return;
+        }
+        const fromFolderId = page.folder_id;
         setAllPages(prev => prev.map(p => (p.id === page.id ? { ...p, folder_id: destinationFolderId, updated_at: now } : p)));
         setMoveModalPage(null);
         await openPageDirectly({ ...page, folder_id: destinationFolderId });
+        await onJournalSync?.({ kind: 'page_moved', pageId: page.id, fromFolderId, toFolderId: destinationFolderId });
+        await resyncJournal?.();
     };
 
     const deleteItem = async (id, type) => {
@@ -587,6 +645,7 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                 : 'Supprimer définitivement ce dossier et tout son contenu ?';
 
         if (!window.confirm(confirmMsg)) return;
+        suppressNoticeRef.current = true;
 
         try {
             if (type === 'page') {
@@ -595,10 +654,23 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                     dirtyPageRef.current = null;
                 }
                 await supabase.from('journal_favorites').delete().eq('page_id', id);
-                const { error } = await supabase.from('journal_pages').delete().eq('id', id);
+                let delQuery = supabase.from('journal_pages').delete().eq('id', id);
+                if (itemToDelete.folder_id !== null && itemToDelete.folder_id !== undefined) {
+                    delQuery = delQuery.eq('folder_id', itemToDelete.folder_id);
+                } else {
+                    delQuery = delQuery.is('folder_id', null);
+                }
+                const { data: deletedRows, error } = await delQuery.select('id');
                 if (error) throw error;
+                if (!deletedRows || deletedRows.length === 0) {
+                    await resyncJournal?.();
+                    setAccessNotice("Ce document a été déplacé ou supprimé avant votre action.");
+                    return;
+                }
                 setAllPages(prev => prev.filter(p => p.id !== id));
                 if (activePageId === id) setActivePageId(null);
+                onJournalSync?.({ kind: 'page_deleted', pageId: id });
+                resyncJournal?.();
             } else if (isLeavingShare) {
                 const { error } = await supabase.from('journal_shares').delete().eq('id', shareToRemove.id);
                 if (error) throw error;
@@ -610,6 +682,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                     setCurrentFolderId(null);
                     setActivePageId(null);
                 }
+                onJournalSync?.({ kind: 'share_left', folderId: id });
+                resyncJournal?.();
             } else {
                 const idsToDelete = getDescendantFolderIds(id, allFolders);
                 const pageIds = allPages.filter(p => idsToDelete.includes(p.folder_id)).map(p => p.id);
@@ -637,8 +711,11 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                     }
                     setActivePageId(null);
                 }
+                onJournalSync?.({ kind: 'folder_deleted', folderId: id });
+                resyncJournal?.();
             }
         } catch (err) {
+            suppressNoticeRef.current = false;
             console.error('Erreur suppression Carnet:', err);
             alert('Suppression impossible : ' + (err.message || 'Permission refusée'));
         }
@@ -681,6 +758,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
             if (error) throw error;
             if (created && created.length > 0) setFolderShares(prev => [...prev, created[0]]);
             setShareEmailInput('');
+            onJournalSync?.({ kind: 'share_added', folderId: shareModalFolder.id });
+            resyncJournal?.();
         } catch (err) {
             console.error('Erreur partage:', err);
             alert('Erreur lors du partage : ' + (err.message || 'Vérifiez vos permissions.'));
@@ -695,6 +774,8 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
             const { error } = await supabase.from('journal_shares').delete().eq('id', shareId);
             if (error) throw error;
             setFolderShares(prev => prev.filter(s => s.id !== shareId));
+            onJournalSync?.({ kind: 'share_removed', folderId: shareModalFolder?.id });
+            resyncJournal?.();
         } catch (err) {
             console.error('Erreur suppression partage:', err);
             alert('Retrait impossible.');
@@ -808,6 +889,50 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
     const favoritePages = useMemo(() => accessiblePages.filter(p => isPageFavorite(p.id)), [accessiblePages, data?.journal_favorites]);
 
     const activePage = accessiblePages.find(p => p.id === activePageId) || null;
+
+    // Éjection immédiate si perte d'accès / déplacement vers un dossier privé, et suivi de déplacement interne
+    useEffect(() => {
+        if (isLoading) return;
+
+        if (activeNotebookId && !accessibleFolders.some(f => String(f.id) === String(activeNotebookId))) {
+            if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+            dirtyPageRef.current = null;
+            setActiveNotebookId(null);
+            setCurrentFolderId(null);
+            setActivePageId(null);
+            setMoveModalPage(null);
+            if (!suppressNoticeRef.current) {
+                setAccessNotice("Vous n'avez plus accès à ce carnet partagé.");
+            }
+            suppressNoticeRef.current = false;
+            return;
+        }
+
+        if (activePageId) {
+            const liveActivePage = accessiblePages.find(p => String(p.id) === String(activePageId));
+            if (!liveActivePage) {
+                if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+                dirtyPageRef.current = null;
+                setActivePageId(null);
+                setMoveModalPage(curr => (curr && String(curr.id) === String(activePageId) ? null : curr));
+                if (!suppressNoticeRef.current) {
+                    setAccessNotice("Ce document a été déplacé vers un dossier privé ou supprimé.");
+                }
+                suppressNoticeRef.current = false;
+            } else if (String(liveActivePage.folder_id) !== String(currentFolderId)) {
+                const nextRoot = getRootFolder(liveActivePage.folder_id, accessibleFolders);
+                if (nextRoot) setActiveNotebookId(nextRoot.id);
+                setCurrentFolderId(liveActivePage.folder_id);
+            }
+        } else if (currentFolderId && !accessibleFolders.some(f => String(f.id) === String(currentFolderId))) {
+            setCurrentFolderId(activeNotebookId || null);
+        }
+
+        if (moveModalPage && !accessiblePages.some(p => String(p.id) === String(moveModalPage.id))) {
+            setMoveModalPage(null);
+        }
+        suppressNoticeRef.current = false;
+    }, [isLoading, accessibleFolders, accessiblePages, activeNotebookId, currentFolderId, activePageId, moveModalPage]);
     const activeMetrics = useMemo(() => {
         if (!activePage) return { words: 0, chars: 0, readMin: 0 };
         const txt = stripHtml(activePage.content);
@@ -944,6 +1069,13 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
 
     const renderMoveModal = () => {
         if (!moveModalPage) return null;
+        const sourceRoot = getRootFolder(moveModalPage.folder_id, accessibleFolders);
+        const isSourceOwner = Boolean(sourceRoot && ownerId && sourceRoot.user_id === ownerId);
+        const sourceIsShared = Boolean(
+            sourceRoot && (data?.journal_shares || []).some(s => String(s.folder_id) === String(sourceRoot.id))
+        );
+        const allowedDestinations = moveDestinations.filter(dest => canMovePageToFolder(moveModalPage, dest.id));
+
         return (
             <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setMoveModalPage(null)}>
                 <div
@@ -956,25 +1088,49 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                         </h3>
                         <button onClick={() => setMoveModalPage(null)} className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
                     </div>
+
+                    <div className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-500">
+                        {!isSourceOwner
+                            ? "Carnet partagé : réorganisation limitée aux dossiers de ce carnet."
+                            : sourceIsShared
+                                ? "Déplacer ce document hors de ce carnet partagé retirera immédiatement l'accès aux invités."
+                                : "Déplacer vers un carnet partagé rendra ce document accessible à ses collaborateurs."}
+                    </div>
+
                     <div className="max-h-72 overflow-y-auto space-y-1 custom-scrollbar">
-                        {moveDestinations.map(dest => {
-                            const isCurrent = String(dest.id) === String(moveModalPage.folder_id);
-                            return (
-                                <button
-                                    key={dest.id}
-                                    disabled={isCurrent}
-                                    onClick={() => movePageToFolder(moveModalPage, dest.id)}
-                                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left text-xs border transition-colors ${isCurrent ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700 text-zinc-400 cursor-default' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-800 dark:text-zinc-200'}`}
-                                    style={{ paddingLeft: `${12 + dest.depth * 18}px` }}
-                                >
-                                    <span className="flex items-center gap-2 truncate">
-                                        {dest.depth === 0 ? <Book size={13} /> : <Folder size={13} />}
-                                        <span className="truncate font-medium">{dest.name}</span>
-                                    </span>
-                                    {isCurrent && <span className="text-[10px] font-mono text-zinc-400">ACTUEL</span>}
-                                </button>
-                            );
-                        })}
+                        {allowedDestinations.length === 0 ? (
+                            <p className="text-xs font-mono text-zinc-400 py-4 text-center">Aucun autre dossier disponible dans ce périmètre.</p>
+                        ) : (
+                            allowedDestinations.map(dest => {
+                                const isCurrent = String(dest.id) === String(moveModalPage.folder_id);
+                                const destRoot = getRootFolder(dest.id, accessibleFolders);
+                                const destIsShared = Boolean(
+                                    destRoot && (data?.journal_shares || []).some(s => String(s.folder_id) === String(destRoot.id))
+                                );
+                                return (
+                                    <button
+                                        key={dest.id}
+                                        disabled={isCurrent}
+                                        onClick={() => movePageToFolder(moveModalPage, dest.id)}
+                                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-xs border transition-colors ${isCurrent ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700 text-zinc-400 cursor-default' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-800 dark:text-zinc-200'}`}
+                                        style={{ paddingLeft: `${12 + dest.depth * 18}px` }}
+                                    >
+                                        <span className="flex items-center gap-2 truncate min-w-0">
+                                            {dest.depth === 0 ? <Book size={13} /> : <Folder size={13} />}
+                                            <span className="truncate font-medium">{dest.name}</span>
+                                        </span>
+                                        <span className="flex items-center gap-1.5 shrink-0">
+                                            {dest.depth === 0 && (
+                                                <span className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${destIsShared ? 'border-amber-500/30 text-amber-500' : 'border-zinc-300 dark:border-zinc-700 text-zinc-400'}`}>
+                                                    {destIsShared ? 'Partagé' : 'Privé'}
+                                                </span>
+                                            )}
+                                            {isCurrent && <span className="text-[10px] font-mono text-zinc-400">ACTUEL</span>}
+                                        </span>
+                                    </button>
+                                );
+                            })
+                        )}
                     </div>
                 </div>
             </div>
@@ -1012,6 +1168,12 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
         return (
             <div className="h-full w-full bg-zinc-50 dark:bg-[#09090b] p-6 md:p-8 overflow-y-auto custom-scrollbar">
                 <div className="max-w-6xl mx-auto space-y-6">
+                    {accessNotice && (
+                        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-mono">
+                            <span className="flex items-center gap-2"><AlertCircle size={14} /> {accessNotice}</span>
+                            <button onClick={() => setAccessNotice(null)} className="hover:opacity-70"><X size={14} /></button>
+                        </div>
+                    )}
                     {/* HEADER BRUT */}
                     <div className="flex flex-wrap justify-between items-center gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
                         <div>
@@ -1271,7 +1433,7 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                         <div className="font-bold text-sm text-zinc-900 dark:text-white truncate flex-1">
                             {sq ? `Résultats (${displayedPages.length + displayedFolders.length})` : (currentFolder?.name || 'Dossier')}
                         </div>
-                        {currentFolder && !sq && (
+                        {currentFolder && !sq && ((ownerId && currentFolder.user_id === ownerId) || isNotebookOwner) && (
                             <button
                                 onClick={(e) => openRenameFolderModal(currentFolder, e)}
                                 className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
@@ -1345,27 +1507,34 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
                     )}
 
                     {/* Dossiers */}
-                    {displayedFolders.map(folder => (
-                        <div
-                            key={folder.id}
-                            onClick={() => navigateToFolder(folder.id)}
-                            className="group flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200 transition-colors"
-                        >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                                <Folder size={15} className="text-zinc-500 shrink-0" />
-                                <span className="truncate text-xs font-semibold">{folder.name}</span>
+                    {displayedFolders.map(folder => {
+                        const canManageFolder = (ownerId && folder.user_id === ownerId) || isNotebookOwner;
+                        return (
+                            <div
+                                key={folder.id}
+                                onClick={() => navigateToFolder(folder.id)}
+                                className="group flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200 transition-colors"
+                            >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <Folder size={15} className="text-zinc-500 shrink-0" />
+                                    <span className="truncate text-xs font-semibold">{folder.name}</span>
+                                </div>
+                                <div className="flex items-center gap-0.5 opacity-60 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                                    {canManageFolder && (
+                                        <button onClick={(e) => openRenameFolderModal(folder, e)} className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white" title="Renommer">
+                                            <Edit2 size={11} />
+                                        </button>
+                                    )}
+                                    {canManageFolder && (
+                                        <button onClick={(e) => { e.stopPropagation(); deleteItem(folder.id, 'folder'); }} className="p-1 text-zinc-400 hover:text-rose-500" title="Supprimer">
+                                            <Trash2 size={11} />
+                                        </button>
+                                    )}
+                                    <ChevronRight size={13} className="text-zinc-400" />
+                                </div>
                             </div>
-                            <div className="flex items-center gap-0.5 opacity-60 sm:opacity-0 group-hover:opacity-100 transition-opacity">
-                                <button onClick={(e) => openRenameFolderModal(folder, e)} className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white" title="Renommer">
-                                    <Edit2 size={11} />
-                                </button>
-                                <button onClick={(e) => { e.stopPropagation(); deleteItem(folder.id, 'folder'); }} className="p-1 text-zinc-400 hover:text-rose-500" title="Supprimer">
-                                    <Trash2 size={11} />
-                                </button>
-                                <ChevronRight size={13} className="text-zinc-400" />
-                            </div>
-                        </div>
-                    ))}
+                        );
+                    })}
 
                     {/* En-tête tri documents */}
                     {displayedPages.length > 0 && (
@@ -1443,6 +1612,12 @@ export default function JournalManager({ data, updateData, currentUserEmail }) {
 
             {/* ZONE CONTENU PRINCIPAL */}
             <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-[#09090b] relative min-w-0">
+                {accessNotice && !isZenMode && (
+                    <div className="mx-6 mt-4 flex items-center justify-between gap-3 px-4 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-mono shrink-0">
+                        <span className="flex items-center gap-2"><AlertCircle size={14} /> {accessNotice}</span>
+                        <button onClick={() => setAccessNotice(null)} className="hover:opacity-70"><X size={14} /></button>
+                    </div>
+                )}
                 {activePage ? (
                     <ErrorBoundary>
                         <div className="flex-1 min-h-0 flex flex-col">

@@ -31,18 +31,19 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         let currFolderId = itemId;
         if (isPage) {
             const page = (data.journal_pages || []).find(p => String(p.id) === String(itemId));
-            if (!page) return false;
+            if (!page || page.folder_id == null) return false;
             currFolderId = page.folder_id;
         }
         let currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolderId));
         let safety = 0;
-        while (currFolder && safety < 10) {
-            if (currFolder.user_id === data.profile?.id) return true;
+        while (currFolder && safety < 20) {
+            if (data.profile?.id && currFolder.user_id === data.profile.id) return true;
             const isShared = (data.journal_shares || []).some(s => 
                 String(s.folder_id) === String(currFolder.id) && 
-                s.user_email?.toLowerCase() === data.profile?.email?.toLowerCase()
+                s.user_email?.trim().toLowerCase() === data.profile?.email?.trim().toLowerCase()
             );
             if (isShared) return true;
+            if (!currFolder.parent_id) break;
             currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolder.parent_id));
             safety++;
         }

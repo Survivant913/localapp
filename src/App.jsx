@@ -92,6 +92,7 @@ export default function App() {
  const [notifMessage, setNotifMessage] = useState(null);
  const isLoaded = useRef(false);
  const budgetChannelRef = useRef(null);
+ const journalChannelRef = useRef(null);
  const loadSuccess = useRef(false); // --- SÉCURITÉ ANTI-EFFACEMENT ---
  
  // --- AJOUT 2 : ÉTATS POUR SON ET COMPTEUR ---
@@ -395,11 +396,46 @@ export default function App() {
    return () => { supabase.removeChannel(calendarChannel); };
  }, [session]);
 
+ const resyncJournalState = async () => {
+    try {
+        const [foldersRes, pagesRes, sharesRes, favsRes] = await Promise.all([
+            supabase.from('journal_folders').select('*'),
+            supabase.from('journal_pages').select('*'),
+            supabase.from('journal_shares').select('*'),
+            supabase.from('journal_favorites').select('*')
+        ]);
+        setData(prev => ({
+            ...prev,
+            ...(foldersRes.data ? { journal_folders: foldersRes.data } : {}),
+            ...(pagesRes.data ? { journal_pages: pagesRes.data } : {}),
+            ...(sharesRes.data ? { journal_shares: sharesRes.data } : {}),
+            ...(favsRes.data ? { journal_favorites: favsRes.data } : {})
+        }));
+    } catch (err) {
+        console.error('Erreur resync Carnet:', err);
+    }
+ };
+
+ const broadcastJournalSync = async (payload = {}) => {
+    try {
+        await journalChannelRef.current?.send({
+            type: 'broadcast',
+            event: 'journal_sync',
+            payload
+        });
+    } catch (err) {
+        console.error('Erreur broadcast Carnet:', err);
+    }
+ };
+
  // --- GREFFE : ÉCOUTEUR TEMPS RÉEL JOURNAL (COLLABORATION) ---
  useEffect(() => {
     if (!session || !session.user) return;
 
-    const journalChannel = supabase.channel('journal-sync-master')
+    const journalChannel = supabase.channel('journal-sync-master', { config: { broadcast: { ack: false, self: false } } })
+        .on('broadcast', { event: 'journal_sync' }, () => {
+            resyncJournalState();
+        })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_pages' }, (payload) => {
             setData(prev => {
                 let currentPages = [...prev.journal_pages];
@@ -432,20 +468,8 @@ export default function App() {
                 return { ...prev, journal_folders: currentFolders };
             });
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_shares' }, async (payload) => {
-            const [foldersRes, pagesRes, sharesRes] = await Promise.all([
-                supabase.from('journal_folders').select('*'),
-                supabase.from('journal_pages').select('*'),
-                supabase.from('journal_shares').select('*')
-            ]);
-            if (foldersRes.data && pagesRes.data && sharesRes.data) {
-                setData(prev => ({ 
-                    ...prev, 
-                    journal_folders: foldersRes.data,
-                    journal_pages: pagesRes.data,
-                    journal_shares: sharesRes.data 
-                }));
-            }
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_shares' }, async () => {
+            await resyncJournalState();
         })
         // --- NOUVEAU : TEMPS RÉEL FAVORIS PERSONNELS ---
         .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_favorites' }, (payload) => {
@@ -460,6 +484,8 @@ export default function App() {
             });
         })
         .subscribe();
+
+    journalChannelRef.current = journalChannel;
 
     // --- NOUVEAU: COUTEUR GLOBAL BUDGET AVEC BROADCAST ---
     const budgetChannel = supabase.channel('budget-sync-master', { config: { broadcast: { ack: true, self: false } } })
@@ -745,6 +771,7 @@ export default function App() {
     budgetChannelRef.current = budgetChannel;
 
     return () => { 
+        journalChannelRef.current = null;
         supabase.removeChannel(journalChannel); 
         supabase.removeChannel(budgetChannel);
         supabase.removeChannel(ventureChannel);
@@ -1317,7 +1344,7 @@ export default function App() {
      case 'notes': return <NotesManager data={data} updateData={updateData} />;
      case 'todo': return <TodoList data={data} updateData={updateData} />;
      case 'goals': return <GoalsManager data={data} updateData={updateData} />;
-     case 'journal': return <JournalManager data={data} updateData={updateData} currentUserEmail={session?.user?.email} />;
+     case 'journal': return <JournalManager data={data} updateData={updateData} currentUserEmail={session?.user?.email} resyncJournal={resyncJournalState} onJournalSync={broadcastJournalSync} />;
      case 'habits': return <HabitTracker data={data} updateData={updateData} />;
      case 'chat': return <ChatManager user={session.user} />; 
      case 'clients': return <ClientHub data={data} updateData={updateData} />;
