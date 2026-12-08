@@ -5,13 +5,14 @@ import { fr } from 'date-fns/locale';
 export default function NotificationCenter({ notifications, onClose, onClearAll, onMarkAllRead, onMarkRead, navigateTo }) {
     
     const getIconForType = (type) => {
-        if (type.includes('agenda') || type.includes('calendar')) return <Calendar size={18} className="text-emerald-500" />;
-        if (type.includes('chat') || type.includes('message')) return <MessageSquare size={18} className="text-blue-500" />;
-        if (type.includes('workspace')) return <Box size={18} className="text-indigo-500" />;
-        if (type.includes('projet') || type.includes('project')) return <FolderKanban size={18} className="text-purple-500" />;
-        if (type.includes('journal') || type.includes('carnet')) return <Book size={18} className="text-amber-500" />;
-        if (type.includes('todo') || type.includes('tache')) return <CheckSquare size={18} className="text-cyan-500" />;
-        if (type.includes('budget') || type.includes('finance')) return <Wallet size={18} className="text-rose-500" />;
+        const t = (type || '').toLowerCase();
+        if (t.includes('agenda') || t.includes('calendar')) return <Calendar size={18} className="text-emerald-500" />;
+        if (t.includes('chat') || t.includes('message')) return <MessageSquare size={18} className="text-blue-500" />;
+        if (t.includes('workspace')) return <Box size={18} className="text-indigo-500" />;
+        if (t.includes('projet') || t.includes('project')) return <FolderKanban size={18} className="text-purple-500" />;
+        if (t.includes('journal') || t.includes('carnet')) return <Book size={18} className="text-amber-500" />;
+        if (t.includes('todo') || t.includes('tache')) return <CheckSquare size={18} className="text-cyan-500" />;
+        if (t.includes('budget') || t.includes('finance')) return <Wallet size={18} className="text-rose-500" />;
         return <Bell size={18} className="text-slate-500" />;
     };
 

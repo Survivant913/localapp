@@ -110,6 +110,12 @@ export default function PlanningManager({ data, updateData }) {
 
     const isItemAllDay = (item) => Boolean(item?.data?.is_all_day);
 
+    const safeFormatDate = (isoStr, fmtStr) => {
+        if (!isoStr || typeof isoStr !== 'string') return '';
+        const d = parseISO(isoStr);
+        return isValid(d) ? format(d, fmtStr, { locale: fr }) : '';
+    };
+
     const handleInvitation = async (evt, newStatus, applyToSeries = false) => {
         if (!currentUserEmail) return;
 
@@ -860,7 +866,7 @@ export default function PlanningManager({ data, updateData }) {
                             <div className="flex items-center gap-2 text-amber-500 font-mono font-bold">
                                 <Bell size={14} />
                                 <span>
-                                    Invitation en attente : {pendingInvites[0].title} ({format(parseISO(pendingInvites[0].start_time), 'd MMM HH:mm', { locale: fr })}) — de {pendingInvites[0].organizer_email || 'collaborateur'}
+                                    Invitation en attente : {pendingInvites[0].title} ({safeFormatDate(pendingInvites[0].start_time, 'd MMM HH:mm')}) — de {pendingInvites[0].organizer_email || 'collaborateur'}
                                 </span>
                             </div>
                             <div className="flex items-center gap-1.5">
@@ -959,7 +965,7 @@ export default function PlanningManager({ data, updateData }) {
                                                         const isPending = isPendingInviteForMe(dataItem);
                                                         const styleSet = COLOR_STYLES[dataItem.color] || COLOR_STYLES.blue;
                                                         const isResizingThis = resizingEvent && String(dataItem.id) === String(resizingEvent.id);
-                                                        const displayEnd = isResizingThis ? format(addMinutes(parseISO(item.startStr), resizingEvent.currentDuration), 'HH:mm') : format(parseISO(item.endStr), 'HH:mm');
+                                                        const displayEnd = isResizingThis && item.startStr ? format(addMinutes(parseISO(item.startStr), resizingEvent.currentDuration), 'HH:mm') : safeFormatDate(item.endStr, 'HH:mm');
 
                                                         return (
                                                             <div
@@ -975,7 +981,7 @@ export default function PlanningManager({ data, updateData }) {
                                                                     {dataItem.title}
                                                                 </span>
                                                                 <div className="flex items-center gap-1 mt-auto pt-1 opacity-75 mb-1">
-                                                                    <span className="text-[10px] font-mono">{format(parseISO(item.startStr), 'HH:mm')} - {displayEnd}</span>
+                                                                    <span className="text-[10px] font-mono">{safeFormatDate(item.startStr, 'HH:mm')} - {displayEnd}</span>
                                                                     {!!dataItem.recurrence_group_id && <Repeat size={10} />}
                                                                 </div>
                                                                 {isOwner && !isPending && (
@@ -1069,7 +1075,7 @@ export default function PlanningManager({ data, updateData }) {
                                                 <div className="min-w-0">
                                                     <p className="font-bold text-sm text-zinc-900 dark:text-white truncate">{inv.title}</p>
                                                     <p className="text-xs font-mono text-zinc-500 mt-0.5">
-                                                        {format(parseISO(inv.start_time), 'EEEE d MMM • HH:mm', { locale: fr })} • de {inv.organizer_email || 'collaborateur'}
+                                                        {safeFormatDate(inv.start_time, 'EEEE d MMM • HH:mm')} • de {inv.organizer_email || 'collaborateur'}
                                                     </p>
                                                 </div>
                                                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1110,7 +1116,7 @@ export default function PlanningManager({ data, updateData }) {
                                                                 {isPending && <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">En attente</span>}
                                                             </div>
                                                             <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
-                                                                {format(parseISO(ev.start_time), 'EEEE d MMMM yyyy', { locale: fr })} • {ev.is_all_day ? 'Toute la journée' : `${format(parseISO(ev.start_time), 'HH:mm')} - ${format(parseISO(ev.end_time), 'HH:mm')}`}
+                                                                {safeFormatDate(ev.start_time, 'EEEE d MMMM yyyy')} • {ev.is_all_day ? 'Toute la journée' : `${safeFormatDate(ev.start_time, 'HH:mm')} - ${safeFormatDate(ev.end_time, 'HH:mm')}`}
                                                             </p>
                                                         </div>
                                                     </div>
@@ -1272,8 +1278,8 @@ export default function PlanningManager({ data, updateData }) {
                                                 <p className="text-[10px] font-mono text-zinc-500 uppercase tracking-wide">Horaire</p>
                                                 <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
                                                     {selectedEvent.data.is_all_day
-                                                        ? `${format(parseISO(selectedEvent.data.start_time), 'EEEE d MMMM', { locale: fr })} • Toute la journée`
-                                                        : `${format(parseISO(selectedEvent.data.start_time), 'EEEE d MMMM • HH:mm', { locale: fr })} - ${format(parseISO(selectedEvent.data.end_time), 'HH:mm')}`}
+                                                        ? `${safeFormatDate(selectedEvent.data.start_time, 'EEEE d MMMM')} • Toute la journée`
+                                                        : `${safeFormatDate(selectedEvent.data.start_time, 'EEEE d MMMM • HH:mm')} - ${safeFormatDate(selectedEvent.data.end_time, 'HH:mm')}`}
                                                 </p>
                                             </div>
                                         </div>

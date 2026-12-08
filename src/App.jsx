@@ -273,7 +273,7 @@ export default function App() {
      })
      .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_events' }, (payload) => {
        setData(prev => {
-         let currentEvts = [...prev.calendar_events];
+         let currentEvts = [...(prev.calendar_events || [])];
          if (payload.eventType === 'INSERT') {
              const isForMe = payload.new.user_id === userId || hasInvitedEmail(payload.new.invited_email, userEmail);
              if (isForMe && !currentEvts.some(e => String(e.id) === String(payload.new.id))) {
@@ -318,28 +318,39 @@ export default function App() {
      .on('postgres_changes', { event: '*', schema: 'public', table: 'event_participants' }, (payload) => {
         setData(prev => {
             const targetEventId = payload.new?.event_id || payload.old?.event_id;
+            const newEmail = payload.new?.user_email?.toLowerCase();
+            const oldEmail = payload.old?.user_email?.toLowerCase();
             let nextAllParts = [...(prev.all_participants || [])];
             if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-                const idx = nextAllParts.findIndex(p => String(p.event_id) === String(targetEventId) && p.user_email?.toLowerCase() === payload.new.user_email?.toLowerCase());
-                if (idx !== -1) nextAllParts[idx] = payload.new; else nextAllParts.push(payload.new);
+                const idx = nextAllParts.findIndex(p => String(p.event_id) === String(targetEventId) && p?.user_email?.toLowerCase() === newEmail);
+                if (idx !== -1) nextAllParts[idx] = payload.new; else if (payload.new) nextAllParts.push(payload.new);
             } else if (payload.eventType === 'DELETE') {
-                nextAllParts = nextAllParts.filter(p => !(String(p.event_id) === String(targetEventId) && p.user_email?.toLowerCase() === payload.old.user_email?.toLowerCase()));
+                nextAllParts = nextAllParts.filter(p => {
+                    if (payload.old?.id !== undefined && String(p.id) === String(payload.old.id)) return false;
+                    if (oldEmail && String(p.event_id) === String(targetEventId) && p?.user_email?.toLowerCase() === oldEmail) return false;
+                    return true;
+                });
             }
             return {
                 ...prev,
                 all_participants: nextAllParts,
-                calendar_events: prev.calendar_events.map(ev => {
-                    if (String(ev.id) !== String(targetEventId)) return ev;
+                calendar_events: (prev.calendar_events || []).map(ev => {
+                    if (targetEventId && String(ev.id) !== String(targetEventId) && payload.eventType !== 'DELETE') return ev;
                     
                     let newParts = [...(ev.participants || [])];
                     if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-                        const pIdx = newParts.findIndex(p => p.user_email.toLowerCase() === payload.new.user_email.toLowerCase());
-                        if (pIdx !== -1) newParts[pIdx] = payload.new; else newParts.push(payload.new);
+                        if (String(ev.id) !== String(targetEventId)) return ev;
+                        const pIdx = newParts.findIndex(p => p?.user_email?.toLowerCase() === newEmail);
+                        if (pIdx !== -1) newParts[pIdx] = payload.new; else if (payload.new) newParts.push(payload.new);
                     } else if (payload.eventType === 'DELETE') {
-                        newParts = newParts.filter(p => p.user_email.toLowerCase() !== payload.old.user_email.toLowerCase());
+                        newParts = newParts.filter(p => {
+                            if (payload.old?.id !== undefined && String(p.id) === String(payload.old.id)) return false;
+                            if (oldEmail && p?.user_email?.toLowerCase() === oldEmail) return false;
+                            return true;
+                        });
                     }
 
-                    const myPart = newParts.find(p => p.user_email.toLowerCase() === userEmail);
+                    const myPart = newParts.find(p => p?.user_email?.toLowerCase() === userEmail);
                     return { 
                         ...ev, 
                         participants: newParts, 
@@ -1080,10 +1091,10 @@ export default function App() {
 
        all_participants: all_participants || [],
        calendar_events: (calendar_events || [])
-          .filter(ev => ev.user_id === userId || (ev.invited_email || '').split(',').map(s => s.trim().toLowerCase()).includes(userEmail.toLowerCase()))
+          .filter(ev => ev.user_id === userId || (ev.invited_email || '').split(',').map(s => s.trim().toLowerCase()).includes((userEmail || '').toLowerCase()))
           .map(ev => {
           const parts = (all_participants || []).filter(p => String(p.event_id) === String(ev.id));
-          const myPart = parts.find(p => p.user_email.toLowerCase() === userEmail.toLowerCase());
+          const myPart = parts.find(p => p?.user_email?.toLowerCase() === (userEmail || '').toLowerCase());
           return { ...ev, participants: parts, my_status: myPart ? myPart.status : (ev.user_id === userId ? 'accepted' : 'pending') };
        }),
        budget: {
