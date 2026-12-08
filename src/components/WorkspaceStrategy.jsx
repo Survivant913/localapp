@@ -1,16 +1,20 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
 import {
-    Plus, Trash2, Check, X, Settings, Search, Sparkles,
+    Plus, Trash2, Check, X, Settings, Search,
     Activity, Target, DollarSign, BarChart2, Share2, Menu,
-    Sun, Zap, AlertTriangle, Box, Wallet, Clock, Trophy,
+    Sun, TrendingUp, AlertTriangle, Box, Wallet, Clock, Trophy,
     Swords, LayoutList, PieChart, Users
 } from 'lucide-react';
 
 const AVAILABLE_ICONS = {
     Activity, Target, DollarSign, BarChart2, Share2, Menu,
-    Sun, Zap, AlertTriangle, Check, X, Box, Wallet, Clock,
+    Sun, TrendingUp, AlertTriangle, Check, X, Box, Wallet, Clock,
     Trophy, Swords, Settings, LayoutList, PieChart, Users
+};
+
+const LEGACY_ICON_ALIASES = {
+    Zap: TrendingUp,
 };
 
 const COLOR_STYLES = {
@@ -73,7 +77,7 @@ const DEFAULT_BOARD_STRUCTURE = [
         windows: [
             { id: 'strengths', label: 'Forces', icon: 'Check', col: 'md:col-span-5 md:row-span-1', color: 'green' },
             { id: 'weaknesses', label: 'Faiblesses', icon: 'X', col: 'md:col-span-5 md:row-span-1', color: 'red' },
-            { id: 'opportunities', label: 'Opportunités', icon: 'Zap', col: 'md:col-span-5 md:row-span-1', color: 'blue' },
+            { id: 'opportunities', label: 'Opportunités', icon: 'TrendingUp', col: 'md:col-span-5 md:row-span-1', color: 'blue' },
             { id: 'threats', label: 'Menaces', icon: 'AlertTriangle', col: 'md:col-span-5 md:row-span-1', color: 'yellow' },
         ],
     },
@@ -95,7 +99,7 @@ const getBoardTemplates = () => {
                 title: 'Lean Canvas',
                 windows: [
                     { id: `sec_${uid}_1`, label: 'Problème', icon: 'AlertTriangle', col: 'md:col-span-5', color: 'red' },
-                    { id: `sec_${uid}_2`, label: 'Solution', icon: 'Zap', col: 'md:col-span-5', color: 'blue' },
+                    { id: `sec_${uid}_2`, label: 'Solution', icon: 'TrendingUp', col: 'md:col-span-5', color: 'blue' },
                     { id: `sec_${uid}_3`, label: 'Avantage Déloyal', icon: 'Trophy', col: 'md:col-span-3', color: 'purple' },
                     { id: `sec_${uid}_4`, label: 'Métriques Clés', icon: 'BarChart2', col: 'md:col-span-4', color: 'indigo' },
                     { id: `sec_${uid}_5`, label: 'Early Adopters', icon: 'Target', col: 'md:col-span-3', color: 'green' },
@@ -511,7 +515,7 @@ export default function WorkspaceStrategy({ venture }) {
             {showBoardTemplates && (
                 <div className="px-5 py-2.5 bg-zinc-100/80 dark:bg-[#0d0d0f] border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center gap-2 shrink-0">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 flex items-center gap-1 mr-1">
-                        <Sparkles size={12} /> Modèle :
+                        <LayoutList size={12} /> Modèle :
                     </span>
                     {getBoardTemplates().map(tpl => (
                         <button
@@ -531,7 +535,7 @@ export default function WorkspaceStrategy({ venture }) {
                 {activeBoard ? (
                     <div className="grid grid-cols-1 md:grid-cols-10 gap-4 auto-rows-[360px]">
                         {activeBoard.windows.map(win => {
-                            const Icon = AVAILABLE_ICONS[win.icon] || Box;
+                            const Icon = AVAILABLE_ICONS[win.icon] || LEGACY_ICON_ALIASES[win.icon] || Box;
                             const style = COLOR_STYLES[win.color] || COLOR_STYLES.blue;
                             const allItems = Array.isArray(data[win.id]) ? data[win.id] : [];
                             const q = searchQuery.trim().toLowerCase();

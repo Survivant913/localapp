@@ -3,35 +3,8 @@ import { supabase } from '../supabaseClient';
 import TiptapEditor from '../TiptapEditor';
 import {
     Plus, Trash2, FileText, Menu, ChevronUp, ChevronDown,
-    Search, Copy, Sparkles, Clock
+    Search, Copy, Clock
 } from 'lucide-react';
-
-const PAGE_TEMPLATES = [
-    {
-        id: 'blank',
-        label: 'Page vierge',
-        title: 'Nouvelle Page',
-        content: '',
-    },
-    {
-        id: 'meeting',
-        label: 'Compte-rendu réunion',
-        title: 'Réunion — ' + new Date().toLocaleDateString('fr-FR'),
-        content: '<h2>Ordre du jour</h2><ul><li><p>Point 1</p></li><li><p>Point 2</p></li></ul><h2>Décisions prises</h2><ul><li><p>...</p></li></ul><h2>Actions à suivre</h2><ul><li><p><strong>Responsable :</strong> Action — Échéance</p></li></ul>',
-    },
-    {
-        id: 'spec',
-        label: 'Spécification / Brief',
-        title: 'Spec Produit',
-        content: '<h2>Objectif & Problème</h2><p>Quel besoin adresse cette fonctionnalité ?</p><h2>Périmètre</h2><ul><li><p>Inclus :</p></li><li><p>Hors périmètre :</p></li></ul><h2>Critères de validation</h2><ul><li><p>Critère 1</p></li></ul>',
-    },
-    {
-        id: 'launch',
-        label: 'Checklist lancement',
-        title: 'Plan de Lancement',
-        content: '<h2>Préparation</h2><ul><li><p>Offre & pricing validés</p></li><li><p>Page de vente prête</p></li></ul><h2>Acquisition & Communication</h2><ul><li><p>Messages clés & cibles</p></li><li><p>Canaux prioritaires</p></li></ul><h2>Suivi post-lancement</h2><ul><li><p>Premiers retours utilisateurs</p></li></ul>',
-    },
-];
 
 const stripHtml = (html) => {
     if (!html || typeof html !== 'string') return '';
@@ -50,7 +23,6 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
     const [isZenMode, setIsZenMode] = useState(false);
     const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
-    const [showTemplates, setShowTemplates] = useState(false);
 
     const savePageTimeoutRef = useRef(null);
     const dirtyPageRef = useRef(null); // { ventureId, id, title, content }
@@ -128,12 +100,11 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
         };
     }, [venture?.id]);
 
-    const createPage = async (tpl = PAGE_TEMPLATES[0]) => {
+    const createPage = async () => {
         await flushPendingSave(venture.id);
-        setShowTemplates(false);
         const { data, error } = await supabase
             .from('venture_pages')
-            .insert([{ venture_id: venture.id, title: tpl.title, content: tpl.content }])
+            .insert([{ venture_id: venture.id, title: 'Nouvelle Page', content: '' }])
             .select();
         if (error) {
             console.error('Erreur création page:', error);
@@ -260,14 +231,7 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
                             </span>
                             <div className="flex items-center gap-1">
                                 <button
-                                    onClick={() => setShowTemplates(v => !v)}
-                                    className={`p-1.5 rounded-lg transition-colors ${showTemplates ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'hover:bg-white dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400'}`}
-                                    title="Modèles de page"
-                                >
-                                    <Sparkles size={15} />
-                                </button>
-                                <button
-                                    onClick={() => createPage(PAGE_TEMPLATES[0])}
+                                    onClick={createPage}
                                     className="p-1.5 hover:bg-white dark:hover:bg-zinc-900 rounded-lg text-zinc-600 dark:text-zinc-400 transition-colors"
                                     title="Nouvelle page"
                                 >
@@ -282,22 +246,6 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
                                 </button>
                             </div>
                         </div>
-
-                        {showTemplates && (
-                            <div className="p-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 space-y-1">
-                                <p className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 px-1.5 pb-1">Créer depuis un modèle</p>
-                                {PAGE_TEMPLATES.map(tpl => (
-                                    <button
-                                        key={tpl.id}
-                                        onClick={() => createPage(tpl)}
-                                        className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors flex items-center gap-2"
-                                    >
-                                        <FileText size={12} className="text-zinc-400 shrink-0" />
-                                        <span className="truncate">{tpl.label}</span>
-                                    </button>
-                                ))}
-                            </div>
-                        )}
 
                         <div className="relative">
                             <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
@@ -406,17 +354,12 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
                     <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 p-6 text-center">
                         <FileText size={48} className="mb-4 opacity-40" />
                         <p className="text-sm font-medium mb-4">Sélectionnez ou créez une page pour commencer</p>
-                        <div className="flex flex-wrap justify-center gap-2">
-                            {PAGE_TEMPLATES.map(tpl => (
-                                <button
-                                    key={tpl.id}
-                                    onClick={() => createPage(tpl)}
-                                    className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 transition-colors"
-                                >
-                                    + {tpl.label}
-                                </button>
-                            ))}
-                        </div>
+                        <button
+                            onClick={createPage}
+                            className="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-bold hover:opacity-90 transition-opacity flex items-center gap-1.5"
+                        >
+                            <Plus size={14} /> Nouvelle page
+                        </button>
                     </div>
                 )}
             </div>
