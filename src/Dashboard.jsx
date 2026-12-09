@@ -9,7 +9,7 @@ import {
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
     Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
     Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users,
-    Pin, Copy, Link as LinkIcon, Square, CalendarClock, LayoutGrid, Settings2, GripVertical
+    Pin, Copy, Link as LinkIcon, Square, CalendarClock, CalendarRange, LayoutGrid, Settings2, GripVertical
 } from 'lucide-react'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
@@ -445,7 +445,7 @@ export default function Dashboard({ data, updateData, setView }) {
     const [dashboardFilter, setDashboardFilter] = useState('total');
     const [focusedProjectId, setFocusedProjectId] = useState(null);
     const [copiedDashNoteId, setCopiedDashNoteId] = useState(null);
-    const [quickModal, setQuickModal] = useState(null); // 'finance' | 'todo' | 'note' | null
+    const [quickModal, setQuickModal] = useState(null); // 'finance' | 'todo' | 'note' | 'event' | null
     const [reschedulingOpUid, setReschedulingOpUid] = useState(null);
     const [reschedulingOpDate, setReschedulingOpDate] = useState('');
     const [dashFeedback, setDashFeedback] = useState('');
@@ -2049,6 +2049,13 @@ export default function Dashboard({ data, updateData, setView }) {
                                 title="Focus Bloc-notes & Brouillon rapide"
                             >
                                 <StickyNote size={16}/>
+                            </button>
+                            <button
+                                onClick={() => setQuickModal('event')}
+                                className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
+                                title="Focus Événement & Nouvel agenda"
+                            >
+                                <CalendarRange size={16}/>
                             </button>
                         </div>
                     </div>

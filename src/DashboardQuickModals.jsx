@@ -5,8 +5,13 @@ import {
     Heart, Coffee, Laptop, Building, CreditCard, MoreHorizontal,
     CheckSquare, Square, Flag, Layers, ChevronDown, StickyNote,
     Pin, Link as LinkIcon, Clock, Hash, Eye, EyeOff, Copy,
-    ArrowUpRight, CalendarClock
+    ArrowUpRight, CalendarClock, CalendarRange, UserPlus, Users, Bell
 } from 'lucide-react';
+import {
+    addDays, addWeeks, addMonths, addMinutes, parse,
+    setHours, setMinutes, isSameDay, isValid, format
+} from 'date-fns';
+import { fr } from 'date-fns/locale';
 import { supabase } from './supabaseClient';
 
 const BUDGET_CATEGORIES = [
@@ -42,6 +47,15 @@ const NOTE_COLORS = [
     { id: 'bg-green-100', label: 'Émeraude', dot: 'bg-emerald-500' },
     { id: 'bg-red-100', label: 'Rubis', dot: 'bg-rose-500' },
     { id: 'bg-purple-100', label: 'Violet', dot: 'bg-violet-500' },
+];
+
+const EVENT_COLORS = [
+    { id: 'blue', label: 'Principal', dot: 'bg-blue-500' },
+    { id: 'green', label: 'Vert', dot: 'bg-emerald-500' },
+    { id: 'orange', label: 'Ambre', dot: 'bg-orange-500' },
+    { id: 'red', label: 'Rubis', dot: 'bg-red-500' },
+    { id: 'purple', label: 'Violet', dot: 'bg-purple-500' },
+    { id: 'gray', label: 'Neutre', dot: 'bg-zinc-500' },
 ];
 
 const toLocalISO = (d = new Date()) => {
@@ -1681,6 +1695,663 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
 }
 
 // ============================================================================
+// 4. FOCUS AGENDA & ÉVÉNEMENT (CRÉNEAU / RÉCURRENCE / INVITATIONS)
+// ============================================================================
+function EventFocusModal({ onClose, data, updateData, setView }) {
+    const currentUserId = data?.profile?.id;
+    const currentEmail = (data?.profile?.email || '').trim().toLowerCase();
+
+    const defaultHour = Math.min(22, new Date().getHours() + 1);
+    const [title, setTitle] = useState('');
+    const [eventDate, setEventDate] = useState(toLocalISO());
+    const [isAllDay, setIsAllDay] = useState(false);
+    const [startHour, setStartHour] = useState(defaultHour);
+    const [startMin, setStartMin] = useState(0);
+    const [duration, setDuration] = useState(60);
+    const [color, setColor] = useState('blue');
+    const [recurrence, setRecurrence] = useState(false);
+    const [recurrenceType, setRecurrenceType] = useState('weekly');
+    const [recurrenceCount, setRecurrenceCount] = useState(4);
+    const [invitedEmail, setInvitedEmail] = useState('');
+    const [isSaving, setIsSaving] = useState(false);
+    const [error, setError] = useState('');
+    const [feedback, setFeedback] = useState('');
+
+    const titleInputRef = useRef(null);
+
+    useEffect(() => {
+        requestAnimationFrame(() => titleInputRef.current?.focus());
+    }, []);
+
+    // Contacts récents issus des participants et événements existants
+    const recentInvitees = useMemo(() => {
+        const seen = new Set();
+        const out = [];
+        const addEmail = (raw) => {
+            const clean = String(raw || '').trim().toLowerCase();
+            if (!clean || clean === currentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) || seen.has(clean)) return;
+            seen.add(clean);
+            out.push(clean);
+        };
+        (data?.all_participants || []).forEach(p => addEmail(p?.user_email));
+        (data?.calendar_events || []).forEach(ev => {
+            if (ev?.invited_email) {
+                String(ev.invited_email).split(',').forEach(addEmail);
+            }
+        });
+        return out.slice(0, 6);
+    }, [data?.all_participants, data?.calendar_events, currentEmail]);
+
+    // Programme du jour choisi + détection de chevauchement horaire
+    const { dayItems, conflictingItems } = useMemo(() => {
+        const targetDayObj = parse(eventDate || toLocalISO(), 'yyyy-MM-dd', new Date());
+        if (!isValid(targetDayObj)) return { dayItems: [], conflictingItems: [] };
+
+        const slotStart = isAllDay
+            ? setMinutes(setHours(targetDayObj, 0), 0)
+            : setMinutes(setHours(targetDayObj, startHour), startMin);
+        const slotEnd = isAllDay
+            ? setMinutes(setHours(targetDayObj, 23), 59)
+            : addMinutes(slotStart, duration);
+
+        const items = [];
+        (data?.calendar_events || []).forEach(ev => {
+            if (!ev || !ev.start_time) return;
+            const isOwner = !ev.user_id || !currentUserId || ev.user_id === currentUserId;
+            if (!isOwner && (ev.my_status || ev.status) === 'declined') return;
+            const st = new Date(ev.start_time);
+            if (Number.isNaN(st.getTime()) || !isSameDay(st, targetDayObj)) return;
+            const en = ev.end_time ? new Date(ev.end_time) : addMinutes(st, 60);
+            const validEnd = !Number.isNaN(en.getTime()) ? en : addMinutes(st, 60);
+            items.push({
+                id: `ev-${ev.id}`,
+                title: ev.title,
+                isAllDay: Boolean(ev.is_all_day),
+                start: st,
+                end: validEnd,
+                isPending: !isOwner && (ev.my_status || ev.status) === 'pending',
+            });
+        });
+
+        items.sort((a, b) => {
+            if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+            return a.start - b.start;
+        });
+
+        const conflicts = isAllDay
+            ? []
+            : items.filter(it => !it.isAllDay && slotStart < it.end && slotEnd > it.start);
+
+        return { dayItems: items, conflictingItems: conflicts };
+    }, [data?.calendar_events, eventDate, isAllDay, startHour, startMin, duration, currentUserId]);
+
+    const addInviteeChip = (email) => {
+        if (recurrence) return;
+        const currentList = invitedEmail
+            .split(/[,;\s]+/)
+            .map(s => s.trim().toLowerCase())
+            .filter(Boolean);
+        if (currentList.includes(email)) return;
+        setInvitedEmail([...currentList, email].join(', '));
+    };
+
+    const saveEvent = async (keepOpen = false) => {
+        if (isSaving) return;
+        setError('');
+        setFeedback('');
+
+        const cleanTitle = title.trim();
+        if (!cleanTitle) {
+            setError("Saisissez un titre pour l'événement.");
+            return;
+        }
+        const baseDate = parse(eventDate, 'yyyy-MM-dd', new Date());
+        if (!eventDate || !isValid(baseDate)) {
+            setError('Sélectionnez une date valide.');
+            return;
+        }
+
+        const parsedCount = Number(recurrenceCount);
+        if (recurrence && (!Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > 52)) {
+            setError("Le nombre d'occurrences doit être un entier entre 1 et 52.");
+            return;
+        }
+
+        const rawTokens = recurrence
+            ? []
+            : (invitedEmail || '').split(/[,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+        const invalidTokens = rawTokens.filter(em => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em));
+        if (invalidTokens.length > 0) {
+            setError(`Adresse email invalide : ${invalidTokens[0]}`);
+            return;
+        }
+        const invitedEmails = [...new Set(rawTokens.filter(em => em !== currentEmail))];
+        const finalInvitedStr = recurrence ? '' : invitedEmails.join(', ');
+
+        const newStart = isAllDay
+            ? setMinutes(setHours(baseDate, 0), 0)
+            : setMinutes(setHours(baseDate, startHour), startMin);
+        const newEnd = isAllDay
+            ? setMinutes(setHours(baseDate, 23), 59)
+            : addMinutes(newStart, duration);
+
+        setIsSaving(true);
+        try {
+            let ownerId = currentUserId;
+            let ownerEmail = currentEmail;
+            if (!ownerId) {
+                const { data: authData } = await supabase.auth.getUser();
+                ownerId = authData?.user?.id;
+                ownerEmail = ownerEmail || authData?.user?.email?.toLowerCase() || '';
+            }
+            if (!ownerId) {
+                setError('Session utilisateur introuvable. Rechargez la page.');
+                return;
+            }
+
+            const seedId = Date.now();
+            const groupId = recurrence ? seedId.toString() : null;
+            const count = recurrence ? parsedCount : 1;
+            const eventBase = {
+                user_id: ownerId,
+                title: cleanTitle,
+                color,
+                recurrence_group_id: groupId,
+                recurrence_type: recurrence ? recurrenceType : null,
+                is_all_day: isAllDay,
+                invited_email: finalInvitedStr,
+                status: 'accepted',
+                organizer_email: ownerEmail,
+            };
+
+            const newEvts = [];
+            for (let i = 0; i < count; i++) {
+                let iterStart = newStart;
+                let iterEnd = newEnd;
+                if (recurrence) {
+                    if (recurrenceType === 'daily') {
+                        iterStart = addDays(newStart, i);
+                        iterEnd = addDays(newEnd, i);
+                    } else if (recurrenceType === 'monthly') {
+                        iterStart = addMonths(newStart, i);
+                        iterEnd = addMonths(newEnd, i);
+                    } else {
+                        iterStart = addWeeks(newStart, i);
+                        iterEnd = addWeeks(newEnd, i);
+                    }
+                }
+                newEvts.push({
+                    ...eventBase,
+                    id: seedId + i,
+                    start_time: iterStart.toISOString(),
+                    end_time: iterEnd.toISOString(),
+                });
+            }
+
+            const { data: createdEvts, error: insErr } = await supabase
+                .from('calendar_events')
+                .insert(newEvts)
+                .select();
+
+            if (insErr) {
+                console.error('Erreur insertion événement Focus:', insErr);
+                setError(`Impossible d'enregistrer : ${insErr.message}`);
+                return;
+            }
+
+            const savedList = createdEvts && createdEvts.length > 0 ? createdEvts : newEvts;
+            let insertedParts = [];
+
+            if (invitedEmails.length > 0) {
+                const participants = [];
+                savedList.forEach(evt => {
+                    invitedEmails.forEach(em => {
+                        participants.push({ event_id: evt.id, user_email: em, status: 'pending' });
+                    });
+                });
+                const { data: partsRes, error: partErr } = await supabase
+                    .from('event_participants')
+                    .insert(participants)
+                    .select();
+                if (partErr) {
+                    console.error('Erreur insertion participants Focus:', partErr);
+                } else if (partsRes) {
+                    insertedParts = partsRes;
+                }
+
+                const notifs = invitedEmails.map(em => ({
+                    user_email: em,
+                    title: 'Invitation Agenda',
+                    message: `${ownerEmail || 'Un collaborateur'} vous a invité à "${cleanTitle}" (${format(newStart, 'd MMM HH:mm', { locale: fr })}).`,
+                    type: 'calendar_invite',
+                }));
+                supabase.from('notifications').insert(notifs).then();
+            }
+
+            const enriched = savedList.map(ev => ({
+                ...ev,
+                participants: insertedParts.filter(p => String(p.event_id) === String(ev.id)),
+                my_status: 'accepted',
+            }));
+
+            updateData(prev => {
+                const prevEvts = prev?.calendar_events || [];
+                const enrichedIds = new Set(enriched.map(e => String(e.id)));
+                return {
+                    ...prev,
+                    all_participants: [
+                        ...(prev?.all_participants || []).filter(p => !enrichedIds.has(String(p.event_id))),
+                        ...insertedParts,
+                    ],
+                    calendar_events: [
+                        ...prevEvts.filter(e => !enrichedIds.has(String(e.id))),
+                        ...enriched,
+                    ],
+                };
+            });
+
+            if (keepOpen) {
+                setTitle('');
+                setInvitedEmail('');
+                setFeedback(
+                    count > 1
+                        ? `Série planifiée : "${cleanTitle}" (${count} occurrences)`
+                        : `Événement planifié : "${cleanTitle}"`
+                );
+                requestAnimationFrame(() => titleInputRef.current?.focus());
+            } else {
+                onClose();
+            }
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
+    const durationOptions = [];
+    for (let m = 15; m <= 720; m += 15) {
+        const h = Math.floor(m / 60);
+        const min = m % 60;
+        durationOptions.push(
+            <option key={m} value={m}>
+                {h > 0 ? `${h}h` : ''}{min > 0 ? `${h > 0 ? '' : ''}${min}m` : ''}
+            </option>
+        );
+    }
+
+    const endTimePreview = !isAllDay
+        ? format(addMinutes(setMinutes(setHours(new Date(), startHour), startMin), duration), 'HH:mm')
+        : null;
+
+    return (
+        <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#111113] w-full max-w-2xl max-h-[90vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden"
+        >
+            <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white">
+                        <CalendarRange size={18} />
+                    </div>
+                    <div>
+                        <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
+                            Focus Événement &amp; Agenda
+                        </h3>
+                        <p className="text-[11px] font-mono text-zinc-500">
+                            Créneau précis, récurrence, invitations &amp; détection de conflits
+                        </p>
+                    </div>
+                </div>
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => { onClose(); setView('planning'); }}
+                        className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono font-bold uppercase text-zinc-500 hover:text-zinc-900 dark:hover:text-white flex items-center gap-1"
+                    >
+                        Agenda <ArrowUpRight size={12} />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                    >
+                        <X size={16} />
+                    </button>
+                </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto custom-scrollbar space-y-5 flex-1">
+                {error && (
+                    <div className="px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-500 text-xs font-mono flex items-center gap-2">
+                        <AlertCircle size={14} /> {error}
+                    </div>
+                )}
+                {feedback && (
+                    <div className="px-3.5 py-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-500 text-xs font-mono flex items-center gap-2">
+                        <CheckCircle2 size={14} /> {feedback}
+                    </div>
+                )}
+
+                {/* Titre + Couleur */}
+                <div className="flex flex-col sm:flex-row gap-3">
+                    <div className="flex-1 space-y-1.5">
+                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                            Titre de l&apos;événement
+                        </label>
+                        <input
+                            ref={titleInputRef}
+                            type="text"
+                            value={title}
+                            onChange={(e) => setTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') saveEvent(false);
+                            }}
+                            placeholder="Ex : Appel client, Réunion hebdo, Deep Work..."
+                            className="w-full px-4 py-2.5 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl text-sm font-semibold text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                        />
+                    </div>
+                    <div className="space-y-1.5">
+                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                            Couleur
+                        </label>
+                        <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
+                            {EVENT_COLORS.map(c => (
+                                <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => setColor(c.id)}
+                                    className={`w-5 h-5 rounded-full ${c.dot} transition-transform ${color === c.id ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-white dark:ring-offset-[#09090b] scale-110' : 'opacity-65 hover:opacity-100'}`}
+                                    title={c.label}
+                                />
+                            ))}
+                        </div>
+                    </div>
+                </div>
+
+                {/* Date & Créneau horaire */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-zinc-50 dark:bg-[#09090b] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                    <div className="space-y-2.5">
+                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                            <Calendar size={11} /> Date
+                        </label>
+                        <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                            {[
+                                { label: "Aujourd'hui", val: toLocalISO() },
+                                { label: 'Demain', val: addDaysISO(1) },
+                                { label: '+7j', val: addDaysISO(7) },
+                            ].map(dOpt => (
+                                <button
+                                    key={dOpt.label}
+                                    type="button"
+                                    onClick={() => setEventDate(dOpt.val)}
+                                    className={`px-2 py-1 rounded border ${eventDate === dOpt.val ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                >
+                                    {dOpt.label}
+                                </button>
+                            ))}
+                        </div>
+                        <input
+                            type="date"
+                            value={eventDate}
+                            onChange={(e) => setEventDate(e.target.value)}
+                            className="w-full px-3 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                        />
+
+                        <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={isAllDay}
+                                onChange={(e) => setIsAllDay(e.target.checked)}
+                                className="w-4 h-4 rounded accent-zinc-900 dark:accent-white"
+                            />
+                            <span className="text-xs font-mono text-zinc-700 dark:text-zinc-300">Toute la journée</span>
+                        </label>
+                    </div>
+
+                    <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                            <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                                <Clock size={11} /> Horaire &amp; Durée
+                            </label>
+                            {!isAllDay && (
+                                <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300">
+                                    {String(startHour).padStart(2, '0')}:{String(startMin).padStart(2, '0')} → {endTimePreview}
+                                </span>
+                            )}
+                        </div>
+
+                        {isAllDay ? (
+                            <div className="p-3 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-500">
+                                Événement affiché dans la bande &laquo;&nbsp;Journée entière&nbsp;&raquo; de l&apos;Agenda et de la Timeline.
+                            </div>
+                        ) : (
+                            <>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                    <select
+                                        value={startHour}
+                                        onChange={(e) => setStartHour(parseInt(e.target.value, 10))}
+                                        className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    >
+                                        {Array.from({ length: 24 }).map((_, h) => (
+                                            <option key={h} value={h}>{String(h).padStart(2, '0')}h</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        value={startMin}
+                                        onChange={(e) => setStartMin(parseInt(e.target.value, 10))}
+                                        className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    >
+                                        {[0, 15, 30, 45].map(m => (
+                                            <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        value={duration}
+                                        onChange={(e) => setDuration(parseInt(e.target.value, 10))}
+                                        className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                                    >
+                                        {durationOptions}
+                                    </select>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] pt-0.5">
+                                    <div className="flex gap-1">
+                                        {[9, 14, 18].map(h => (
+                                            <button
+                                                key={h}
+                                                type="button"
+                                                onClick={() => { setStartHour(h); setStartMin(0); }}
+                                                className={`px-2 py-0.5 rounded border ${startHour === h && startMin === 0 ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                            >
+                                                {h}h
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div className="flex gap-1">
+                                        {[
+                                            { l: '30m', v: 30 },
+                                            { l: '1h', v: 60 },
+                                            { l: '1h30', v: 90 },
+                                            { l: '2h', v: 120 },
+                                        ].map(d => (
+                                            <button
+                                                key={d.v}
+                                                type="button"
+                                                onClick={() => setDuration(d.v)}
+                                                className={`px-2 py-0.5 rounded border ${duration === d.v ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                            >
+                                                {d.l}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+
+                {/* Alerte conflit horaire éventuelle */}
+                {conflictingItems.length > 0 && (
+                    <div className="px-3.5 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-mono flex items-start gap-2">
+                        <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                        <span>
+                            Chevauchement détecté avec{' '}
+                            <strong>{conflictingItems[0].title}</strong>{' '}
+                            ({format(conflictingItems[0].start, 'HH:mm')} - {format(conflictingItems[0].end, 'HH:mm')})
+                            {conflictingItems.length > 1 ? ` et ${conflictingItems.length - 1} autre(s)` : ''}.
+                        </span>
+                    </div>
+                )}
+
+                {/* Invitations & Récurrence */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2 p-3.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
+                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                            <UserPlus size={11} /> Inviter des collaborateurs
+                        </label>
+                        <input
+                            type="text"
+                            disabled={recurrence}
+                            value={recurrence ? '' : invitedEmail}
+                            onChange={(e) => setInvitedEmail(e.target.value)}
+                            placeholder={recurrence ? 'Indisponible en mode récurrent' : 'email1@..., email2@...'}
+                            className={`w-full px-3 py-2 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs text-zinc-900 dark:text-white outline-none focus:border-zinc-500 ${recurrence ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        />
+                        {recurrence ? (
+                            <p className="text-[10px] font-mono text-amber-500">
+                                Désactivez la récurrence pour envoyer une invitation.
+                            </p>
+                        ) : recentInvitees.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                                {recentInvitees.map(em => (
+                                    <button
+                                        key={em}
+                                        type="button"
+                                        onClick={() => addInviteeChip(em)}
+                                        className="px-2 py-0.5 rounded bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white truncate max-w-[170px]"
+                                        title={`Ajouter ${em}`}
+                                    >
+                                        + {em}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-[10px] font-mono text-zinc-400">
+                                Séparez plusieurs emails par une virgule.
+                            </p>
+                        )}
+                    </div>
+
+                    <div className="space-y-2 p-3.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
+                        <label className="flex items-center justify-between cursor-pointer select-none">
+                            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                                <Repeat size={11} /> Répéter l&apos;événement
+                            </span>
+                            <input
+                                type="checkbox"
+                                checked={recurrence}
+                                onChange={(e) => {
+                                    const next = e.target.checked;
+                                    setRecurrence(next);
+                                    if (next) setInvitedEmail('');
+                                }}
+                                className="w-4 h-4 rounded accent-zinc-900 dark:accent-white"
+                            />
+                        </label>
+
+                        {recurrence ? (
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                                <select
+                                    value={recurrenceType}
+                                    onChange={(e) => setRecurrenceType(e.target.value)}
+                                    className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                >
+                                    <option value="daily">Quotidien</option>
+                                    <option value="weekly">Hebdomadaire</option>
+                                    <option value="monthly">Mensuel</option>
+                                </select>
+                                <div className="flex items-center gap-1.5">
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        max="52"
+                                        value={recurrenceCount}
+                                        onChange={(e) => setRecurrenceCount(e.target.value)}
+                                        className="w-full px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-center text-zinc-900 dark:text-white outline-none"
+                                    />
+                                    <span className="text-[10px] font-mono text-zinc-500 shrink-0">fois</span>
+                                </div>
+                            </div>
+                        ) : (
+                            <p className="text-[11px] font-mono text-zinc-400 pt-1">
+                                Événement ponctuel (cochez pour créer une série quotidienne, hebdo ou mensuelle).
+                            </p>
+                        )}
+                    </div>
+                </div>
+
+                {/* Aperçu de la journée */}
+                <div className="space-y-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                        <Users size={11} /> Programme du {eventDate ? eventDate.split('-').reverse().join('/') : 'jour'} ({dayItems.length})
+                    </span>
+                    {dayItems.length === 0 ? (
+                        <p className="text-xs font-mono text-zinc-400 py-1.5">Journée libre — aucun événement prévu.</p>
+                    ) : (
+                        <div className="space-y-1.5 max-h-32 overflow-y-auto custom-scrollbar">
+                            {dayItems.map(it => {
+                                const isConflict = conflictingItems.some(c => c.id === it.id);
+                                return (
+                                    <div
+                                        key={it.id}
+                                        className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-xs ${
+                                            isConflict
+                                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                                                : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200'
+                                        }`}
+                                    >
+                                        <span className="truncate font-medium flex items-center gap-1.5">
+                                            {it.isPending && <Bell size={11} className="text-amber-500 shrink-0" />}
+                                            {it.title}
+                                        </span>
+                                        <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                                            {it.isAllDay ? 'Journée' : `${format(it.start, 'HH:mm')} - ${format(it.end, 'HH:mm')}`}
+                                        </span>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-mono text-zinc-400">
+                    Ctrl/Cmd + Entrée pour planifier
+                </span>
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => saveEvent(true)}
+                        className="px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 disabled:opacity-50"
+                    >
+                        + &amp; continuer
+                    </button>
+                    <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => saveEvent(false)}
+                        className="px-5 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold uppercase hover:opacity-90 flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                        <Plus size={14} /> {isSaving ? 'Enregistrement...' : 'Planifier'}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ============================================================================
 // PORTAIL CONTAINER GÉNÉRIQUE
 // ============================================================================
 export default function DashboardQuickModals({
@@ -1728,6 +2399,14 @@ export default function DashboardQuickModals({
             )}
             {activeModal === 'note' && (
                 <NoteFocusModal
+                    onClose={onClose}
+                    data={data}
+                    updateData={updateData}
+                    setView={setView}
+                />
+            )}
+            {activeModal === 'event' && (
+                <EventFocusModal
                     onClose={onClose}
                     data={data}
                     updateData={updateData}
