@@ -947,27 +947,38 @@ export default function ClientHub({ data, updateData }) {
 
     const profile = data?.profile || {};
 
-    // DeepLink depuis GlobalSearch (ouvre directement le devis ou la facture ciblée)
+    // DeepLink depuis GlobalSearch ou NotificationCenter (ouvre directement le devis ou la facture ciblée)
     useEffect(() => {
-        try {
-            const raw = localStorage.getItem('pendingDeepLink');
-            if (!raw) return;
-            const parsed = JSON.parse(raw);
-            if (!parsed?.itemId || Date.now() - (parsed.timestamp || 0) > 15000) return;
-            if (parsed.type === 'invoice') {
-                localStorage.removeItem('pendingDeepLink');
-                setActiveTab('invoices');
-                const found = invoices.find(i => String(i.id) === String(parsed.itemId));
-                if (found) setEditorState({ type: 'invoice', initialDoc: found, prefillClient: null });
-            } else if (parsed.type === 'quote') {
-                localStorage.removeItem('pendingDeepLink');
-                setActiveTab('quotes');
-                const found = quotes.find(q => String(q.id) === String(parsed.itemId));
-                if (found) setEditorState({ type: 'quote', initialDoc: found, prefillClient: null });
+        const applyDeepLink = (raw = null) => {
+            try {
+                const parsed = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!parsed || (parsed.type !== 'invoice' && parsed.type !== 'quote' && parsed.type !== 'client')) return;
+                if (parsed.timestamp && Date.now() - parsed.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                if (parsed.type === 'invoice' && parsed.itemId) {
+                    localStorage.removeItem('pendingDeepLink');
+                    setActiveTab('invoices');
+                    const found = invoices.find(i => String(i.id) === String(parsed.itemId));
+                    if (found) setEditorState({ type: 'invoice', initialDoc: found, prefillClient: null });
+                } else if (parsed.type === 'quote' && parsed.itemId) {
+                    localStorage.removeItem('pendingDeepLink');
+                    setActiveTab('quotes');
+                    const found = quotes.find(q => String(q.id) === String(parsed.itemId));
+                    if (found) setEditorState({ type: 'quote', initialDoc: found, prefillClient: null });
+                } else {
+                    localStorage.removeItem('pendingDeepLink');
+                }
+            } catch {
+                // ignore
             }
-        } catch {
-            // ignore
-        }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
     }, [invoices, quotes]);
 
     useEffect(() => {

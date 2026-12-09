@@ -13,6 +13,7 @@ import {
 } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 
 const BUDGET_CATEGORIES = [
     { id: 'alim', label: 'Alimentation', icon: ShoppingCart },
@@ -1919,13 +1920,16 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
                     insertedParts = partsRes;
                 }
 
+                const primaryEventId = savedList[0]?.id;
                 const notifs = invitedEmails.map(em => ({
                     user_email: em,
                     title: 'Invitation Agenda',
                     message: `${ownerEmail || 'Un collaborateur'} vous a invité à "${cleanTitle}" (${format(newStart, 'd MMM HH:mm', { locale: fr })}).`,
                     type: 'calendar_invite',
+                    is_read: false,
+                    link: primaryEventId ? `?module=planning&id=${primaryEventId}` : '?module=planning',
                 }));
-                supabase.from('notifications').insert(notifs).then();
+                insertNotifications(supabase, notifs);
             }
 
             const enriched = savedList.map(ev => ({

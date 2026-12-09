@@ -135,24 +135,40 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
     }, [navigationId, ventures, setNavigationId]);
 
     useEffect(() => {
-        if (ventures.length > 0) {
-            const pending = localStorage.getItem('pendingDeepLink');
-            if (pending) {
-                try {
-                    const data = JSON.parse(pending);
-                    if (data.type === 'venture' && Date.now() - data.timestamp < 10000) {
-                        const v = ventures.find(ven => String(ven.id) === String(data.itemId));
-                        if (v) {
-                            setActiveVenture(v);
-                            localStorage.removeItem('pendingDeepLink');
-                        }
-                    }
-                } catch (e) {
-                    console.error("Erreur lecture deep link:", e);
+        if (ventures.length === 0) return;
+
+        const applyDeepLink = (raw = null) => {
+            try {
+                const dl = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!dl || dl.type !== 'venture') return;
+                if (dl.timestamp && Date.now() - dl.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
                 }
+                if (dl.itemId) {
+                    const v = ventures.find(ven => String(ven.id) === String(dl.itemId));
+                    if (v) {
+                        setActiveVenture(v);
+                        if (dl.subTab && MODULES.some(m => m.id === dl.subTab)) {
+                            setActiveModuleId(dl.subTab);
+                        }
+                        localStorage.removeItem('pendingDeepLink');
+                        if (setNavigationId) setNavigationId(null);
+                    }
+                } else if (dl.subTab && MODULES.some(m => m.id === dl.subTab)) {
+                    setActiveModuleId(dl.subTab);
+                    localStorage.removeItem('pendingDeepLink');
+                }
+            } catch (e) {
+                console.error("Erreur lecture deep link:", e);
             }
-        }
-    }, [ventures]);
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
+    }, [ventures, setNavigationId]);
 
     // --- NOUVEAU : EJECTION AUTOMATIQUE GHOST KILLER ---
     useEffect(() => {

@@ -117,6 +117,34 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         setPlannerBaseInput(val === 0 ? '' : val);
     }, [plannerTargetId, planner.safetyBases]);
 
+    // DeepLink depuis NotificationCenter (bascule sur l'onglet financier approprié)
+    useEffect(() => {
+        const validTabs = new Set(['dashboard', 'transactions', 'accounts', 'planner', 'analytics', 'forecast', 'recurring', 'debts', 'calendar']);
+        const applyDeepLink = (raw = null) => {
+            try {
+                const dl = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!dl || dl.type !== 'budget') return;
+                if (dl.timestamp && Date.now() - dl.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                if (dl.subTab && validTabs.has(dl.subTab)) {
+                    setActiveTab(dl.subTab);
+                } else if (dl.itemId) {
+                    setActiveTab('accounts');
+                }
+                localStorage.removeItem('pendingDeepLink');
+            } catch {
+                // ignore
+            }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
+    }, []);
+
     useEffect(() => {
         if (type === 'income') setCategory('salaire');
         else if (type === 'expense' && category === 'salaire') setCategory('autre');

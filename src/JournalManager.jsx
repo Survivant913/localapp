@@ -280,47 +280,54 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [activePageId]);
 
-    // DeepLink depuis GlobalSearch
+    // DeepLink depuis GlobalSearch ou NotificationCenter
     useEffect(() => {
         if (allFolders.length === 0) return;
-        const pending = localStorage.getItem('pendingDeepLink');
-        if (!pending) return;
-        try {
-            const dl = JSON.parse(pending);
-            if (Date.now() - dl.timestamp >= 10000) {
-                localStorage.removeItem('pendingDeepLink');
-                return;
-            }
-            let targetFolderId = null;
-            let targetPageId = null;
 
-            if (dl.type === 'journal_folder') {
-                targetFolderId = dl.itemId;
-            } else if (dl.type === 'journal_page' && allPages.length > 0) {
-                const page = allPages.find(p => String(p.id) === String(dl.itemId));
-                if (page) {
-                    targetFolderId = page.folder_id;
-                    targetPageId = page.id;
-                }
-            }
-
-            if (targetFolderId) {
-                let currFolder = allFolders.find(f => String(f.id) === String(targetFolderId));
-                let safety = 0;
-                while (currFolder && currFolder.parent_id && safety < 20) {
-                    currFolder = allFolders.find(f => String(f.id) === String(currFolder.parent_id));
-                    safety++;
-                }
-                if (currFolder && hasAccessToItem(currFolder)) {
-                    setActiveNotebookId(currFolder.id);
-                    setCurrentFolderId(currFolder.id === targetFolderId ? currFolder.id : targetFolderId);
-                    setActivePageId(targetPageId);
+        const applyDeepLink = (raw = null) => {
+            try {
+                const dl = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!dl || (dl.type !== 'journal_folder' && dl.type !== 'journal_page')) return;
+                if (dl.timestamp && Date.now() - dl.timestamp >= 15000) {
                     localStorage.removeItem('pendingDeepLink');
+                    return;
                 }
+                let targetFolderId = null;
+                let targetPageId = null;
+
+                if (dl.type === 'journal_folder') {
+                    targetFolderId = dl.itemId;
+                } else if (dl.type === 'journal_page' && allPages.length > 0) {
+                    const page = allPages.find(p => String(p.id) === String(dl.itemId));
+                    if (page) {
+                        targetFolderId = page.folder_id;
+                        targetPageId = page.id;
+                    }
+                }
+
+                if (targetFolderId) {
+                    let currFolder = allFolders.find(f => String(f.id) === String(targetFolderId));
+                    let safety = 0;
+                    while (currFolder && currFolder.parent_id && safety < 20) {
+                        currFolder = allFolders.find(f => String(f.id) === String(currFolder.parent_id));
+                        safety++;
+                    }
+                    if (currFolder && hasAccessToItem(currFolder)) {
+                        setActiveNotebookId(currFolder.id);
+                        setCurrentFolderId(currFolder.id === targetFolderId ? currFolder.id : targetFolderId);
+                        setActivePageId(targetPageId);
+                        localStorage.removeItem('pendingDeepLink');
+                    }
+                }
+            } catch (e) {
+                console.error('Erreur lecture deep link:', e);
             }
-        } catch (e) {
-            console.error('Erreur lecture deep link:', e);
-        }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
     }, [allFolders, allPages]);
 
     // BroadcastChannel sync

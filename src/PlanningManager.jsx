@@ -13,6 +13,7 @@ import {
 } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 
 const COLOR_STYLES = {
     blue: {
@@ -163,6 +164,38 @@ export default function PlanningManager({ data, updateData }) {
             showSyncNotice("La tâche sélectionnée n'est plus accessible (liste retirée ou déplacée).");
         }
     }, [selectedTodoTask, activeSelectedTodo]);
+
+    // DeepLink depuis NotificationCenter (pendingDeepLink + alife:deeplink)
+    useEffect(() => {
+        const applyDeepLink = (raw = null) => {
+            try {
+                const link = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!link || (link.type !== 'planning' && link.type !== 'calendar_invite')) return;
+                if (link.timestamp && Date.now() - link.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                if (link.itemId) {
+                    const targetEv = events.find(ev => String(ev.id) === String(link.itemId));
+                    if (!targetEv) return;
+                    const st = targetEv.start_time ? new Date(targetEv.start_time) : null;
+                    if (st && !Number.isNaN(st.getTime())) {
+                        setCurrentDate(st);
+                    }
+                    setSelectedEvent({ type: 'event', data: targetEv });
+                    setIsCreating(false);
+                }
+                localStorage.removeItem('pendingDeepLink');
+            } catch {
+                // ignore malformed deep link
+            }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
+    }, [events]);
 
     useEffect(() => {
         const onEsc = (e) => {
@@ -725,13 +758,16 @@ export default function PlanningManager({ data, updateData }) {
                         insertedParts = partsRes;
                     }
 
+                    const primaryEventId = savedList[0]?.id;
                     const notifs = invitedEmails.map(email => ({
                         user_email: email,
                         title: 'Invitation Agenda',
                         message: `${ownerEmail || 'Un collaborateur'} vous a invité à "${eventBase.title}" (${format(newStart, 'd MMM HH:mm', { locale: fr })}).`,
                         type: 'calendar_invite',
+                        is_read: false,
+                        link: primaryEventId ? `?module=planning&id=${primaryEventId}` : '?module=planning',
                     }));
-                    supabase.from('notifications').insert(notifs).then();
+                    insertNotifications(supabase, notifs);
                 }
 
                 const enriched = savedList.map(ev => ({
@@ -880,8 +916,10 @@ export default function PlanningManager({ data, updateData }) {
                     title: 'Invitation Agenda',
                     message: `${currentUserEmail || 'Un collaborateur'} vous a invité à "${formData.title}" (${format(startObj, 'd MMM HH:mm', { locale: fr })}).`,
                     type: 'calendar_invite',
+                    is_read: false,
+                    link: `?module=planning&id=${targetId}`,
                 }));
-                supabase.from('notifications').insert(notifs).then();
+                insertNotifications(supabase, notifs);
             }
             if (removedEmails.length > 0) {
                 await supabase.from('event_participants').delete().eq('event_id', targetId).in('user_email', removedEmails);

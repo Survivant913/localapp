@@ -192,6 +192,34 @@ export default function ProjectsManager({ data, updateData }) {
         }
     }, [visibleProjects, focusedProjectId, sharingProjectId, editingProjectId]);
 
+    // DeepLink depuis NotificationCenter (pendingDeepLink + alife:deeplink)
+    useEffect(() => {
+        const applyDeepLink = (raw = null) => {
+            try {
+                const dl = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!dl || dl.type !== 'project') return;
+                if (dl.timestamp && Date.now() - dl.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                if (dl.itemId) {
+                    const target = visibleProjects.find(p => String(p.id) === String(dl.itemId));
+                    if (!target) return;
+                    setStatusFilter('all');
+                    setFocusedProjectId(target.id);
+                }
+                localStorage.removeItem('pendingDeepLink');
+            } catch {
+                // ignore malformed deep link
+            }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
+    }, [visibleProjects]);
+
     // Flush des brouillons débouncés au démontage
     const flushProjectNotes = async (projectId) => {
         if (noteTimersRef.current[projectId]) {

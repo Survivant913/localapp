@@ -180,6 +180,45 @@ export default function TodoList({ data, updateData }) {
         }
     }, [accessibleTodos, editingTaskId, movingTask]);
 
+    // DeepLink depuis NotificationCenter (liste partagée ou tâche ciblée)
+    useEffect(() => {
+        const applyDeepLink = (raw = null) => {
+            try {
+                const dl = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!dl || dl.type !== 'todo_list') return;
+                if (dl.timestamp && Date.now() - dl.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                if (dl.itemId) {
+                    const matchedList = allLists.find(l => String(l.id) === String(dl.itemId));
+                    if (matchedList) {
+                        setActiveListId(matchedList.id);
+                        localStorage.removeItem('pendingDeepLink');
+                        return;
+                    }
+                    const matchedTask = accessibleTodos.find(t => String(t.id) === String(dl.itemId));
+                    if (matchedTask) {
+                        const lid = String(matchedTask.listId || matchedTask.list_id || 'default');
+                        if (allLists.some(l => String(l.id) === lid)) {
+                            setActiveListId(lid);
+                        }
+                        localStorage.removeItem('pendingDeepLink');
+                    }
+                } else {
+                    localStorage.removeItem('pendingDeepLink');
+                }
+            } catch {
+                // ignore malformed deep link
+            }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
+    }, [allLists, accessibleTodos]);
+
     useEffect(() => {
         const onKeyDown = (e) => {
             if (e.key === 'Escape') {

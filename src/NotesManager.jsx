@@ -201,19 +201,29 @@ export default function NotesManager({ data, updateData }) {
         }
     }, [data?.mainNote]);
 
-    // DeepLink depuis GlobalSearch ou Dashboard
+    // DeepLink depuis GlobalSearch, Dashboard ou NotificationCenter
     useEffect(() => {
-        try {
-            const raw = localStorage.getItem('pendingDeepLink');
-            if (!raw) return;
-            const parsed = JSON.parse(raw);
-            if (parsed?.type === 'note' && parsed?.itemId && Date.now() - (parsed.timestamp || 0) < 15000) {
+        const applyDeepLink = (raw = null) => {
+            try {
+                const parsed = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!parsed || parsed.type !== 'note') return;
+                if (parsed.timestamp && Date.now() - parsed.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                if (parsed.itemId) {
+                    setReadingNoteId(parsed.itemId);
+                }
                 localStorage.removeItem('pendingDeepLink');
-                setReadingNoteId(parsed.itemId);
+            } catch {
+                // ignore malformed pendingDeepLink
             }
-        } catch {
-            // ignore malformed pendingDeepLink
-        }
+        };
+
+        applyDeepLink();
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
     }, []);
 
     // Fermeture dropdowns au clic extérieur & Escape

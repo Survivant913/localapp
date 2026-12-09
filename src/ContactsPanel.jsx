@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 import { X, UserPlus, MessageCircle, Check, Clock, UserMinus } from 'lucide-react';
 
 export default function ContactsPanel({ isOpen, onClose, user, onStartChat, onlineUsers }) {
@@ -14,32 +15,42 @@ export default function ContactsPanel({ isOpen, onClose, user, onStartChat, onli
 
     const fetchContacts = async () => {
         if (!user) return;
+        const myEmailLower = (user.email || '').trim().toLowerCase();
         // Contacts où l'utilisateur est le propriétaire (user_id)
         const { data: myContacts } = await supabase.from('contacts').select('*').eq('user_id', user.id);
         // Contacts où l'utilisateur a été ajouté (contact_email)
-        const { data: requests } = await supabase.from('contacts').select('*').eq('contact_email', user.email);
-        
-        setContacts([...(myContacts || []), ...(requests || [])]);
+        const { data: requests } = myEmailLower
+            ? await supabase.from('contacts').select('*').ilike('contact_email', myEmailLower)
+            : { data: [] };
+
+        const merged = new Map();
+        [...(myContacts || []), ...(requests || [])].forEach(c => {
+            if (c?.id) merged.set(String(c.id), c);
+        });
+        setContacts(Array.from(merged.values()));
     };
 
     const handleAddContact = async (e) => {
         e.preventDefault();
-        if (!newEmail.trim() || newEmail === user.email) return;
+        const targetEmail = newEmail.trim().toLowerCase();
+        const myEmailLower = (user?.email || '').trim().toLowerCase();
+        if (!targetEmail || targetEmail === myEmailLower) return;
         
         setLoading(true);
         try {
             const { error } = await supabase.from('contacts').insert([
-                { user_id: user.id, contact_email: newEmail.trim().toLowerCase(), status: 'pending', sender_email: user.email }
+                { user_id: user.id, contact_email: targetEmail, status: 'pending', sender_email: myEmailLower || user.email }
             ]);
             if (error) throw error;
             
             // Envoyer une notification à la personne invitée
-            await supabase.from('notifications').insert([{
-                user_email: newEmail.trim().toLowerCase(),
-                title: 'Nouvelle demande d\'ami',
+            await insertNotifications(supabase, [{
+                user_email: targetEmail,
+                title: "Nouvelle demande d'ami",
                 message: `${user.email} souhaite vous ajouter à ses contacts.`,
-                type: 'system',
-                is_read: false
+                type: 'contact_request',
+                is_read: false,
+                link: '?module=contacts',
             }]);
 
             setNewEmail('');
@@ -65,12 +76,13 @@ export default function ContactsPanel({ isOpen, onClose, user, onStartChat, onli
 
         // Envoyer une notification à l'expéditeur
         if (contactEmail) {
-            await supabase.from('notifications').insert([{
-                user_email: contactEmail,
-                title: 'Demande d\'ami acceptée',
+            await insertNotifications(supabase, [{
+                user_email: contactEmail.trim().toLowerCase(),
+                title: "Demande d'ami acceptée",
                 message: `${user.email} a accepté votre demande de contact !`,
-                type: 'system',
-                is_read: false
+                type: 'contact_accepted',
+                is_read: false,
+                link: '?module=contacts',
             }]);
         }
         
@@ -124,11 +136,11 @@ export default function ContactsPanel({ isOpen, onClose, user, onStartChat, onli
 
             <div className="flex-1 overflow-y-auto p-6 pt-0 space-y-6 scrollbar-hide">
                 {/* Demandes reçues */}
-                {contacts.filter(c => c.contact_email === user.email && c.status === 'pending').length > 0 && (
+                {contacts.filter(c => c.contact_email?.trim().toLowerCase() === (user.email || '').trim().toLowerCase() && c.status === 'pending').length > 0 && (
                     <div>
                         <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Demandes reçues</h3>
                         <div className="space-y-2">
-                            {contacts.filter(c => c.contact_email === user.email && c.status === 'pending').map(c => (
+                            {contacts.filter(c => c.contact_email?.trim().toLowerCase() === (user.email || '').trim().toLowerCase() && c.status === 'pending').map(c => (
                                 <div key={c.id} className="p-3 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-between">
                                     <span className="text-sm font-medium dark:text-white truncate">
                                         De : {c.sender_email || 'Utilisateur inconnu'}

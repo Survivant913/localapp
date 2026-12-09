@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import { calculateNextOccurrence, toISODate } from './utils/budgetEngine';
+import { resolveNotificationTarget, emitDeepLink } from './utils/notificationRouting';
 import Login from './Login';
 import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
@@ -121,6 +122,9 @@ export default function App() {
 
  const dataRef = useRef(data);
  useEffect(() => { dataRef.current = data; }, [data]);
+ const currentViewRef = useRef(currentView);
+ useEffect(() => { currentViewRef.current = currentView; }, [currentView]);
+ const navigateFromNotifRef = useRef(null);
 
  const [unsavedChanges, setUnsavedChanges] = useState(false);
  const [isSaving, setIsSaving] = useState(false);
@@ -129,22 +133,24 @@ export default function App() {
  // --- NOUVEAU BLOC : CALCUL INITIAL DES MESSAGES NON LUS ---
  useEffect(() => {
    if (!session?.user?.email) return;
+   const cleanEmail = session.user.email.trim().toLowerCase();
 
    const fetchInitialUnreadCount = async () => {
        const { data: participations } = await supabase
            .from('chat_participants')
-           .select('room_id, last_read_at')
-           .eq('user_email', session.user.email);
+           .select('room_id, last_read_at, status')
+           .ilike('user_email', cleanEmail);
 
-       if (!participations || participations.length === 0) return;
+       const accepted = (participations || []).filter(p => !p.status || p.status === 'accepted');
+       if (accepted.length === 0) return;
 
-       const countPromises = participations.map(async (p) => {
+       const countPromises = accepted.map(async (p) => {
            const { count } = await supabase
                .from('chat_messages')
-               .select('*', { count: 'exact', head: true }) 
+               .select('*', { count: 'exact', head: true })
                .eq('room_id', p.room_id)
                .gt('created_at', p.last_read_at || '2000-01-01');
-           
+
            return count || 0;
        });
 
@@ -154,17 +160,24 @@ export default function App() {
    };
 
    fetchInitialUnreadCount();
- }, [session]); 
+ }, [session?.user?.id, session?.user?.email]);
+
+ useEffect(() => {
+   if (currentView === 'chat') setUnreadCount(0);
+ }, [currentView]);
 
  // --- AJOUT 3 : ÉCOUTEUR GLOBAL DE MESSAGES + NOTIFICATIONS SYSTÈME ---
  useEffect(() => {
-   if (!session) return;
-   
-   if ('Notification' in window && Notification.permission === 'default') {
+   if (!session?.user) return;
+   const cleanEmail = (session.user.email || '').trim().toLowerCase();
+
+   if (
+       dataRef.current?.settings?.notifications_enabled !== false &&
+       'Notification' in window &&
+       Notification.permission === 'default'
+   ) {
        Notification.requestPermission();
    }
-
-   if (currentView === 'chat') setUnreadCount(0);
 
    // Subscribe to global presence
    const presenceChannel = supabase.channel('online-users', {
@@ -198,61 +211,150 @@ export default function App() {
     const channel = supabase.channel('global-chat-notifications')
        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, async (payload) => {
            if (payload.new.sender_id === session.user.id) return;
-           
-           if (currentView !== 'chat') {
-               try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
-               setUnreadCount(prev => prev + 1);
+           const notifsEnabled = dataRef.current?.settings?.notifications_enabled !== false;
 
-               if (Notification.permission === 'granted') {
-                   new Notification("Nouveau Message", {
-                       body: payload.new.content || "Vous avez reçu un message",
-                       silent: true 
-                   });
+           if (currentViewRef.current !== 'chat') {
+               setUnreadCount(prev => prev + 1);
+               if (notifsEnabled) {
+                   try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
+
+                   if ('Notification' in window && Notification.permission === 'granted') {
+                       const browserNotif = new Notification("Nouveau Message", {
+                           body: payload.new.content || "Vous avez reçu un message",
+                           tag: `chat-${payload.new.id}`,
+                           silent: true
+                       });
+                       browserNotif.onclick = () => {
+                           window.focus();
+                           setView('chat');
+                       };
+                   }
                }
            }
        })
        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, async (payload) => {
-           // Si c'est moi l'expéditeur (sur un autre onglet par exemple), on ignore
-           if (payload.new.sender_email === session.user.email) return;
+           const senderLower = (payload.new?.sender_email || '').trim().toLowerCase();
+           const receiverLower = (payload.new?.receiver_email || '').trim().toLowerCase();
+           if (!senderLower || senderLower === cleanEmail) return;
+           if (receiverLower !== cleanEmail) return;
 
-           // Vérifier si je suis le destinataire
-           if (payload.new.receiver_email === session.user.email) {
-               const friendEmail = payload.new.sender_email;
-               
-               // Ouvrir la bulle de discussion automatiquement
-               setActiveFloatingChats(prev => {
-                   if (!prev.includes(friendEmail)) return [...prev, friendEmail];
-                   return prev;
-               });
-               
-               // Jouer le son
+           const friendEmail = senderLower;
+           const notifsEnabled = dataRef.current?.settings?.notifications_enabled !== false;
+
+           // Ouvrir la bulle de discussion automatiquement
+           setActiveFloatingChats(prev => {
+               if (prev.some(e => e.trim().toLowerCase() === friendEmail)) return prev;
+               return [...prev, friendEmail];
+           });
+
+           if (notifsEnabled) {
                try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
-               
-               // Notification navigateur
-               if (Notification.permission === 'granted') {
-                   new Notification(`Message de ${friendEmail.split('@')[0]}`, {
+
+               if ('Notification' in window && Notification.permission === 'granted') {
+                   const browserNotif = new Notification(`Message de ${friendEmail.split('@')[0]}`, {
                        body: payload.new.content,
-                       silent: true 
+                       tag: `dm-${payload.new.id}`,
+                       silent: true
                    });
+                   browserNotif.onclick = () => {
+                       window.focus();
+                       setActiveFloatingChats(prev =>
+                           prev.some(e => e.trim().toLowerCase() === friendEmail) ? prev : [...prev, friendEmail]
+                       );
+                   };
                }
            }
        })
        .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, async (payload) => {
-            const { data: notifData } = await supabase.from('notifications').select('*').eq('user_email', session.user.email).order('created_at', { ascending: false });
-            if (notifData) {
-                setData(prev => ({ ...prev, notifications: notifData }));
-                if (payload.eventType === 'INSERT') {
-                    try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
-                }
-            }
-        })
+           const notifsEnabled = dataRef.current?.settings?.notifications_enabled !== false;
+
+           if (payload.eventType === 'INSERT' && payload.new) {
+               const rowEmail = (payload.new.user_email || '').trim().toLowerCase();
+               if (rowEmail && rowEmail !== cleanEmail) return;
+
+               const incoming = payload.new;
+               let wasAdded = false;
+               setData(prev => {
+                   const current = prev.notifications || [];
+                   if (current.some(n => String(n.id) === String(incoming.id))) return prev;
+                   wasAdded = true;
+                   const nextList = [incoming, ...current].sort(
+                       (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+                   );
+                   return { ...prev, notifications: nextList };
+               });
+
+               if (wasAdded && !incoming.is_read && notifsEnabled) {
+                   try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
+                   if ('Notification' in window && Notification.permission === 'granted') {
+                       const resolved = resolveNotificationTarget(incoming);
+                       const browserNotif = new Notification(
+                           `${resolved.label} — ${incoming.title || 'Notification'}`,
+                           {
+                               body: incoming.message || '',
+                               tag: `notif-${incoming.id}`,
+                               silent: true,
+                           }
+                       );
+                       browserNotif.onclick = () => {
+                           window.focus();
+                           navigateFromNotifRef.current?.(incoming, resolved);
+                           if (!incoming.is_read) {
+                               supabase.from('notifications').update({ is_read: true }).eq('id', incoming.id).then();
+                               setData(prev => ({
+                                   ...prev,
+                                   notifications: (prev.notifications || []).map(n =>
+                                       String(n.id) === String(incoming.id) ? { ...n, is_read: true } : n
+                                   ),
+                               }));
+                           }
+                       };
+                   }
+               }
+               return;
+           }
+
+           if (payload.eventType === 'UPDATE' && payload.new) {
+               const rowEmail = (payload.new.user_email || '').trim().toLowerCase();
+               if (rowEmail && rowEmail !== cleanEmail) return;
+               setData(prev => ({
+                   ...prev,
+                   notifications: (prev.notifications || []).map(n =>
+                       String(n.id) === String(payload.new.id) ? payload.new : n
+                   ),
+               }));
+               return;
+           }
+
+           if (payload.eventType === 'DELETE' && payload.old?.id) {
+               setData(prev => ({
+                   ...prev,
+                   notifications: (prev.notifications || []).filter(
+                       n => String(n.id) !== String(payload.old.id)
+                   ),
+               }));
+               return;
+           }
+
+           const { data: notifData } = await supabase
+               .from('notifications')
+               .select('*')
+               .ilike('user_email', cleanEmail)
+               .order('created_at', { ascending: false });
+           if (notifData) {
+               setData(prev => ({
+                   ...prev,
+                   notifications: notifData.filter(n => !n.user_email || n.user_email.trim().toLowerCase() === cleanEmail),
+               }));
+           }
+       })
        .subscribe();
        // Cleanup subscriptions
        return () => {
            supabase.removeChannel(channel);
            supabase.removeChannel(presenceChannel);
        };
- }, [session, currentView]);
+ }, [session?.user?.id, session?.user?.email]);
 
  // --- GREFFE : ÉCOUTEUR TEMPS RÉEL CALENDRIER (SÉCURITÉ & DISPARITION INSTANTANÉE) ---
  useEffect(() => {
@@ -950,7 +1052,7 @@ export default function App() {
           supabase.from('todo_list_shares').select('*'),
           supabase.from('project_shares').select('*'),
           supabase.from('venture_shares').select('*'),
-          supabase.from('notifications').select('*').order('created_at', { ascending: false })
+          supabase.from('notifications').select('*').ilike('user_email', userEmail).order('created_at', { ascending: false })
         ]);
 
      const [
@@ -1157,7 +1259,7 @@ export default function App() {
        ventures: ventures || [], 
        venture_analytics: venture_analytics || [], // --- NOUVEAU
        account_shares: account_shares || [], // PARTAGES DE COMPTES
-       notifications: notifications || [], // NOTIFICATIONS
+       notifications: (notifications || []).filter(n => n && (!n.user_email || n.user_email.trim().toLowerCase() === (userEmail || '').trim().toLowerCase())), // NOTIFICATIONS ISOLÉES PAR UTILISATEUR
        profile: { ...(profile || {}), id: profile?.id || userId, email: userEmail }, 
        settings: { ...(profile?.settings || {}), theme: loadedTheme },
        customLabels: profile?.custom_labels || {}, mainNote: profile?.settings?.mainNote || ""
@@ -1387,21 +1489,65 @@ export default function App() {
    // --- GESTION DES NOTIFICATIONS ---
    const handleClearAllNotifications = async () => {
        if (!window.confirm("Tout supprimer ?")) return;
+       const cleanEmail = (session?.user?.email || '').trim().toLowerCase();
+       const idsToDelete = (dataRef.current?.notifications || []).map(n => n.id).filter(Boolean);
        setData(prev => ({ ...prev, notifications: [] }));
-       await supabase.from('notifications').delete().eq('user_email', session?.user?.email);
+       if (cleanEmail) {
+           const { error } = await supabase.from('notifications').delete().ilike('user_email', cleanEmail);
+           if (error && idsToDelete.length > 0) {
+               await supabase.from('notifications').delete().in('id', idsToDelete);
+           }
+       }
+   };
+
+   const handleDeleteNotification = async (notifId) => {
+       if (!notifId) return;
+       setData(prev => ({
+           ...prev,
+           notifications: (prev.notifications || []).filter(n => String(n.id) !== String(notifId)),
+       }));
+       await supabase.from('notifications').delete().eq('id', notifId);
    };
    
    const handleMarkAllRead = async () => {
-       const unreadIds = (data.notifications || []).filter(n => !n.is_read).map(n => n.id);
+       const unreadIds = (dataRef.current?.notifications || []).filter(n => !n.is_read).map(n => n.id);
        if (unreadIds.length === 0) return;
        setData(prev => ({ ...prev, notifications: (prev.notifications || []).map(n => ({ ...n, is_read: true })) }));
        await supabase.from('notifications').update({ is_read: true }).in('id', unreadIds);
    };
    
    const handleMarkRead = async (notifId) => {
+       if (!notifId) return;
        setData(prev => ({ ...prev, notifications: (prev.notifications || []).map(n => String(n.id) === String(notifId) ? { ...n, is_read: true } : n) }));
        await supabase.from('notifications').update({ is_read: true }).eq('id', notifId);
    };
+
+   const handleNavigateFromNotification = (notifOrUrl, resolvedTarget = null) => {
+       const target = resolvedTarget || resolveNotificationTarget(notifOrUrl);
+       setIsNotificationCenterOpen(false);
+       if (!target.canNavigate) return;
+
+       if (target.module === 'contacts') {
+           setIsWorkspaceFocus(false);
+           setNavigationId(null);
+           setIsContactsOpen(true);
+           return;
+       }
+
+       if (target.view !== 'workspace') {
+           setIsWorkspaceFocus(false);
+           setNavigationId(null);
+       } else {
+           setNavigationId(target.itemId ? String(target.itemId) : null);
+       }
+
+       emitDeepLink(target);
+       setView(target.view);
+   };
+
+   useEffect(() => {
+       navigateFromNotifRef.current = handleNavigateFromNotification;
+   });
 
    const handleStartFloatingChat = (email) => {
        setActiveFloatingChats(prev => {
@@ -1488,16 +1634,8 @@ export default function App() {
                    onClearAll={handleClearAllNotifications}
                    onMarkAllRead={handleMarkAllRead}
                    onMarkRead={handleMarkRead}
-                   navigateTo={(url) => {
-                       setIsNotificationCenterOpen(false);
-                       const params = new URLSearchParams(url.split('?')[1]);
-                       if (params.get('id')) {
-                           setNavigationId(params.get('id'));
-                       }
-                       if (params.get('module')) {
-                           setView(params.get('module'));
-                       }
-                   }}
+                   onDeleteOne={handleDeleteNotification}
+                   navigateTo={handleNavigateFromNotification}
                />
            )}
            

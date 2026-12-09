@@ -4,6 +4,7 @@ import {
     Table2, Columns3, FileText, Search, Settings2
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 import { createDefaultBoardData, normalizeBoardData, PROSPECTION_STATUSES } from './utils/prospectionDefaults';
 import ProspectionTableView from './components/prospection/ProspectionTableView';
 import DeptManageModal from './components/prospection/DeptManageModal';
@@ -197,11 +198,13 @@ export default function ProspectionManager({ currentUser }) {
         setInviteEmail('');
 
         const board = boards.find(b => b.id === sharingBoardId);
-        await supabase.from('notifications').insert([{
+        await insertNotifications(supabase, [{
             user_email: cleanEmail,
             title: 'Invitation Démarchage',
             message: `${currentUser?.email} vous a invité sur la carte "${board?.title || 'Démarchage'}".`,
             type: 'prospection_share',
+            is_read: false,
+            link: `?module=prospection&id=${sharingBoardId}`,
         }]);
     };
 
