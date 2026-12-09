@@ -1,216 +1,122 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
-    FolderKanban, Calendar, List, Euro, Briefcase, Plus, X,
-    ChevronRight, CheckSquare, Square, Link as LinkIcon,
-    StickyNote, Trash2, Edit, Maximize2, Share2, LogOut,
-    Search, Users, AlertCircle, Copy, Check
+    Plus, Trash2, CheckCircle2, Circle, Layers, Clock, ArrowRight,
+    FileText, Flag, X, Search, Users, Maximize2, Edit2, Wallet, Copy, LogOut,
+    ChevronUp, ChevronDown, LayoutList, Columns3, CalendarRange, CheckSquare,
+    AlertTriangle, Sparkles, Lock, UserCheck, StickyNote, SlidersHorizontal, ExternalLink
 } from 'lucide-react';
-import FocusProjectModal from './FocusProjectModal';
-import ShareProjectModal from './ShareProjectModal';
 import { supabase } from './supabaseClient';
+import ShareProjectModal from './ShareProjectModal';
+import FocusProjectModal from './FocusProjectModal';
+import { emitDeepLink } from './utils/notificationRouting';
+import {
+    PROJECT_PRIORITIES,
+    PROJECT_STATUSES,
+    PROJECT_TEMPLATES,
+    STEP_PRIORITIES,
+    calculateProjectProgress,
+    countProjectStepStats,
+    formatAssigneeLabel,
+    getDeadlineMeta,
+    getProjectCollaborators,
+    getProjectHealth,
+    hasProjectAccess,
+    instantiateProjectTemplate,
+    isAssigneeCurrentUser,
+    isProjectOwner,
+    mapProjectForDB,
+    normalizeEmail,
+    toLocalDateKey,
+    toggleProjectStepInObjectives
+} from './utils/projectHelpers';
 
-const PRIORITY_OPTIONS = [
-    { id: 'none', label: 'Normale', badge: 'text-zinc-500 border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b]', rank: 0 },
-    { id: 'low', label: 'Basse', badge: 'text-sky-600 dark:text-sky-400 border-sky-500/30 bg-sky-500/10', rank: 1 },
-    { id: 'medium', label: 'Moyenne', badge: 'text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/10', rank: 2 },
-    { id: 'high', label: 'Haute', badge: 'text-rose-600 dark:text-rose-400 border-rose-500/30 bg-rose-500/10', rank: 3 },
-];
+export default function ProjectsManager({ data, updateData, setView }) {
+    const projects = useMemo(() => data?.projects || [], [data?.projects]);
+    const projectShares = useMemo(() => data?.project_shares || [], [data?.project_shares]);
+    const accounts = useMemo(() => data?.budget?.accounts || [], [data?.budget?.accounts]);
+    const transactions = useMemo(() => data?.budget?.transactions || [], [data?.budget?.transactions]);
+    const allNotes = useMemo(() => data?.notes || [], [data?.notes]);
+    const currentUserId = data?.profile?.id || null;
+    const currentEmail = normalizeEmail(data?.profile?.email);
+    const isPrivacyMode = data?.settings?.isPrivacyMode || false;
 
-const PRIORITY_MAP = Object.fromEntries(PRIORITY_OPTIONS.map(p => [p.id, p]));
+    const todayKey = toLocalDateKey();
 
-const STATUS_LABELS = {
-    todo: 'À faire',
-    in_progress: 'En cours',
-    on_hold: 'En pause',
-    done: 'Terminé',
-};
+    // Navigation & Filtering State
+    const [viewMode, setViewMode] = useState('list'); // 'list' | 'kanban' | 'timeline'
+    const [searchQuery, setSearchQuery] = useState('');
+    const [filterStatus, setFilterStatus] = useState('all'); // 'all' | PROJECT_STATUSES
+    const [filterPriority, setFilterPriority] = useState('all'); // 'all' | 'Haute' | 'Moyenne' | 'Basse'
+    const [filterScope, setFilterScope] = useState('all'); // 'all' | 'owned' | 'shared' | 'assigned'
+    const [sortBy, setSortBy] = useState('priority'); // 'priority' | 'deadline' | 'progress' | 'title'
+    const [expandedId, setExpandedId] = useState(null);
+    const [stepViewFilter, setStepViewFilter] = useState('all'); // 'all' | 'pending' | 'mine' | 'overdue'
 
-const STATUS_COLORS = {
-    todo: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800',
-    in_progress: 'bg-zinc-900 text-white border-zinc-900 dark:bg-white dark:text-[#09090b] dark:border-white',
-    on_hold: 'bg-zinc-200 text-zinc-700 border-zinc-300 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700',
-    done: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30',
-};
-
-const parseAmount = (val) => {
-    if (!val) return 0;
-    const cleanVal = val.toString().replace(/,/g, '.').replace(/\s/g, '');
-    const floatVal = parseFloat(cleanVal);
-    return Number.isNaN(floatVal) ? 0 : floatVal;
-};
-
-const formatCurrency = (val) =>
-    new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(val || 0);
-
-const calculateProgress = (objectives) => {
-    if (!objectives || objectives.length === 0) return 0;
-    const totalProgress = objectives.reduce((acc, obj) => {
-        if (!obj.subObjectives || obj.subObjectives.length === 0) return acc + (obj.completed ? 100 : 0);
-        const completedSubs = obj.subObjectives.filter(sub => sub.completed).length;
-        return acc + (completedSubs / obj.subObjectives.length) * 100;
-    }, 0);
-    return Math.round(totalProgress / objectives.length);
-};
-
-const getDeadlineMeta = (deadline, isDone) => {
-    if (!deadline) return null;
-    const d = new Date(`${deadline}T00:00:00`);
-    if (Number.isNaN(d.getTime())) return null;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const diffDays = Math.round((d - today) / 86400000);
-    const formatted = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-
-    if (isDone) {
-        return { label: formatted, badge: 'border-zinc-200 dark:border-zinc-800 text-zinc-500 bg-zinc-50 dark:bg-[#09090b]', diffDays };
-    }
-    if (diffDays < 0) {
-        return { label: `RETARD ${Math.abs(diffDays)}J`, badge: 'border-rose-500/30 bg-rose-500/10 text-rose-500', diffDays };
-    }
-    if (diffDays === 0) {
-        return { label: "AUJOURD'HUI", badge: 'border-rose-500/30 bg-rose-500/10 text-rose-500', diffDays };
-    }
-    if (diffDays <= 7) {
-        return { label: `J-${diffDays} (${formatted})`, badge: 'border-amber-500/30 bg-amber-500/10 text-amber-500', diffDays };
-    }
-    return { label: formatted, badge: 'border-zinc-200 dark:border-zinc-800 text-zinc-500 bg-zinc-50 dark:bg-[#09090b]', diffDays };
-};
-
-const getNextAction = (project) => {
-    for (const obj of project.objectives || []) {
-        if (obj.subObjectives && obj.subObjectives.length > 0) {
-            const nextSub = obj.subObjectives.find(s => !s.completed);
-            if (nextSub) return { type: 'sub', objId: obj.id, item: nextSub, parentTitle: obj.title };
-        } else if (!obj.completed) {
-            return { type: 'main', item: obj };
-        }
-    }
-    return null;
-};
-
-const mapProjectForDB = (p) => ({
-    id: p.id,
-    user_id: p.user_id,
-    title: p.title,
-    description: p.description,
-    status: p.status,
-    priority: p.priority,
-    deadline: p.deadline,
-    progress: p.progress,
-    cost: p.cost,
-    linked_account_id: p.linkedAccountId,
-    objectives: p.objectives || [],
-    internal_notes: p.notes,
-});
-
-export default function ProjectsManager({ data, updateData }) {
-    const currentUserId = data?.profile?.id;
-    const currentEmail = (data?.profile?.email || '').trim().toLowerCase();
-
-    // Formulaire projet
-    const [newProjectTitle, setNewProjectTitle] = useState('');
-    const [newProjectDesc, setNewProjectDesc] = useState('');
-    const [newProjectDeadline, setNewProjectDeadline] = useState('');
-    const [newProjectPriority, setNewProjectPriority] = useState('none');
-    const [newProjectCost, setNewProjectCost] = useState('');
-    const [linkedAccountId, setLinkedAccountId] = useState('');
-    const [isCreatingAccount, setIsCreatingAccount] = useState(false);
-    const [tempAccountName, setTempAccountName] = useState('');
-
-    // Interface, filtres & modales par ID
-    const [showForm, setShowForm] = useState(false);
+    // Active Modals (stored by ID, resolved against live visibleProjects)
+    const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
     const [editingProjectId, setEditingProjectId] = useState(null);
     const [focusedProjectId, setFocusedProjectId] = useState(null);
     const [sharingProjectId, setSharingProjectId] = useState(null);
     const [deletingProjectId, setDeletingProjectId] = useState(null);
-    const [expandedProjects, setExpandedProjects] = useState({});
+    const [selectedTemplateId, setSelectedTemplateId] = useState('');
 
-    const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'todo' | 'in_progress' | 'on_hold' | 'done' | 'shared'
-    const [searchQuery, setSearchQuery] = useState('');
-    const [sortBy, setSortBy] = useState('priority'); // 'priority' | 'deadline' | 'progress' | 'alpha'
-    const [syncNotice, setSyncNotice] = useState(null);
+    // Form State
+    const [formData, setFormData] = useState({
+        title: '',
+        description: '',
+        status: 'À faire',
+        priority: 'Moyenne',
+        deadline: '',
+        cost: '',
+        linkedAccountId: ''
+    });
 
-    // Saisie objectifs / sous-tâches / brouillon
-    const [newObjectiveText, setNewObjectiveText] = useState({});
-    const [newSubObjectiveText, setNewSubObjectiveText] = useState({});
-    const [notesDrafts, setNotesDrafts] = useState({});
-    const [noteSyncState, setNoteSyncState] = useState({}); // projectId -> 'saving' | 'saved'
+    // Inline Editors State
+    const [newObjInput, setNewObjInput] = useState('');
+    const [newObjMeta, setNewObjMeta] = useState({ show: false, dueDate: '', priority: 'medium', assignee: '' });
+    const [subInputs, setSubInputs] = useState({});
+    const [subMetaInputs, setSubMetaInputs] = useState({}); // { [objId]: { show, dueDate, priority, assignee } }
+    const [editingStepKey, setEditingStepKey] = useState(null); // `${objId}` or `${objId}:${subId}`
+    const [editingStepDraft, setEditingStepDraft] = useState({ title: '', dueDate: '', priority: 'medium', assignee: '' });
 
+    // Linked Quick Note State
+    const [quickNoteProjectId, setQuickNoteProjectId] = useState(null);
+    const [quickNoteTitle, setQuickNoteTitle] = useState('');
+    const [quickNoteContent, setQuickNoteContent] = useState('');
+
+    // Feedback / Drag State
+    const [todoFlashKey, setTodoFlashKey] = useState(null);
+    const [noteSaveState, setNoteSaveState] = useState({}); // { [pid]: 'saving' | 'saved' }
+    const [draggedProjectId, setDraggedProjectId] = useState(null);
+    const [dragOverColumn, setDragOverColumn] = useState(null);
+
+    // Collaborative Live State & Debounced Notes
+    const [noteDrafts, setNoteDrafts] = useState({});
     const noteTimersRef = useRef({});
-    const dirtyNotesRef = useRef(new Map()); // projectId -> note text
+    const dirtyNotesRef = useRef(new Map());
     const latestDataRef = useRef(data);
-    latestDataRef.current = data;
 
-    const rawAccounts = data?.budget?.accounts || [];
-    const accounts = rawAccounts.filter(a => a && a.id && a.name);
-    const projectShares = data?.project_shares || [];
-
-    const mySharedProjectIds = useMemo(() => {
-        return new Set(
-            projectShares
-                .filter(s => s.user_email?.trim().toLowerCase() === currentEmail)
-                .map(s => String(s.project_id))
-        );
-    }, [projectShares, currentEmail]);
-
-    const visibleProjects = useMemo(() => {
-        return (data?.projects || []).filter(p => {
-            if (!p) return false;
-            if (!p.user_id || !currentUserId || p.user_id === currentUserId) return true;
-            return mySharedProjectIds.has(String(p.id));
-        });
-    }, [data?.projects, currentUserId, mySharedProjectIds]);
-
-    const focusedProject = visibleProjects.find(p => String(p.id) === String(focusedProjectId)) || null;
-    const sharingProject = visibleProjects.find(p => String(p.id) === String(sharingProjectId)) || null;
-
-    const resetForm = () => {
-        setEditingProjectId(null);
-        setShowForm(false);
-        setNewProjectTitle('');
-        setNewProjectDesc('');
-        setNewProjectDeadline('');
-        setNewProjectPriority('none');
-        setNewProjectCost('');
-        setLinkedAccountId('');
-        setIsCreatingAccount(false);
-        setTempAccountName('');
-    };
-
-    // Éjection sécurisée si un projet partagé est retiré ou supprimé pendant l'édition / Focus / Partage
     useEffect(() => {
-        if (focusedProjectId && !visibleProjects.some(p => String(p.id) === String(focusedProjectId))) {
-            setFocusedProjectId(null);
-            setSyncNotice("Ce projet a été supprimé ou vous n'y avez plus accès.");
-        }
-        if (sharingProjectId && !visibleProjects.some(p => String(p.id) === String(sharingProjectId))) {
-            setSharingProjectId(null);
-        }
-        if (editingProjectId && !visibleProjects.some(p => String(p.id) === String(editingProjectId))) {
-            resetForm();
-            setSyncNotice("Le projet en cours d'édition n'est plus accessible.");
-        }
-    }, [visibleProjects, focusedProjectId, sharingProjectId, editingProjectId]);
+        latestDataRef.current = data;
+    }, [data]);
 
-    // DeepLink depuis NotificationCenter (pendingDeepLink + alife:deeplink)
+    // Deep-link consumption (e.g. from Notifications / GlobalSearch)
     useEffect(() => {
         const applyDeepLink = (raw = null) => {
             try {
-                const dl = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
-                if (!dl || dl.type !== 'project') return;
-                if (dl.timestamp && Date.now() - dl.timestamp > 15000) {
+                const parsed = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!parsed || (parsed.type !== 'project' && parsed.module !== 'projects')) return;
+                if (parsed.timestamp && Date.now() - parsed.timestamp > 15000) {
                     localStorage.removeItem('pendingDeepLink');
                     return;
                 }
-                if (dl.itemId) {
-                    const target = visibleProjects.find(p => String(p.id) === String(dl.itemId));
-                    if (!target) return;
-                    setStatusFilter('all');
-                    setFocusedProjectId(target.id);
+                if (parsed.itemId) {
+                    setExpandedId(String(parsed.itemId));
+                    setViewMode('list');
                 }
                 localStorage.removeItem('pendingDeepLink');
             } catch {
-                // ignore malformed deep link
+                // ignore malformed pendingDeepLink
             }
         };
 
@@ -218,1020 +124,2415 @@ export default function ProjectsManager({ data, updateData }) {
         const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
         window.addEventListener('alife:deeplink', onDeepLinkEvt);
         return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
-    }, [visibleProjects]);
+    }, []);
 
-    // Flush des brouillons débouncés au démontage
-    const flushProjectNotes = async (projectId) => {
-        if (noteTimersRef.current[projectId]) {
-            clearTimeout(noteTimersRef.current[projectId]);
-            delete noteTimersRef.current[projectId];
+    const clearPendingProjectTimers = useCallback((pid) => {
+        const key = String(pid);
+        if (noteTimersRef.current[key]) {
+            clearTimeout(noteTimersRef.current[key]);
+            delete noteTimersRef.current[key];
         }
-        if (!dirtyNotesRef.current.has(projectId)) return;
-        const text = dirtyNotesRef.current.get(projectId);
-        dirtyNotesRef.current.delete(projectId);
+        dirtyNotesRef.current.delete(key);
+        setNoteDrafts((prev) => {
+            if (!(key in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[key];
+            return copy;
+        });
+    }, []);
 
-        const latest = latestDataRef.current;
-        const nextProjects = (latest?.projects || []).map(p =>
-            String(p.id) === String(projectId) ? { ...p, notes: text } : p
+    // Collaborator visibility list (strict single source of truth)
+    const visibleProjects = useMemo(() => {
+        return projects.filter((p) =>
+            hasProjectAccess({ project: p, currentUserId, currentEmail, projectShares })
         );
-        setNoteSyncState(prev => ({ ...prev, [projectId]: 'saved' }));
-        updateData(
-            { ...latest, projects: nextProjects },
-            { table: 'projects', id: projectId, action: 'update', data: { internal_notes: text } }
-        );
-    };
+    }, [projects, currentUserId, currentEmail, projectShares]);
 
+    const visibleProjectIdSet = useMemo(
+        () => new Set(visibleProjects.map((p) => String(p.id))),
+        [visibleProjects]
+    );
+
+    const expandedIdStr = expandedId !== null && expandedId !== undefined ? String(expandedId) : null;
+    const activeFocusedProject = useMemo(
+        () => visibleProjects.find((p) => String(p.id) === String(focusedProjectId)) || null,
+        [visibleProjects, focusedProjectId]
+    );
+    const activeSharingProject = useMemo(
+        () => visibleProjects.find((p) => String(p.id) === String(sharingProjectId) && isProjectOwner(p, currentUserId)) || null,
+        [visibleProjects, sharingProjectId, currentUserId]
+    );
+    const activeDeletingProject = useMemo(
+        () => visibleProjects.find((p) => String(p.id) === String(deletingProjectId) && isProjectOwner(p, currentUserId)) || null,
+        [visibleProjects, deletingProjectId, currentUserId]
+    );
+    const activeEditingProject = useMemo(
+        () => visibleProjects.find((p) => String(p.id) === String(editingProjectId)) || null,
+        [visibleProjects, editingProjectId]
+    );
+
+    // Clear pending debounced note timers if a project is evicted or revoked in Realtime
     useEffect(() => {
-        return () => {
-            Object.keys(noteTimersRef.current).forEach(pid => {
+        for (const pid of Object.keys(noteTimersRef.current)) {
+            if (!visibleProjectIdSet.has(String(pid))) {
                 clearTimeout(noteTimersRef.current[pid]);
                 delete noteTimersRef.current[pid];
+            }
+        }
+        for (const pid of Array.from(dirtyNotesRef.current.keys())) {
+            if (!visibleProjectIdSet.has(String(pid))) {
+                dirtyNotesRef.current.delete(pid);
+            }
+        }
+    }, [visibleProjectIdSet]);
+
+    // Check live access using latestDataRef right before mutating or flushing
+    const isProjectAccessibleLive = useCallback((projectId) => {
+        const current = latestDataRef.current;
+        if (!current) return false;
+        const proj = (current.projects || []).find((p) => String(p.id) === String(projectId));
+        if (!proj) return false;
+        const uid = current.profile?.id || null;
+        const email = normalizeEmail(current.profile?.email);
+        const shares = current.project_shares || [];
+        return hasProjectAccess({ project: proj, currentUserId: uid, currentEmail: email, projectShares: shares });
+    }, []);
+
+    // Global & Owned account balance calculation (strictly owner-scoped)
+    const getAccountBalance = useCallback((accountId) => {
+        const targetAcc = accounts.find((a) => String(a.id) === String(accountId));
+        if (!targetAcc) return 0;
+        const txs = transactions.filter((t) => String(t.accountId) === String(accountId));
+        const txBalance = txs.reduce((acc, t) => (t.type === 'income' ? acc + parseFloat(t.amount) : acc - parseFloat(t.amount)), 0);
+        return (parseFloat(targetAcc.initialBalance) || 0) + txBalance;
+    }, [accounts, transactions]);
+
+    const availableForProjectsGlobal = useMemo(() => {
+        const totalBalance = accounts.reduce((sum, acc) => sum + getAccountBalance(acc.id), 0);
+        const safetyBases = data?.budget?.planner?.safetyBases || {};
+        const totalSafety = Object.values(safetyBases).reduce((acc, val) => acc + (parseFloat(val) || 0), 0);
+        const totalPlannerItems = (data?.budget?.planner?.items || []).reduce((acc, item) => acc + (parseFloat(item.cost) || 0), 0);
+        return Math.max(0, totalBalance - totalSafety - totalPlannerItems);
+    }, [accounts, getAccountBalance, data?.budget?.planner?.safetyBases, data?.budget?.planner?.items]);
+
+    // Flush dirty shared notes via partial PATCH (never overwrites objectives/status)
+    const flushProjectNotes = useCallback((projectId, overrideText = null) => {
+        const key = String(projectId);
+        if (noteTimersRef.current[key]) {
+            clearTimeout(noteTimersRef.current[key]);
+            delete noteTimersRef.current[key];
+        }
+        const pendingText = overrideText !== null ? overrideText : dirtyNotesRef.current.get(key);
+        if (pendingText === undefined) return;
+        dirtyNotesRef.current.delete(key);
+
+        if (!isProjectAccessibleLive(projectId)) {
+            setNoteDrafts((prev) => {
+                if (!(key in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[key];
+                return copy;
             });
-            const pendingEntries = [...dirtyNotesRef.current.entries()];
-            dirtyNotesRef.current.clear();
-            pendingEntries.forEach(([pid, text]) => {
-                supabase.from('projects').update({ internal_notes: text }).eq('id', pid).then(({ error }) => {
-                    if (error) console.error('Erreur flush note projet:', error);
+            return;
+        }
+
+        setNoteSaveState((prev) => ({ ...prev, [key]: 'saving' }));
+        updateData(
+            (prev) => ({
+                ...prev,
+                projects: (prev?.projects || []).map((p) =>
+                    String(p.id) === key ? { ...p, notes: pendingText } : p
+                )
+            }),
+            { table: 'projects', id: projectId, action: 'update', data: { internal_notes: pendingText } }
+        );
+        setNoteDrafts((prev) => {
+            if (!(key in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[key];
+            return copy;
+        });
+        setNoteSaveState((prev) => ({ ...prev, [key]: 'saved' }));
+    }, [updateData, isProjectAccessibleLive]);
+
+    // Unmount cleanup: ONLY flush projects to which user still holds live access
+    useEffect(() => {
+        const timers = noteTimersRef.current;
+        const dirty = dirtyNotesRef.current;
+        return () => {
+            Object.values(timers).forEach(clearTimeout);
+            dirty.forEach((text, pid) => {
+                const current = latestDataRef.current;
+                const proj = (current?.projects || []).find((p) => String(p.id) === String(pid));
+                const stillAccessible = hasProjectAccess({
+                    project: proj,
+                    currentUserId: current?.profile?.id || null,
+                    currentEmail: current?.profile?.email || '',
+                    projectShares: current?.project_shares || []
                 });
+                if (!stillAccessible) return;
+                supabase.from('projects').update({ internal_notes: text }).eq('id', proj.id).then(() => {});
             });
         };
     }, []);
 
-    // Calculs financiers sécurisés (respecte l'isolation bancaire entre propriétaire et invité)
-    const getAccountBalance = (accId) => {
-        const rawBalance = (data?.budget?.transactions || [])
-            .filter(t => String(t.accountId || t.account_id) === String(accId))
-            .reduce((acc, t) => (t.type === 'income' ? acc + parseFloat(t.amount || 0) : acc - parseFloat(t.amount || 0)), 0);
-        const safetyBase = data?.budget?.planner?.safetyBases?.[accId] || 0;
-        return rawBalance - safetyBase;
-    };
-
-    const currentTotalBalance = useMemo(() => {
-        const rawTotal = (data?.budget?.transactions || [])
-            .reduce((acc, t) => (t.type === 'income' ? acc + parseFloat(t.amount || 0) : acc - parseFloat(t.amount || 0)), 0);
-        const totalSafetyBase = Object.values(data?.budget?.planner?.safetyBases || {}).reduce((sum, val) => sum + (parseFloat(val) || 0), 0);
-        return rawTotal - totalSafetyBase;
-    }, [data?.budget?.transactions, data?.budget?.planner?.safetyBases]);
-
-    const isProjectOwner = (project) => !project?.user_id || !currentUserId || project.user_id === currentUserId;
-
-    const getProjectFinancialStatus = (project) => {
-        const cost = Number(project?.cost || 0);
-        if (!cost || cost <= 0) return null;
-        const owner = isProjectOwner(project);
-
-        if (project.linkedAccountId) {
-            const hasAccAccess = accounts.some(a => String(a.id) === String(project.linkedAccountId));
-            if (!hasAccAccess) {
-                return { ownerView: false, isFunded: null, missing: null, available: null, fundingPercentage: null, isLinked: true };
+    // Escape handler for modals
+    useEffect(() => {
+        const onKey = (e) => {
+            if (e.key !== 'Escape') return;
+            if (deletingProjectId) setDeletingProjectId(null);
+            else if (isProjectModalOpen) {
+                setIsProjectModalOpen(false);
+                setEditingProjectId(null);
             }
-            const linkedAccountBalance = getAccountBalance(project.linkedAccountId);
-            const fundingPercentage = Math.min(100, (Math.max(0, linkedAccountBalance) / cost) * 100);
-            return { ownerView: true, isFunded: linkedAccountBalance >= cost, missing: Math.max(0, cost - linkedAccountBalance), available: linkedAccountBalance, fundingPercentage, isLinked: true };
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [deletingProjectId, isProjectModalOpen]);
+
+    // Partial atomic project updater
+    const patchProject = useCallback((projectId, computeNextFields, dbPatchBuilder) => {
+        if (!isProjectAccessibleLive(projectId)) return false;
+
+        let computedDbPatch = typeof dbPatchBuilder === 'function' ? null : dbPatchBuilder;
+        if (typeof dbPatchBuilder === 'function') {
+            const currentProj = (latestDataRef.current?.projects || []).find((p) => String(p.id) === String(projectId));
+            if (!currentProj) return false;
+            const nextFields = typeof computeNextFields === 'function' ? computeNextFields(currentProj) : computeNextFields;
+            computedDbPatch = dbPatchBuilder({ ...currentProj, ...nextFields });
         }
 
-        if (!owner) {
-            // Pour un invité sur financement global : ne pas exposer/mélanger la trésorerie personnelle de l'invité
-            return { ownerView: false, isFunded: null, missing: null, available: null, fundingPercentage: null, isLinked: false };
-        }
+        updateData(
+            (prev) => ({
+                ...prev,
+                projects: (prev?.projects || []).map((p) => {
+                    if (String(p.id) !== String(projectId)) return p;
+                    const patch = typeof computeNextFields === 'function' ? computeNextFields(p) : computeNextFields;
+                    return { ...p, ...patch };
+                })
+            }),
+            { table: 'projects', id: projectId, action: 'update', data: computedDbPatch }
+        );
+        return true;
+    }, [updateData, isProjectAccessibleLive]);
 
-        const availableForProjects = Math.max(0, currentTotalBalance);
-        const fundingPercentage = Math.min(100, (availableForProjects / cost) * 100);
-        return { ownerView: true, isFunded: availableForProjects >= cost, missing: Math.max(0, cost - availableForProjects), available: availableForProjects, fundingPercentage, isLinked: false };
-    };
+    // Handler for Focus Modal (supports partial dbPatch)
+    const updateFromFocus = useCallback((updatedProject, partialDbPatch = null) => {
+        if (!updatedProject?.id || !isProjectAccessibleLive(updatedProject.id)) return;
+        const patch = partialDbPatch || mapProjectForDB(updatedProject);
+        const nextFields = {};
+        if ('objectives' in updatedProject) nextFields.objectives = updatedProject.objectives;
+        if ('progress' in updatedProject) nextFields.progress = updatedProject.progress;
+        if ('status' in updatedProject) nextFields.status = updatedProject.status;
+        if ('notes' in updatedProject) nextFields.notes = updatedProject.notes;
 
-    const getProjectHealth = (project, financialStatus) => {
-        let status = 'healthy';
-        if (project.status === 'done') return 'healthy';
-        if (project.deadline) {
-            const meta = getDeadlineMeta(project.deadline, false);
-            if (meta && meta.diffDays <= 0) return 'critical';
-            if (meta && meta.diffDays <= 7) status = 'warning';
-        }
-        if (financialStatus?.ownerView && !financialStatus.isFunded) {
-            if (status !== 'critical') status = 'warning';
-        }
-        return status;
-    };
+        updateData(
+            (prev) => ({
+                ...prev,
+                projects: (prev?.projects || []).map((p) =>
+                    String(p.id) === String(updatedProject.id) ? { ...p, ...nextFields } : p
+                )
+            }),
+            { table: 'projects', id: updatedProject.id, action: 'update', data: patch }
+        );
+    }, [updateData, isProjectAccessibleLive]);
 
-    // Partage : quitter le projet côté invité
+    // Leave shared project (cleans pending timers, DB share row, and UI state)
     const handleLeaveProject = async (projectId) => {
-        if (!window.confirm('Êtes-vous sûr de vouloir quitter ce projet partagé ?')) return;
+        if (!window.confirm('Quitter ce projet partagé ? Il disparaîtra de votre espace.')) return;
         try {
+            clearPendingProjectTimers(projectId);
+
             const myShare = projectShares.find(
-                s => String(s.project_id) === String(projectId) && s.user_email?.trim().toLowerCase() === currentEmail
+                (s) => String(s.project_id) === String(projectId) && normalizeEmail(s.user_email) === currentEmail
             );
-            if (!myShare) return;
-            let delErr = null;
-            if (currentEmail) {
-                const { data: removed, error } = await supabase
+            if (myShare?.id) {
+                const { error } = await supabase.from('project_shares').delete().eq('id', myShare.id);
+                if (error) throw error;
+            } else if (currentEmail) {
+                const { error } = await supabase
                     .from('project_shares')
                     .delete()
                     .eq('project_id', projectId)
-                    .ilike('user_email', currentEmail)
-                    .select('id');
-                delErr = error;
-                if (!error && (!removed || removed.length === 0)) {
-                    const fb = await supabase.from('project_shares').delete().eq('id', myShare.id);
-                    delErr = fb.error;
-                }
-            } else {
-                const { error } = await supabase.from('project_shares').delete().eq('id', myShare.id);
-                delErr = error;
+                    .ilike('user_email', currentEmail);
+                if (error) throw error;
             }
-            if (delErr) throw delErr;
 
-            const nextShares = projectShares.filter(
-                s => !(String(s.project_id) === String(projectId) && s.user_email?.trim().toLowerCase() === currentEmail)
-            );
-            const nextProjects = (data?.projects || []).filter(p => String(p.id) !== String(projectId));
+            if (String(expandedId) === String(projectId)) setExpandedId(null);
             if (String(focusedProjectId) === String(projectId)) setFocusedProjectId(null);
-            if (String(editingProjectId) === String(projectId)) resetForm();
+            if (String(editingProjectId) === String(projectId)) {
+                setEditingProjectId(null);
+                setIsProjectModalOpen(false);
+            }
 
             updateData(
-                { ...data, project_shares: nextShares, projects: nextProjects },
+                (prev) => {
+                    const remainingShares = (prev?.project_shares || []).filter(
+                        (s) => !(String(s.project_id) === String(projectId) && normalizeEmail(s.user_email) === currentEmail)
+                    );
+                    const remainingProjects = (prev?.projects || []).filter((p) => {
+                        if (String(p.id) !== String(projectId)) return true;
+                        return isProjectOwner(p, currentUserId);
+                    });
+                    return {
+                        ...prev,
+                        project_shares: remainingShares,
+                        projects: remainingProjects
+                    };
+                },
                 { table: 'project_shares', action: 'broadcast' }
             );
         } catch (err) {
-            console.error('Erreur lors de la sortie du projet:', err);
-            alert('Impossible de quitter le projet : ' + (err.message || 'Erreur réseau'));
+            console.error('Erreur leave project:', err);
         }
     };
 
-    // CRUD Projet & Objectifs
-    const updateFullProject = (updatedProject) => {
-        const nextProjects = (data?.projects || []).map(p => (p.id === updatedProject.id ? updatedProject : p));
+    // Delete own project
+    const confirmDeleteProject = () => {
+        const target = activeDeletingProject;
+        if (!target || !isProjectOwner(target, currentUserId)) {
+            setDeletingProjectId(null);
+            return;
+        }
+        const idToDelete = target.id;
+        clearPendingProjectTimers(idToDelete);
+        setDeletingProjectId(null);
+        if (String(expandedId) === String(idToDelete)) setExpandedId(null);
+        if (String(focusedProjectId) === String(idToDelete)) setFocusedProjectId(null);
+        if (String(sharingProjectId) === String(idToDelete)) setSharingProjectId(null);
+
         updateData(
-            { ...data, projects: nextProjects },
-            { table: 'projects', id: updatedProject.id, action: 'update', data: mapProjectForDB(updatedProject) }
+            (prev) => ({
+                ...prev,
+                projects: (prev?.projects || []).filter((p) => String(p.id) !== String(idToDelete)),
+                project_shares: (prev?.project_shares || []).filter((s) => String(s.project_id) !== String(idToDelete))
+            }),
+            [
+                { table: 'project_shares', filter: { column: 'project_id', value: idToDelete } },
+                { table: 'projects', id: idToDelete, action: 'delete' }
+            ]
         );
     };
 
-    const saveNewAccount = (e) => {
-        if (e) e.preventDefault();
-        if (!tempAccountName.trim()) return;
-        const newId = Date.now().toString();
-        const newAccount = { id: newId, name: tempAccountName.trim(), user_id: currentUserId };
-        const nextBudget = { ...data.budget, accounts: [...accounts, newAccount] };
-        updateData(
-            { ...data, budget: nextBudget },
-            { table: 'accounts', action: 'insert', data: newAccount }
-        );
-        setLinkedAccountId(newId);
-        setTempAccountName('');
-        setIsCreatingAccount(false);
+    // Open Create / Edit Modal
+    const openCreateModal = () => {
+        setEditingProjectId(null);
+        setSelectedTemplateId('');
+        setFormData({
+            title: '',
+            description: '',
+            status: 'À faire',
+            priority: 'Moyenne',
+            deadline: '',
+            cost: '',
+            linkedAccountId: ''
+        });
+        setIsProjectModalOpen(true);
+    };
+
+    const openEditModal = (project) => {
+        setEditingProjectId(project.id);
+        setSelectedTemplateId('');
+        setFormData({
+            title: project.title || '',
+            description: project.description || '',
+            status: project.status || 'À faire',
+            priority: project.priority || 'Moyenne',
+            deadline: project.deadline || '',
+            cost: project.cost ?? '',
+            linkedAccountId: project.linkedAccountId || ''
+        });
+        setIsProjectModalOpen(true);
     };
 
     const handleProjectSubmit = (e) => {
         e.preventDefault();
-        if (!newProjectTitle.trim()) return;
-        setSyncNotice(null);
+        const trimmedTitle = formData.title.trim();
+        if (!trimmedTitle) return;
 
-        const payloadData = {
-            title: newProjectTitle.trim(),
-            description: newProjectDesc.trim(),
-            deadline: newProjectDeadline || null,
-            priority: newProjectPriority,
-            cost: parseAmount(newProjectCost) || 0,
-            linkedAccountId: linkedAccountId || null,
-        };
+        const parsedCost = parseFloat(formData.cost) || 0;
 
-        if (editingProjectId) {
-            const target = visibleProjects.find(p => p.id === editingProjectId);
-            if (!target) {
-                resetForm();
+        if (activeEditingProject) {
+            if (!isProjectAccessibleLive(activeEditingProject.id)) {
+                setIsProjectModalOpen(false);
+                setEditingProjectId(null);
                 return;
             }
-            const updated = { ...target, ...payloadData };
-            updateFullProject(updated);
-            resetForm();
+            const isOwner = isProjectOwner(activeEditingProject, currentUserId);
+            const updatedFields = {
+                title: trimmedTitle,
+                description: formData.description.trim(),
+                status: formData.status,
+                priority: formData.priority,
+                deadline: formData.deadline,
+                ...(isOwner
+                    ? {
+                        cost: parsedCost,
+                        linkedAccountId: formData.linkedAccountId || null
+                    }
+                    : {})
+            };
+
+            const dbPatch = {
+                title: updatedFields.title,
+                description: updatedFields.description,
+                status: updatedFields.status,
+                priority: updatedFields.priority,
+                deadline: updatedFields.deadline,
+                ...(isOwner
+                    ? {
+                        cost: parsedCost,
+                        linked_account_id: formData.linkedAccountId || null
+                    }
+                    : {})
+            };
+
+            patchProject(activeEditingProject.id, updatedFields, dbPatch);
         } else {
-            const newProject = {
-                id: Date.now(),
-                user_id: currentUserId,
-                ...payloadData,
+            const initialObjectives = selectedTemplateId ? instantiateProjectTemplate(selectedTemplateId) : [];
+            const newId = Date.now();
+            const newProj = {
+                id: newId,
+                user_id: currentUserId || undefined,
+                title: trimmedTitle,
+                description: formData.description.trim(),
+                status: formData.status,
+                priority: formData.priority,
+                deadline: formData.deadline,
+                cost: parsedCost,
+                linkedAccountId: formData.linkedAccountId || null,
+                objectives: initialObjectives,
                 progress: 0,
-                objectives: [],
-                status: 'todo',
-                notes: '',
+                notes: ''
             };
             updateData(
-                { ...data, projects: [...(data?.projects || []), newProject] },
-                { table: 'projects', action: 'insert', data: mapProjectForDB(newProject) }
+                (prev) => ({ ...prev, projects: [newProj, ...(prev?.projects || [])] }),
+                { table: 'projects', action: 'insert', data: mapProjectForDB(newProj) }
             );
-            setExpandedProjects(prev => ({ ...prev, [newProject.id]: true }));
-            resetForm();
+            setExpandedId(newId);
         }
+
+        setIsProjectModalOpen(false);
+        setEditingProjectId(null);
     };
 
-    const startEditProject = (project) => {
-        setEditingProjectId(project.id);
-        setNewProjectTitle(project.title || '');
-        setNewProjectDesc(project.description || '');
-        setNewProjectDeadline(project.deadline || '');
-        setNewProjectPriority(project.priority || 'none');
-        setNewProjectCost(project.cost || '');
-        setLinkedAccountId(project.linkedAccountId ? String(project.linkedAccountId) : '');
-        setShowForm(true);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    };
-
-    const duplicateProject = (project) => {
-        const clonedObjectives = (project.objectives || []).map((obj, idx) => ({
+    // Duplicate project cleanly (strips host linkedAccountId if caller is guest)
+    const handleDuplicateProject = (project) => {
+        const seed = Date.now();
+        const owner = isProjectOwner(project, currentUserId);
+        let idx = 1;
+        const clonedObjectives = (project.objectives || []).map((obj) => ({
             ...obj,
-            id: Date.now() + idx + 1,
+            id: `${seed}-${idx++}`,
             completed: false,
-            subObjectives: (obj.subObjectives || []).map((sub, sIdx) => ({
+            assignee: '',
+            subObjectives: (obj.subObjectives || []).map((sub) => ({
                 ...sub,
-                id: Date.now() + idx * 100 + sIdx + 10,
+                id: `${seed}-${idx++}`,
                 completed: false,
-            })),
+                assignee: ''
+            }))
         }));
-        const copyProj = {
-            id: Date.now(),
-            user_id: currentUserId,
-            title: `${project.title} (copie)`,
+
+        const clone = {
+            id: seed,
+            user_id: currentUserId || undefined,
+            title: `${project.title} (Copie)`,
             description: project.description || '',
-            deadline: project.deadline || null,
-            priority: project.priority || 'none',
-            cost: project.cost || 0,
-            linkedAccountId: isProjectOwner(project) ? (project.linkedAccountId || null) : null,
-            progress: 0,
+            status: 'À faire',
+            priority: project.priority || 'Moyenne',
+            deadline: project.deadline || '',
+            cost: parseFloat(project.cost) || 0,
+            linkedAccountId: owner ? (project.linkedAccountId || null) : null,
             objectives: clonedObjectives,
+            progress: 0,
+            notes: project.notes || ''
+        };
+
+        updateData(
+            (prev) => ({ ...prev, projects: [clone, ...(prev?.projects || [])] }),
+            { table: 'projects', action: 'insert', data: mapProjectForDB(clone) }
+        );
+        setExpandedId(clone.id);
+    };
+
+    // Objective & Sub-objective handlers (all atomic partial patches)
+    const updateObjectivesAtomic = (projectId, transformFn) => {
+        patchProject(
+            projectId,
+            (proj) => {
+                const nextObjectives = transformFn(proj.objectives || []);
+                return {
+                    objectives: nextObjectives,
+                    progress: calculateProjectProgress(nextObjectives)
+                };
+            },
+            (updatedProj) => ({
+                objectives: updatedProj.objectives,
+                progress: updatedProj.progress
+            })
+        );
+    };
+
+    const handleApplyTemplate = (projectId, templateId) => {
+        const generated = instantiateProjectTemplate(templateId);
+        if (generated.length === 0) return;
+        updateObjectivesAtomic(projectId, (prev) => [...prev, ...generated]);
+    };
+
+    const handleAddObjective = (projectId, e) => {
+        e.preventDefault();
+        const title = newObjInput.trim();
+        if (!title) return;
+        updateObjectivesAtomic(projectId, (prev) => [
+            ...prev,
+            {
+                id: `${Date.now()}`,
+                title,
+                completed: false,
+                dueDate: newObjMeta.dueDate || '',
+                priority: newObjMeta.priority || 'medium',
+                assignee: newObjMeta.assignee || '',
+                subObjectives: []
+            }
+        ]);
+        setNewObjInput('');
+        setNewObjMeta({ show: false, dueDate: '', priority: 'medium', assignee: '' });
+    };
+
+    const handleToggleObjective = (projectId, objId) => {
+        updateObjectivesAtomic(projectId, (prev) => toggleProjectStepInObjectives(prev, { objId }));
+    };
+
+    const handleDeleteObjective = (projectId, objId) => {
+        updateObjectivesAtomic(projectId, (prev) => prev.filter((o) => String(o.id) !== String(objId)));
+    };
+
+    const handleMoveObjective = (projectId, objIndex, direction) => {
+        const targetIndex = objIndex + direction;
+        patchProject(
+            projectId,
+            (proj) => {
+                const list = [...(proj.objectives || [])];
+                if (targetIndex < 0 || targetIndex >= list.length) return {};
+                [list[objIndex], list[targetIndex]] = [list[targetIndex], list[objIndex]];
+                return { objectives: list };
+            },
+            (updated) => ({ objectives: updated.objectives })
+        );
+    };
+
+    const handleAddSubObjective = (projectId, objId, e) => {
+        e.preventDefault();
+        const title = (subInputs[objId] || '').trim();
+        if (!title) return;
+        const meta = subMetaInputs[objId] || {};
+        updateObjectivesAtomic(projectId, (prev) =>
+            prev.map((obj) => {
+                if (String(obj.id) !== String(objId)) return obj;
+                return {
+                    ...obj,
+                    completed: false,
+                    subObjectives: [
+                        ...(obj.subObjectives || []),
+                        {
+                            id: `${Date.now()}`,
+                            title,
+                            completed: false,
+                            dueDate: meta.dueDate || '',
+                            priority: meta.priority || 'medium',
+                            assignee: meta.assignee || ''
+                        }
+                    ]
+                };
+            })
+        );
+        setSubInputs((prev) => ({ ...prev, [objId]: '' }));
+        setSubMetaInputs((prev) => ({ ...prev, [objId]: { show: false, dueDate: '', priority: 'medium', assignee: '' } }));
+    };
+
+    const handleToggleSubObjective = (projectId, objId, subId) => {
+        updateObjectivesAtomic(projectId, (prev) => toggleProjectStepInObjectives(prev, { objId, subId }));
+    };
+
+    const handleDeleteSubObjective = (projectId, objId, subId) => {
+        updateObjectivesAtomic(projectId, (prev) =>
+            prev.map((obj) => {
+                if (String(obj.id) !== String(objId)) return obj;
+                const nextSubs = (obj.subObjectives || []).filter((s) => String(s.id) !== String(subId));
+                const allDone = nextSubs.length > 0 && nextSubs.every((s) => s.completed);
+                return { ...obj, subObjectives: nextSubs, completed: nextSubs.length === 0 ? obj.completed : allDone };
+            })
+        );
+    };
+
+    const startEditingStep = (key, item) => {
+        setEditingStepKey(key);
+        setEditingStepDraft({
+            title: item.title || '',
+            dueDate: item.dueDate || '',
+            priority: item.priority || 'medium',
+            assignee: item.assignee || ''
+        });
+    };
+
+    const saveEditingStep = (projectId, objId, subId = null) => {
+        const cleanTitle = editingStepDraft.title.trim();
+        if (!cleanTitle) {
+            setEditingStepKey(null);
+            return;
+        }
+        updateObjectivesAtomic(projectId, (prev) =>
+            prev.map((obj) => {
+                if (String(obj.id) !== String(objId)) return obj;
+                if (subId === null) {
+                    return {
+                        ...obj,
+                        title: cleanTitle,
+                        dueDate: editingStepDraft.dueDate || '',
+                        priority: editingStepDraft.priority || 'medium',
+                        assignee: editingStepDraft.assignee || ''
+                    };
+                }
+                return {
+                    ...obj,
+                    subObjectives: (obj.subObjectives || []).map((sub) =>
+                        String(sub.id) === String(subId)
+                            ? {
+                                ...sub,
+                                title: cleanTitle,
+                                dueDate: editingStepDraft.dueDate || '',
+                                priority: editingStepDraft.priority || 'medium',
+                                assignee: editingStepDraft.assignee || ''
+                            }
+                            : sub
+                    )
+                };
+            })
+        );
+        setEditingStepKey(null);
+    };
+
+    // Push any objective / step straight into To-Do
+    const handleSendStepToTodo = (project, stepTitle, stepPriority = 'medium', stepDueDate = '', flashId = '') => {
+        const validPriority = ['high', 'medium', 'low'].includes(stepPriority) ? stepPriority : 'medium';
+        const todoId = Date.now();
+        const dbTodo = {
+            id: todoId,
+            text: `[${project.title}] ${stepTitle}`,
+            completed: false,
             status: 'todo',
-            notes: project.notes || '',
+            priority: validPriority,
+            deadline: stepDueDate || null,
+            scheduled_date: stepDueDate || null,
+            duration_minutes: null,
+            list_id: 'default'
         };
-        updateData(
-            { ...data, projects: [...(data?.projects || []), copyProj] },
-            { table: 'projects', action: 'insert', data: mapProjectForDB(copyProj) }
-        );
-    };
-
-    const confirmDeleteProject = async (projectId) => {
-        if (noteTimersRef.current[projectId]) {
-            clearTimeout(noteTimersRef.current[projectId]);
-            delete noteTimersRef.current[projectId];
-        }
-        dirtyNotesRef.current.delete(projectId);
-
-        try {
-            await supabase.from('project_shares').delete().eq('project_id', projectId);
-        } catch (e) {
-            console.error('Nettoyage partages projet:', e);
-        }
-
-        const nextProjects = (data?.projects || []).filter(p => p.id !== projectId);
-        const nextShares = projectShares.filter(s => String(s.project_id) !== String(projectId));
-
-        if (String(focusedProjectId) === String(projectId)) setFocusedProjectId(null);
-        if (String(sharingProjectId) === String(projectId)) setSharingProjectId(null);
-        if (String(editingProjectId) === String(projectId)) resetForm();
-        setDeletingProjectId(null);
 
         updateData(
-            { ...data, projects: nextProjects, project_shares: nextShares },
-            { table: 'projects', id: projectId, action: 'delete' }
+            (prev) => ({
+                ...prev,
+                todos: [
+                    ...(prev?.todos || []),
+                    { ...dbTodo, listId: 'default' }
+                ]
+            }),
+            { table: 'todos', action: 'insert', data: dbTodo }
         );
-    };
-
-    const addObjective = (projectId) => {
-        const text = (newObjectiveText[projectId] || '').trim();
-        if (!text) return;
-        const proj = visibleProjects.find(p => p.id === projectId);
-        if (!proj) return;
-
-        const newObjectives = [...(proj.objectives || []), { id: Date.now(), title: text, completed: false, subObjectives: [] }];
-        updateFullProject({ ...proj, objectives: newObjectives, progress: calculateProgress(newObjectives) });
-        setNewObjectiveText(prev => ({ ...prev, [projectId]: '' }));
-    };
-
-    const toggleObjective = (projectId, objId) => {
-        const proj = visibleProjects.find(p => p.id === projectId);
-        if (!proj) return;
-        const newObjectives = (proj.objectives || []).map(o => {
-            if (o.id !== objId) return o;
-            const nextDone = !o.completed;
-            const nextSubs = (o.subObjectives || []).map(s => ({ ...s, completed: nextDone }));
-            return { ...o, completed: nextDone, subObjectives: nextSubs };
-        });
-        updateFullProject({ ...proj, objectives: newObjectives, progress: calculateProgress(newObjectives) });
-    };
-
-    const deleteObjective = (projectId, objId) => {
-        const proj = visibleProjects.find(p => p.id === projectId);
-        if (!proj) return;
-        const newObjectives = (proj.objectives || []).filter(o => o.id !== objId);
-        updateFullProject({ ...proj, objectives: newObjectives, progress: calculateProgress(newObjectives) });
-    };
-
-    const addSubObjective = (projectId, objId) => {
-        const key = `${projectId}-${objId}`;
-        const text = (newSubObjectiveText[key] || '').trim();
-        if (!text) return;
-        const proj = visibleProjects.find(p => p.id === projectId);
-        if (!proj) return;
-
-        const newObjectives = (proj.objectives || []).map(o =>
-            o.id === objId
-                ? { ...o, subObjectives: [...(o.subObjectives || []), { id: Date.now(), title: text, completed: false }] }
-                : o
-        );
-        updateFullProject({ ...proj, objectives: newObjectives, progress: calculateProgress(newObjectives) });
-        setNewSubObjectiveText(prev => ({ ...prev, [key]: '' }));
-    };
-
-    const toggleSubObjective = (projectId, objId, subId) => {
-        const proj = visibleProjects.find(p => p.id === projectId);
-        if (!proj) return;
-        const newObjectives = (proj.objectives || []).map(o => {
-            if (o.id !== objId) return o;
-            const newSubs = (o.subObjectives || []).map(s => (s.id === subId ? { ...s, completed: !s.completed } : s));
-            return { ...o, subObjectives: newSubs };
-        });
-        updateFullProject({ ...proj, objectives: newObjectives, progress: calculateProgress(newObjectives) });
-    };
-
-    const deleteSubObjective = (projectId, objId, subId) => {
-        const proj = visibleProjects.find(p => p.id === projectId);
-        if (!proj) return;
-        const newObjectives = (proj.objectives || []).map(o =>
-            o.id === objId
-                ? { ...o, subObjectives: (o.subObjectives || []).filter(s => s.id !== subId) }
-                : o
-        );
-        updateFullProject({ ...proj, objectives: newObjectives, progress: calculateProgress(newObjectives) });
-    };
-
-    const completeNextStepInline = (project, step, e) => {
-        e.stopPropagation();
-        if (!step) return;
-        if (step.type === 'sub') {
-            toggleSubObjective(project.id, step.objId, step.item.id);
-        } else {
-            toggleObjective(project.id, step.item.id);
+        if (flashId) {
+            setTodoFlashKey(flashId);
+            setTimeout(() => setTodoFlashKey((prev) => (prev === flashId ? null : prev)), 2000);
         }
     };
 
-    const updateProjectStatus = (projectId, newStatus) => {
-        const nextProjects = (data?.projects || []).map(p => (p.id === projectId ? { ...p, status: newStatus } : p));
+    // Create a linked Bloc-notes note directly from a project
+    const handleCreateLinkedNote = (project, e) => {
+        e.preventDefault();
+        const title = quickNoteTitle.trim();
+        const content = quickNoteContent.trim();
+        if (!title && !content) return;
+
+        const nowIso = new Date().toISOString();
+        const noteId = Date.now();
+        const dbNote = {
+            id: noteId,
+            title: title || `Note — ${project.title}`,
+            content,
+            color: 'bg-gray-100',
+            is_pinned: false,
+            linked_project_id: project.id,
+            created_at: nowIso
+        };
+
         updateData(
-            { ...data, projects: nextProjects },
-            { table: 'projects', id: projectId, action: 'update', data: { status: newStatus } }
+            (prev) => ({
+                ...prev,
+                notes: [
+                    { ...dbNote, isPinned: false, linkedProjectId: project.id },
+                    ...(prev?.notes || [])
+                ]
+            }),
+            { table: 'notes', action: 'insert', data: dbNote }
         );
+
+        setQuickNoteTitle('');
+        setQuickNoteContent('');
+        setQuickNoteProjectId(null);
     };
 
-    const handleNoteDraftChange = (projectId, newNotes) => {
-        setNotesDrafts(prev => ({ ...prev, [projectId]: newNotes }));
-        dirtyNotesRef.current.set(projectId, newNotes);
-        setNoteSyncState(prev => ({ ...prev, [projectId]: 'saving' }));
-
-        if (noteTimersRef.current[projectId]) clearTimeout(noteTimersRef.current[projectId]);
-        noteTimersRef.current[projectId] = setTimeout(() => {
-            flushProjectNotes(projectId);
-        }, 700);
+    const handleOpenLinkedNote = (noteId) => {
+        emitDeepLink({ deepLinkType: 'note', module: 'notes', itemId: String(noteId) });
+        if (typeof setView === 'function') setView('notes');
     };
 
-    // Métriques globales & filtrage/tri (sans muter data.projects !)
+    // Debounced Note change handler
+    const handleNoteChange = (projectId, newNotes) => {
+        const key = String(projectId);
+        if (!isProjectAccessibleLive(projectId)) return;
+        setNoteDrafts((prev) => ({ ...prev, [key]: newNotes }));
+        dirtyNotesRef.current.set(key, newNotes);
+        setNoteSaveState((prev) => ({ ...prev, [key]: 'saving' }));
+
+        if (noteTimersRef.current[key]) clearTimeout(noteTimersRef.current[key]);
+        noteTimersRef.current[key] = setTimeout(() => {
+            flushProjectNotes(projectId, newNotes);
+        }, 600);
+    };
+
+    const handleUpdateStatus = (projectId, newStatus) => {
+        patchProject(projectId, { status: newStatus }, { status: newStatus });
+    };
+
+    // Portfolio KPI Summary (scoped strictly to visibleProjects + owner-only financial totals)
     const portfolioStats = useMemo(() => {
-        const active = visibleProjects.filter(p => p.status !== 'done' && p.status !== 'on_hold');
-        const avgProgress = visibleProjects.length > 0
-            ? Math.round(visibleProjects.reduce((s, p) => s + Number(p.progress || 0), 0) / visibleProjects.length)
-            : 0;
-        const criticalCount = visibleProjects.filter(p => {
-            const fs = getProjectFinancialStatus(p);
-            return getProjectHealth(p, fs) === 'critical';
-        }).length;
-        const totalCost = visibleProjects
-            .filter(p => isProjectOwner(p))
-            .reduce((s, p) => s + Number(p.cost || 0), 0);
+        let activeCount = 0;
+        let completedCount = 0;
+        let totalProgress = 0;
+        let totalCostOwner = 0;
+        let myAssignedSteps = 0;
+        let attentionCount = 0;
 
+        for (const p of visibleProjects) {
+            const owner = isProjectOwner(p, currentUserId);
+            const prog = calculateProjectProgress(p.objectives || []);
+            const stats = countProjectStepStats(p, { isOwner: owner, currentEmail, todayKey });
+            const health = getProjectHealth(p, { todayKey, stepStats: stats });
+
+            totalProgress += prog;
+            myAssignedSteps += stats.mySteps;
+            if (p.status === 'Terminé') completedCount += 1;
+            else activeCount += 1;
+            if (health.code === 'overdue' || health.code === 'at_risk') attentionCount += 1;
+            if (owner && p.status !== 'Terminé') totalCostOwner += parseFloat(p.cost) || 0;
+        }
+
+        const avgProgress = visibleProjects.length > 0 ? Math.round(totalProgress / visibleProjects.length) : 0;
         return {
-            total: visibleProjects.length,
-            activeCount: active.length,
+            activeCount,
+            completedCount,
             avgProgress,
-            criticalCount,
-            totalCost,
+            totalCostOwner,
+            myAssignedSteps,
+            attentionCount,
+            totalCount: visibleProjects.length
         };
-    }, [visibleProjects, accounts, currentTotalBalance]);
+    }, [visibleProjects, currentUserId, currentEmail, todayKey]);
 
+    // Filter + Sort Visible Projects
     const filteredSortedProjects = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
-        return [...visibleProjects]
-            .filter(p => {
-                if (statusFilter === 'shared') {
-                    const hasOutShares = projectShares.some(s => String(s.project_id) === String(p.id));
-                    if (isProjectOwner(p) && !hasOutShares) return false;
-                } else if (statusFilter !== 'all' && (p.status || 'todo') !== statusFilter) {
-                    return false;
+        const prioWeight = { Haute: 3, Moyenne: 2, Basse: 1 };
+
+        return visibleProjects
+            .filter((p) => {
+                const isOwner = isProjectOwner(p, currentUserId);
+                if (filterStatus !== 'all' && p.status !== filterStatus) return false;
+                if (filterPriority !== 'all' && p.priority !== filterPriority) return false;
+                if (filterScope === 'owned' && !isOwner) return false;
+                if (filterScope === 'shared') {
+                    const hasGuestShares = projectShares.some((s) => String(s.project_id) === String(p.id));
+                    if (isOwner && !hasGuestShares) return false;
+                }
+                if (filterScope === 'assigned') {
+                    const stats = countProjectStepStats(p, { isOwner, currentEmail, todayKey });
+                    if (stats.mySteps === 0) return false;
                 }
                 if (q) {
-                    const objTxt = (p.objectives || []).map(o => o.title).join(' ');
-                    if (!`${p.title || ''} ${p.description || ''} ${objTxt}`.toLowerCase().includes(q)) return false;
+                    const hay = [
+                        p.title,
+                        p.description,
+                        p.notes,
+                        ...(p.objectives || []).flatMap((o) => [o.title, ...(o.subObjectives || []).map((s) => s.title)])
+                    ]
+                        .filter(Boolean)
+                        .join(' ')
+                        .toLowerCase();
+                    if (!hay.includes(q)) return false;
                 }
                 return true;
             })
             .sort((a, b) => {
-                if (sortBy === 'alpha') return (a.title || '').localeCompare(b.title || '', 'fr');
-                if (sortBy === 'progress') return Number(b.progress || 0) - Number(a.progress || 0);
-                if (sortBy === 'deadline') {
-                    if (a.deadline && b.deadline) return new Date(a.deadline) - new Date(b.deadline);
-                    if (a.deadline) return -1;
-                    if (b.deadline) return 1;
-                }
-                const diffP = (PRIORITY_MAP[b.priority || 'none']?.rank || 0) - (PRIORITY_MAP[a.priority || 'none']?.rank || 0);
-                if (diffP !== 0) return diffP;
-                if (a.deadline && b.deadline) return new Date(a.deadline) - new Date(b.deadline);
-                if (a.deadline) return -1;
-                if (b.deadline) return 1;
-                return 0;
-            });
-    }, [visibleProjects, statusFilter, searchQuery, sortBy, projectShares]);
+                if (a.status === 'Terminé' && b.status !== 'Terminé') return 1;
+                if (a.status !== 'Terminé' && b.status === 'Terminé') return -1;
 
-    const inputClass = 'w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-white placeholder-zinc-400 outline-none focus:border-zinc-500 text-sm';
-    const labelClass = 'block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5';
+                if (sortBy === 'priority') {
+                    const diff = (prioWeight[b.priority] || 0) - (prioWeight[a.priority] || 0);
+                    if (diff !== 0) return diff;
+                    if (a.deadline && b.deadline) return a.deadline.localeCompare(b.deadline);
+                    return a.deadline ? -1 : b.deadline ? 1 : 0;
+                }
+                if (sortBy === 'deadline') {
+                    if (!a.deadline && !b.deadline) return 0;
+                    if (!a.deadline) return 1;
+                    if (!b.deadline) return -1;
+                    return a.deadline.localeCompare(b.deadline);
+                }
+                if (sortBy === 'progress') {
+                    return calculateProjectProgress(b.objectives || []) - calculateProjectProgress(a.objectives || []);
+                }
+                return (a.title || '').localeCompare(b.title || '');
+            });
+    }, [visibleProjects, filterStatus, filterPriority, filterScope, searchQuery, sortBy, currentUserId, currentEmail, todayKey, projectShares]);
+
+    // Financial isolation helper: strict owner gate
+    const getProjectFinancialStatus = (project) => {
+        const isOwner = isProjectOwner(project, currentUserId);
+        const cost = parseFloat(project.cost) || 0;
+        if (cost <= 0) return null;
+        if (!isOwner) return { cost, isPrivateOnly: true };
+
+        let accountName = 'Budget Libre Global';
+        let availableBalance = availableForProjectsGlobal;
+        let linkedAcc = null;
+        if (project.linkedAccountId) {
+            linkedAcc = accounts.find((a) => String(a.id) === String(project.linkedAccountId));
+            if (linkedAcc) {
+                accountName = linkedAcc.name;
+                availableBalance = getAccountBalance(linkedAcc.id);
+            }
+        }
+        const fundingPercent = Math.min(100, Math.max(0, Math.round((availableBalance / cost) * 100)));
+        const missingAmount = Math.max(0, cost - availableBalance);
+        const recentTx = linkedAcc
+            ? transactions.filter((t) => String(t.accountId) === String(linkedAcc.id)).slice(0, 3)
+            : [];
+
+        return { cost, availableBalance, fundingPercent, missingAmount, accountName, recentTx, isPrivateOnly: false };
+    };
+
+    const getPriorityBadgeStyle = (p) => {
+        if (p === 'Haute' || p === 'high') return 'border-rose-500/40 text-rose-500 bg-rose-500/5';
+        if (p === 'Basse' || p === 'low') return 'border-zinc-300 dark:border-zinc-700 text-zinc-400';
+        return 'border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300';
+    };
+
+    const getHealthBadge = (health) => {
+        if (health.code === 'done') return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500';
+        if (health.code === 'overdue') return 'border-rose-500/30 bg-rose-500/10 text-rose-500';
+        if (health.code === 'at_risk') return 'border-amber-500/30 bg-amber-500/10 text-amber-500';
+        if (health.code === 'paused') return 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400';
+        return 'border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400';
+    };
+
+    // Timeline bucketing for Roadmap View
+    const timelineGroups = useMemo(() => {
+        const groups = {
+            overdue: [],
+            thisWeek: [],
+            later: [],
+            noDeadline: [],
+            done: []
+        };
+        for (const p of filteredSortedProjects) {
+            if (p.status === 'Terminé') {
+                groups.done.push(p);
+                continue;
+            }
+            const meta = getDeadlineMeta(p.deadline, p.status, todayKey);
+            if (!p.deadline || meta.diffDays === null) groups.noDeadline.push(p);
+            else if (meta.isOverdue) groups.overdue.push(p);
+            else if (meta.diffDays <= 7) groups.thisWeek.push(p);
+            else groups.later.push(p);
+        }
+        return [
+            { id: 'overdue', title: 'En retard', items: groups.overdue, tone: 'text-rose-500 border-rose-500/30' },
+            { id: 'thisWeek', title: '7 prochains jours', items: groups.thisWeek, tone: 'text-amber-500 border-amber-500/30' },
+            { id: 'later', title: 'À venir (Au-delà de 7 j)', items: groups.later, tone: 'text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-800' },
+            { id: 'noDeadline', title: 'Sans échéance fixée', items: groups.noDeadline, tone: 'text-zinc-500 border-zinc-200 dark:border-zinc-800' },
+            { id: 'done', title: 'Terminés', items: groups.done, tone: 'text-emerald-500 border-emerald-500/30' }
+        ].filter((g) => g.items.length > 0);
+    }, [filteredSortedProjects, todayKey]);
 
     return (
-        <div className="space-y-6 fade-in w-full max-w-[1920px] mx-auto p-6 md:p-8 pb-24">
-            {sharingProject && (
-                <ShareProjectModal
-                    project={sharingProject}
-                    shares={projectShares.filter(s => String(s.project_id) === String(sharingProject.id))}
-                    onClose={() => setSharingProjectId(null)}
-                    updateData={updateData}
-                    data={data}
-                />
-            )}
-
-            {focusedProject && (
-                <FocusProjectModal
-                    project={focusedProject}
-                    onClose={() => setFocusedProjectId(null)}
-                    updateProject={updateFullProject}
-                    accounts={accounts}
-                    availableForProjects={currentTotalBalance}
-                    getAccountBalance={getAccountBalance}
-                    currentUserId={currentUserId}
-                />
-            )}
-
-            {syncNotice && (
-                <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-mono">
-                    <span className="flex items-center gap-2"><AlertCircle size={14} /> {syncNotice}</span>
-                    <button onClick={() => setSyncNotice(null)} className="hover:opacity-70"><X size={14} /></button>
-                </div>
-            )}
-
-            {/* EN-TÊTE + KPIs BRUTS */}
-            <div className="flex flex-wrap justify-between items-center gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
+        <div className="space-y-6 pb-20 animate-fade-in">
+            {/* Header & KPI Strip */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
                 <div>
-                    <h2 className="text-2xl font-black tracking-tight text-zinc-900 dark:text-white flex items-center gap-2.5">
-                        <FolderKanban size={22} /> Projets
-                    </h2>
-                    <p className="text-xs font-mono text-zinc-500 mt-1">
-                        Pilotage des objectifs, suivi budgétaire et collaboration temps réel
-                    </p>
-                </div>
-                {!showForm && (
-                    <button
-                        onClick={() => setShowForm(true)}
-                        className="px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg text-xs font-mono font-bold flex items-center gap-2 hover:opacity-90"
-                    >
-                        <Plus size={15} /> Nouveau Projet
-                    </button>
-                )}
-            </div>
-
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Projets Actifs</span>
-                    <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">
-                        {portfolioStats.activeCount} <span className="text-sm font-normal text-zinc-400">/ {portfolioStats.total}</span>
-                    </p>
-                </div>
-                <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Progression Moyenne</span>
-                    <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">{portfolioStats.avgProgress}%</p>
-                </div>
-                <div className={`p-4 rounded-xl border ${portfolioStats.criticalCount > 0 ? 'bg-rose-500/5 border-rose-500/30' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800'}`}>
-                    <span className={`text-[10px] font-mono uppercase tracking-wider ${portfolioStats.criticalCount > 0 ? 'text-rose-500' : 'text-zinc-500'}`}>Critiques / Retard</span>
-                    <p className={`text-2xl font-black font-mono mt-1 ${portfolioStats.criticalCount > 0 ? 'text-rose-500' : 'text-zinc-900 dark:text-white'}`}>{portfolioStats.criticalCount}</p>
-                </div>
-                <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Budget Total Engagé</span>
-                    <p className="text-2xl font-black font-mono text-zinc-900 dark:text-white mt-1">{formatCurrency(portfolioStats.totalCost)}</p>
-                </div>
-            </div>
-
-            {/* FORMULAIRE CRÉATION / ÉDITION */}
-            {showForm && (
-                <div className="bg-white dark:bg-[#111113] p-6 rounded-xl border border-zinc-300 dark:border-zinc-700 space-y-5">
-                    <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-800">
-                        <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-2">
-                            {editingProjectId ? <Edit size={16} /> : <Plus size={16} />}
-                            {editingProjectId ? 'Modifier le projet' : 'Nouveau projet'}
-                        </h3>
-                        <button onClick={resetForm} className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-500 hover:text-rose-500 flex items-center gap-1">
-                            <X size={14} /> Annuler
-                        </button>
+                    <div className="flex items-center gap-2.5">
+                        <h2 className="text-2xl font-bold text-zinc-900 dark:text-white tracking-tight">Mes Projets</h2>
+                        <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-500">
+                            {portfolioStats.totalCount} total
+                        </span>
                     </div>
-
-                    <form onSubmit={handleProjectSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                        <div className="md:col-span-2">
-                            <label className={labelClass}>Nom du projet</label>
-                            <input type="text" required value={newProjectTitle} onChange={e => setNewProjectTitle(e.target.value)} className={`${inputClass} font-bold text-base`} placeholder="Ex : Refonte Plateforme..." autoFocus />
-                        </div>
-                        <div className="md:col-span-2">
-                            <label className={labelClass}>Description</label>
-                            <input type="text" value={newProjectDesc} onChange={e => setNewProjectDesc(e.target.value)} className={inputClass} placeholder="Objectif principal du projet..." />
-                        </div>
-
-                        <div>
-                            <label className={labelClass}>Priorité</label>
-                            <div className="grid grid-cols-4 gap-1.5 font-mono text-[11px]">
-                                {PRIORITY_OPTIONS.map(p => (
-                                    <button
-                                        key={p.id}
-                                        type="button"
-                                        onClick={() => setNewProjectPriority(p.id)}
-                                        className={`py-2 rounded-lg border font-bold transition-colors ${newProjectPriority === p.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
-                                    >
-                                        {p.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className={labelClass}>Échéance</label>
-                            <input type="date" value={newProjectDeadline} onChange={e => setNewProjectDeadline(e.target.value)} className={inputClass} />
-                        </div>
-
-                        <div className="md:col-span-2 bg-zinc-50 dark:bg-[#09090b] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label className={labelClass}>Coût estimé (€)</label>
-                                <input type="text" value={newProjectCost} onChange={e => setNewProjectCost(e.target.value)} className={inputClass} placeholder="0" />
-                            </div>
-                            <div>
-                                <label className={labelClass}>Compte dédié (Optionnel)</label>
-                                <div className="flex gap-2">
-                                    {isCreatingAccount ? (
-                                        <div className="flex-1 flex gap-2">
-                                            <input type="text" value={tempAccountName} onChange={e => setTempAccountName(e.target.value)} className={`${inputClass} flex-1`} placeholder="Nom du compte..." autoFocus />
-                                            <button type="button" onClick={saveNewAccount} className="px-3 bg-emerald-500 text-white rounded-lg text-xs font-mono font-bold"><Check size={15} /></button>
-                                            <button type="button" onClick={() => setIsCreatingAccount(false)} className="px-3 bg-zinc-200 dark:bg-zinc-800 text-zinc-500 rounded-lg"><X size={15} /></button>
-                                        </div>
-                                    ) : (
-                                        <>
-                                            <select value={linkedAccountId || ''} onChange={e => setLinkedAccountId(e.target.value)} className={`${inputClass} flex-1`}>
-                                                <option value="">(Financement Global)</option>
-                                                {accounts.map(acc => <option key={acc.id} value={String(acc.id)}>{acc.name}</option>)}
-                                            </select>
-                                            <button type="button" onClick={() => setIsCreatingAccount(true)} className="px-3 bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-lg hover:opacity-80" title="Créer un compte">
-                                                <Plus size={16} />
-                                            </button>
-                                        </>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="md:col-span-2 flex justify-end gap-2">
-                            <button type="submit" className="px-6 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono font-bold text-xs uppercase rounded-lg hover:opacity-90">
-                                {editingProjectId ? 'Enregistrer' : 'Créer le projet'}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* BARRE FILTRES, RECHERCHE & TRI */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 p-1 rounded-lg text-[11px] font-mono">
-                    {[
-                        { id: 'all', label: 'Tous' },
-                        { id: 'todo', label: 'À faire' },
-                        { id: 'in_progress', label: 'En cours' },
-                        { id: 'on_hold', label: 'En pause' },
-                        { id: 'done', label: 'Terminés' },
-                        { id: 'shared', label: 'Partagés' },
-                    ].map(f => (
-                        <button
-                            key={f.id}
-                            onClick={() => setStatusFilter(f.id)}
-                            className={`px-2.5 py-1 rounded-md font-bold transition-colors ${statusFilter === f.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
-                        >
-                            {f.label}
-                        </button>
-                    ))}
+                    <p className="text-xs font-mono text-zinc-500 mt-1">
+                        Pilotez vos chantiers en Liste, Kanban ou Échéancier avec collaboration temps réel
+                    </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-0.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 p-1 rounded-lg text-[10px] font-mono">
+                    {/* View Switcher */}
+                    <div className="inline-flex p-1 bg-zinc-100 dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg">
                         {[
-                            { id: 'priority', label: 'Priorité' },
-                            { id: 'deadline', label: 'Échéance' },
-                            { id: 'progress', label: 'Avancement' },
-                            { id: 'alpha', label: 'A–Z' },
-                        ].map(s => (
+                            { id: 'list', label: 'Liste', Icon: LayoutList },
+                            { id: 'kanban', label: 'Kanban', Icon: Columns3 },
+                            { id: 'timeline', label: 'Échéancier', Icon: CalendarRange }
+                        ].map((mode) => (
                             <button
-                                key={s.id}
-                                onClick={() => setSortBy(s.id)}
-                                className={`px-2 py-1 rounded font-bold transition-colors ${sortBy === s.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                key={mode.id}
+                                type="button"
+                                onClick={() => setViewMode(mode.id)}
+                                className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-bold flex items-center gap-1.5 transition-colors ${
+                                    viewMode === mode.id
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                }`}
                             >
-                                {s.label}
+                                <mode.Icon size={13} />
+                                {mode.label}
                             </button>
                         ))}
                     </div>
 
-                    <div className="relative">
-                        <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
-                        <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={e => setSearchQuery(e.target.value)}
-                            placeholder="Rechercher..."
-                            className="w-44 pl-8 pr-7 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
-                        />
-                        {searchQuery && (
-                            <button onClick={() => setSearchQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400"><X size={12} /></button>
-                        )}
-                    </div>
+                    <button
+                        type="button"
+                        onClick={openCreateModal}
+                        className="px-4 py-2 bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] font-mono text-xs font-bold rounded-lg flex items-center gap-2 transition-opacity"
+                    >
+                        <Plus size={15} /> Nouveau Projet
+                    </button>
                 </div>
             </div>
 
-            {/* LISTE DES PROJETS */}
-            <div className="space-y-5">
-                {filteredSortedProjects.length === 0 && !showForm && (
-                    <div className="text-center py-20 bg-white dark:bg-[#111113] rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800">
-                        <FolderKanban className="mx-auto h-12 w-12 text-zinc-300 dark:text-zinc-700 mb-3" />
-                        <p className="text-xs font-mono uppercase tracking-wider text-zinc-400">Aucun projet correspondant</p>
+            {/* KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-4">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-1">Projets Actifs</span>
+                    <div className="flex items-baseline gap-2">
+                        <span className="text-2xl font-mono font-bold text-zinc-900 dark:text-white">{portfolioStats.activeCount}</span>
+                        <span className="text-[11px] font-mono text-zinc-400">/ {portfolioStats.completedCount} clos</span>
                     </div>
-                )}
+                </div>
 
-                {filteredSortedProjects.map(project => {
-                    const isOwner = isProjectOwner(project);
-                    const financialStatus = getProjectFinancialStatus(project);
-                    const safeProgress = Math.min(100, Math.max(0, Number(project.progress || 0)));
-                    const globalScore = project.cost > 0 && financialStatus?.ownerView && financialStatus.fundingPercentage !== null
-                        ? (safeProgress + financialStatus.fundingPercentage) / 2
-                        : safeProgress;
+                <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-4">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-1">Progression Moy.</span>
+                    <div className="flex items-baseline gap-2">
+                        <span className="text-2xl font-mono font-bold text-zinc-900 dark:text-white">{portfolioStats.avgProgress}%</span>
+                    </div>
+                </div>
 
-                    const health = getProjectHealth(project, financialStatus);
-                    const deadlineMeta = getDeadlineMeta(project.deadline, project.status === 'done');
-                    const prioInfo = PRIORITY_MAP[project.priority || 'none'] || PRIORITY_MAP.none;
-                    const sharesForThisProject = projectShares.filter(s => String(s.project_id) === String(project.id));
-                    const nextAction = getNextAction(project);
-                    const linkedNotes = (data?.notes || []).filter(n =>
-                        String(n.linkedProjectId) === String(project.id) && (!n.user_id || !currentUserId || n.user_id === currentUserId)
-                    );
-                    const displayNotes = notesDrafts[project.id] !== undefined ? notesDrafts[project.id] : (project.notes || '');
+                <div
+                    onClick={() => setFilterScope((prev) => (prev === 'assigned' ? 'all' : 'assigned'))}
+                    className={`cursor-pointer border rounded-xl p-4 transition-colors ${
+                        filterScope === 'assigned'
+                            ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]'
+                            : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700'
+                    }`}
+                    title="Filtrer les projets avec des étapes qui vous sont assignées"
+                >
+                    <span className={`text-[10px] font-mono uppercase tracking-wider block mb-1 ${filterScope === 'assigned' ? 'opacity-75' : 'text-zinc-500'}`}>
+                        Mes Étapes Assignées
+                    </span>
+                    <div className="flex items-baseline justify-between">
+                        <span className="text-2xl font-mono font-bold">{portfolioStats.myAssignedSteps}</span>
+                        <UserCheck size={14} className="opacity-60" />
+                    </div>
+                </div>
 
-                    let totalSubCount = 0;
-                    let doneSubCount = 0;
-                    (project.objectives || []).forEach(o => {
-                        if (o.subObjectives && o.subObjectives.length > 0) {
-                            totalSubCount += o.subObjectives.length;
-                            doneSubCount += o.subObjectives.filter(s => s.completed).length;
-                        } else {
-                            totalSubCount += 1;
-                            if (o.completed) doneSubCount += 1;
-                        }
-                    });
+                <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-4">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-1">Alertes / Retard</span>
+                    <div className="flex items-baseline justify-between">
+                        <span className={`text-2xl font-mono font-bold ${portfolioStats.attentionCount > 0 ? 'text-rose-500' : 'text-zinc-900 dark:text-white'}`}>
+                            {portfolioStats.attentionCount}
+                        </span>
+                        {portfolioStats.attentionCount > 0 && <AlertTriangle size={14} className="text-rose-500" />}
+                    </div>
+                </div>
 
-                    return (
-                        <div key={project.id} className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden hover:border-zinc-400 dark:hover:border-zinc-700 transition-colors">
-                            {/* EN-TÊTE CARTE */}
-                            <div className="p-5 md:p-6 cursor-pointer" onClick={() => setExpandedProjects(prev => ({ ...prev, [project.id]: !prev[project.id] }))}>
-                                <div className="flex flex-col sm:flex-row justify-between items-start gap-4 mb-5">
-                                    <div className="flex items-start gap-5 w-full min-w-0">
-                                        {/* Score Circulaire */}
-                                        <div className="relative inline-flex items-center justify-center w-16 h-16 shrink-0">
-                                            <svg className="w-full h-full transform -rotate-90" viewBox="0 0 80 80">
-                                                <circle cx="40" cy="40" r="34" stroke="currentColor" strokeWidth="6" fill="none" className="text-zinc-200 dark:text-zinc-800" />
-                                                <circle cx="40" cy="40" r="34" stroke="currentColor" strokeWidth="6" fill="none" strokeDasharray={34 * 2 * Math.PI} strokeDashoffset={34 * 2 * Math.PI * (1 - globalScore / 100)} className={`transition-all duration-700 ${globalScore >= 100 ? 'text-emerald-500' : 'text-zinc-900 dark:text-white'}`} strokeLinecap="round" />
-                                            </svg>
-                                            <span className="absolute text-sm font-mono font-bold text-zinc-900 dark:text-white">{Math.round(globalScore)}%</span>
-                                        </div>
+                <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 col-span-2 lg:col-span-1">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-1">Budget Engagé</span>
+                    <span className="text-2xl font-mono font-bold text-zinc-900 dark:text-white">
+                        {isPrivacyMode ? '•••• €' : `${portfolioStats.totalCostOwner.toLocaleString()} €`}
+                    </span>
+                </div>
+            </div>
 
-                                        <div className="flex-1 min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                                                <h3 className="text-lg md:text-xl font-black text-zinc-900 dark:text-white leading-tight truncate">{project.title}</h3>
-                                                <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${health === 'critical' ? 'bg-rose-500' : health === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                                            </div>
+            {/* Filter & Search Bar */}
+            <div className="flex flex-col xl:flex-row gap-3 justify-between items-stretch xl:items-center bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-3">
+                <div className="relative flex-1">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+                    <input
+                        type="text"
+                        placeholder="Rechercher projet, étape, note partagée..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="w-full pl-9 pr-8 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                    />
+                    {searchQuery && (
+                        <button
+                            type="button"
+                            onClick={() => setSearchQuery('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                        >
+                            <X size={13} />
+                        </button>
+                    )}
+                </div>
 
-                                            <div className="flex flex-wrap items-center gap-1.5 mb-2 font-mono text-[9px]">
-                                                <span className={`px-2 py-0.5 rounded border font-bold uppercase ${STATUS_COLORS[project.status || 'todo']}`}>
-                                                    {STATUS_LABELS[project.status || 'todo']}
-                                                </span>
-                                                {project.priority && project.priority !== 'none' && (
-                                                    <span className={`px-2 py-0.5 rounded border font-bold uppercase ${prioInfo.badge}`}>
-                                                        Priorité {prioInfo.label}
-                                                    </span>
-                                                )}
-                                                {deadlineMeta && (
-                                                    <span className={`flex items-center gap-1 px-2 py-0.5 rounded border font-bold uppercase ${deadlineMeta.badge}`}>
-                                                        <Calendar size={10} /> {deadlineMeta.label}
-                                                    </span>
-                                                )}
-                                                {!isOwner ? (
-                                                    <span className="flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 font-bold uppercase">
-                                                        <Users size={10} /> Invité
-                                                    </span>
-                                                ) : sharesForThisProject.length > 0 && (
-                                                    <span className="flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500 font-bold uppercase">
-                                                        <Users size={10} /> Partagé ({sharesForThisProject.length})
-                                                    </span>
-                                                )}
-                                            </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    <select
+                        value={filterScope}
+                        onChange={(e) => setFilterScope(e.target.value)}
+                        className="px-2.5 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-700 dark:text-zinc-300 outline-none"
+                    >
+                        <option value="all">Périmètre : Tous</option>
+                        <option value="owned">Mes projets (Hôte)</option>
+                        <option value="shared">Collaborations partagées</option>
+                        <option value="assigned">Avec mes tâches assignées</option>
+                    </select>
 
-                                            {project.description && (
-                                                <p className="text-zinc-500 dark:text-zinc-400 text-xs line-clamp-2">{project.description}</p>
-                                            )}
+                    <select
+                        value={filterStatus}
+                        onChange={(e) => setFilterStatus(e.target.value)}
+                        className="px-2.5 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-700 dark:text-zinc-300 outline-none"
+                    >
+                        <option value="all">Statut : Tous</option>
+                        {PROJECT_STATUSES.map((st) => (
+                            <option key={st} value={st}>{st}</option>
+                        ))}
+                    </select>
 
-                                            {nextAction && (
-                                                <div className="mt-2.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs max-w-full">
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => completeNextStepInline(project, nextAction, e)}
-                                                        className="w-4 h-4 rounded border border-zinc-400 dark:border-zinc-600 hover:border-emerald-500 flex items-center justify-center shrink-0"
-                                                        title="Valider cette prochaine étape"
-                                                    />
-                                                    <span className="text-[10px] font-mono uppercase text-zinc-400 shrink-0">Suivant :</span>
-                                                    <span className="font-semibold text-zinc-800 dark:text-zinc-200 truncate">{nextAction.item.title}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
+                    <select
+                        value={filterPriority}
+                        onChange={(e) => setFilterPriority(e.target.value)}
+                        className="px-2.5 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-700 dark:text-zinc-300 outline-none"
+                    >
+                        <option value="all">Priorité : Toutes</option>
+                        {PROJECT_PRIORITIES.map((pr) => (
+                            <option key={pr} value={pr}>{pr}</option>
+                        ))}
+                    </select>
 
-                                    {/* Actions Capsule */}
-                                    <div className="flex items-center gap-1 bg-zinc-50 dark:bg-[#09090b] p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 ml-auto sm:ml-0 shrink-0">
-                                        {!isOwner ? (
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); handleLeaveProject(project.id); }}
-                                                className="text-zinc-400 hover:text-rose-500 p-1.5 rounded transition-colors"
-                                                title="Quitter le projet partagé"
-                                            >
-                                                <LogOut size={16} />
-                                            </button>
-                                        ) : (
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); setSharingProjectId(project.id); }}
-                                                className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white p-1.5 rounded transition-colors relative"
-                                                title="Partager"
-                                            >
-                                                <Share2 size={16} />
-                                                {sharesForThisProject.length > 0 && (
-                                                    <span className="absolute top-1 right-1 w-1.5 h-1.5 bg-amber-500 rounded-full" />
-                                                )}
-                                            </button>
-                                        )}
+                    <select
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value)}
+                        className="px-2.5 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-700 dark:text-zinc-300 outline-none"
+                    >
+                        <option value="priority">Trier : Priorité</option>
+                        <option value="deadline">Trier : Échéance</option>
+                        <option value="progress">Trier : Avancement</option>
+                        <option value="title">Trier : Nom A-Z</option>
+                    </select>
+                </div>
+            </div>
 
-                                        <button
-                                            onClick={(e) => { e.stopPropagation(); setFocusedProjectId(project.id); }}
-                                            className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white p-1.5 rounded transition-colors"
-                                            title="Mode Focus"
-                                        >
-                                            <Maximize2 size={16} />
-                                        </button>
-
-                                        {isOwner && (
-                                            <>
-                                                <button
-                                                    onClick={(e) => { e.stopPropagation(); duplicateProject(project); }}
-                                                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white p-1.5 rounded transition-colors"
-                                                    title="Dupliquer"
-                                                >
-                                                    <Copy size={15} />
-                                                </button>
-                                                <button
-                                                    onClick={(e) => { e.stopPropagation(); startEditProject(project); }}
-                                                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white p-1.5 rounded transition-colors"
-                                                    title="Modifier"
-                                                >
-                                                    <Edit size={15} />
-                                                </button>
-                                                {deletingProjectId === project.id ? (
-                                                    <button
-                                                        onClick={(e) => { e.stopPropagation(); confirmDeleteProject(project.id); }}
-                                                        className="px-2.5 py-1 bg-rose-600 text-white text-[10px] font-mono font-bold rounded hover:bg-rose-700"
-                                                    >
-                                                        Confirmer
-                                                    </button>
-                                                ) : (
-                                                    <button
-                                                        onClick={(e) => { e.stopPropagation(); setDeletingProjectId(project.id); }}
-                                                        className="text-zinc-400 hover:text-rose-500 p-1.5 rounded transition-colors"
-                                                        title="Supprimer"
-                                                    >
-                                                        <Trash2 size={15} />
-                                                    </button>
-                                                )}
-                                            </>
-                                        )}
-
-                                        <div className="w-px h-5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
-                                        <div className={`p-1 text-zinc-400 transition-transform duration-200 ${expandedProjects[project.id] ? 'rotate-90 text-zinc-900 dark:text-white' : ''}`}>
-                                            <ChevronRight size={17} />
-                                        </div>
-                                    </div>
+            {/* Empty State */}
+            {filteredSortedProjects.length === 0 ? (
+                <div className="py-16 text-center bg-white dark:bg-[#111113] rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800">
+                    <Layers className="w-10 h-10 text-zinc-400 mx-auto mb-3 opacity-60" />
+                    <p className="text-zinc-700 dark:text-zinc-300 font-bold text-sm">Aucun projet trouvé</p>
+                    <p className="text-zinc-500 text-xs font-mono mt-1">
+                        Ajustez vos filtres ou créez un nouveau projet avec un modèle de démarrage.
+                    </p>
+                    <button
+                        type="button"
+                        onClick={openCreateModal}
+                        className="mt-4 px-4 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold inline-flex items-center gap-1.5"
+                    >
+                        <Plus size={14} /> Nouveau Projet
+                    </button>
+                </div>
+            ) : viewMode === 'kanban' ? (
+                /* ================= KANBAN VIEW ================= */
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
+                    {PROJECT_STATUSES.map((statusCol) => {
+                        const colProjects = filteredSortedProjects.filter((p) => (p.status || 'À faire') === statusCol);
+                        const isDropTarget = dragOverColumn === statusCol;
+                        return (
+                            <div
+                                key={statusCol}
+                                onDragOver={(e) => {
+                                    e.preventDefault();
+                                    if (dragOverColumn !== statusCol) setDragOverColumn(statusCol);
+                                }}
+                                onDragLeave={() => setDragOverColumn(null)}
+                                onDrop={(e) => {
+                                    e.preventDefault();
+                                    setDragOverColumn(null);
+                                    const droppedId = e.dataTransfer.getData('text/plain') || draggedProjectId;
+                                    if (droppedId) handleUpdateStatus(droppedId, statusCol);
+                                    setDraggedProjectId(null);
+                                }}
+                                className={`rounded-xl border p-3 transition-colors min-h-[260px] ${
+                                    isDropTarget
+                                        ? 'border-zinc-900 dark:border-white bg-zinc-100/80 dark:bg-zinc-900/70'
+                                        : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]'
+                                }`}
+                            >
+                                <div className="flex items-center justify-between px-1 pb-3 mb-3 border-b border-zinc-200 dark:border-zinc-800">
+                                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
+                                        {statusCol}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500">
+                                        {colProjects.length}
+                                    </span>
                                 </div>
 
-                                {/* Barres progression & budget */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-zinc-100 dark:border-zinc-800/80">
-                                    <div className="space-y-1.5">
-                                        <div className="flex justify-between text-[11px] font-mono uppercase tracking-wider text-zinc-500">
-                                            <span className="flex items-center gap-1.5"><Briefcase size={12} /> Objectifs & Étapes ({doneSubCount}/{totalSubCount})</span>
-                                            <span className="font-bold text-zinc-900 dark:text-white">{safeProgress}%</span>
-                                        </div>
-                                        <div className="h-1.5 w-full bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                            <div className="h-full transition-all duration-500 bg-zinc-900 dark:bg-white rounded-full" style={{ width: `${safeProgress}%` }} />
-                                        </div>
-                                    </div>
+                                <div className="space-y-3">
+                                    {colProjects.map((project) => {
+                                        const owner = isProjectOwner(project, currentUserId);
+                                        const progress = calculateProjectProgress(project.objectives || []);
+                                        const stats = countProjectStepStats(project, { isOwner: owner, currentEmail, todayKey });
+                                        const deadlineMeta = getDeadlineMeta(project.deadline, project.status, todayKey);
+                                        const health = getProjectHealth(project, { todayKey, stepStats: stats });
 
-                                    {project.cost > 0 && financialStatus && (
-                                        <div className="space-y-1.5">
-                                            <div className="flex justify-between text-[11px] font-mono uppercase tracking-wider text-zinc-500">
-                                                <span className="flex items-center gap-1.5"><Euro size={12} /> {financialStatus.isLinked ? 'Budget (Compte lié)' : 'Budget (Global)'}</span>
-                                                {financialStatus.ownerView ? (
-                                                    <span className={financialStatus.fundingPercentage >= 100 ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
-                                                        {Math.round(financialStatus.fundingPercentage)}% · {formatCurrency(financialStatus.available)} / {formatCurrency(project.cost)}
-                                                    </span>
-                                                ) : (
-                                                    <span className="font-bold text-zinc-900 dark:text-white">
-                                                        Coût estimé : {formatCurrency(project.cost)}
-                                                    </span>
-                                                )}
-                                            </div>
-                                            {financialStatus.ownerView && (
-                                                <div className="h-1.5 w-full bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                    <div className={`h-full transition-all duration-500 rounded-full ${financialStatus.fundingPercentage >= 100 ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${financialStatus.fundingPercentage}%` }} />
+                                        return (
+                                            <div
+                                                key={project.id}
+                                                draggable
+                                                onDragStart={(e) => {
+                                                    setDraggedProjectId(project.id);
+                                                    e.dataTransfer.setData('text/plain', String(project.id));
+                                                }}
+                                                onDragEnd={() => {
+                                                    setDraggedProjectId(null);
+                                                    setDragOverColumn(null);
+                                                }}
+                                                className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 rounded-xl p-3.5 cursor-grab active:cursor-grabbing space-y-3"
+                                            >
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div className="min-w-0">
+                                                        <h4
+                                                            onClick={() => {
+                                                                setExpandedId(project.id);
+                                                                setViewMode('list');
+                                                            }}
+                                                            className="font-bold text-sm text-zinc-900 dark:text-white truncate cursor-pointer hover:underline"
+                                                        >
+                                                            {project.title}
+                                                        </h4>
+                                                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${getPriorityBadgeStyle(project.priority)}`}>
+                                                                {project.priority}
+                                                            </span>
+                                                            {(health.code === 'overdue' || health.code === 'at_risk') && (
+                                                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${getHealthBadge(health)}`}>
+                                                                    {health.label}
+                                                                </span>
+                                                            )}
+                                                            {!owner && (
+                                                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                                                    Partagé
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFocusedProjectId(project.id)}
+                                                        className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                                                        title="Mode Focus"
+                                                    >
+                                                        <Maximize2 size={12} />
+                                                    </button>
                                                 </div>
-                                            )}
+
+                                                <div>
+                                                    <div className="flex justify-between text-[10px] font-mono text-zinc-500 mb-1">
+                                                        <span>{stats.completedSteps}/{stats.totalSteps} étapes</span>
+                                                        <span className="font-bold text-zinc-900 dark:text-white">{progress}%</span>
+                                                    </div>
+                                                    <div className="w-full h-1 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden">
+                                                        <div
+                                                            className={`h-full ${progress === 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                            style={{ width: `${progress}%` }}
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                {stats.nextStep && project.status !== 'Terminé' && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            if (stats.nextStep.isSub) handleToggleSubObjective(project.id, stats.nextStep.objId, stats.nextStep.subId);
+                                                            else handleToggleObjective(project.id, stats.nextStep.objId);
+                                                        }}
+                                                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 truncate"
+                                                        title="Cliquer pour valider la prochaine étape"
+                                                    >
+                                                        <Circle size={11} className="text-zinc-400 shrink-0" />
+                                                        <span className="truncate">{stats.nextStep.title}</span>
+                                                    </button>
+                                                )}
+
+                                                <div className="flex items-center justify-between pt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-[10px] font-mono text-zinc-400">
+                                                    <span className={deadlineMeta.tone === 'overdue' ? 'text-rose-500 font-bold' : ''}>
+                                                        {deadlineMeta.label}
+                                                    </span>
+                                                    <select
+                                                        value={project.status || 'À faire'}
+                                                        onChange={(e) => handleUpdateStatus(project.id, e.target.value)}
+                                                        className="bg-transparent text-zinc-600 dark:text-zinc-300 font-bold outline-none cursor-pointer"
+                                                    >
+                                                        {PROJECT_STATUSES.map((st) => (
+                                                            <option key={st} value={st} className="bg-white dark:bg-[#111113]">{st}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                    {colProjects.length === 0 && (
+                                        <div className="py-8 text-center text-[11px] font-mono text-zinc-400 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-lg">
+                                            Déposer un projet ici
                                         </div>
                                     )}
                                 </div>
                             </div>
+                        );
+                    })}
+                </div>
+            ) : viewMode === 'timeline' ? (
+                /* ================= ROADMAP / TIMELINE VIEW ================= */
+                <div className="space-y-6">
+                    {timelineGroups.map((group) => (
+                        <div key={group.id} className="space-y-2.5">
+                            <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-lg border text-xs font-mono font-bold uppercase tracking-wider ${group.tone} bg-white dark:bg-[#111113]`}>
+                                <CalendarRange size={13} />
+                                {group.title} ({group.items.length})
+                            </div>
 
-                            {/* CONTENU DÉPLIÉ */}
-                            {expandedProjects[project.id] && (
-                                <div className="p-5 md:p-6 bg-zinc-50 dark:bg-[#09090b] border-t border-zinc-200 dark:border-zinc-800 space-y-6">
-                                    {/* Statut Switcher */}
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {Object.entries(STATUS_LABELS).map(([key, label]) => (
+                            <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-200 dark:divide-zinc-800 overflow-hidden">
+                                {group.items.map((project) => {
+                                    const owner = isProjectOwner(project, currentUserId);
+                                    const progress = calculateProjectProgress(project.objectives || []);
+                                    const deadlineMeta = getDeadlineMeta(project.deadline, project.status, todayKey);
+                                    const stats = countProjectStepStats(project, { isOwner: owner, currentEmail, todayKey });
+
+                                    return (
+                                        <div key={project.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-zinc-50/70 dark:hover:bg-[#09090b]/70 transition-colors">
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setExpandedId(project.id);
+                                                            setViewMode('list');
+                                                        }}
+                                                        className="font-bold text-sm text-zinc-900 dark:text-white hover:underline truncate"
+                                                    >
+                                                        {project.title}
+                                                    </button>
+                                                    <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
+                                                        {project.status}
+                                                    </span>
+                                                    <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${getPriorityBadgeStyle(project.priority)}`}>
+                                                        {project.priority}
+                                                    </span>
+                                                    {stats.mySteps > 0 && (
+                                                        <span className="px-2 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-[10px] font-mono text-zinc-700 dark:text-zinc-200">
+                                                            {stats.mySteps} assignée{stats.mySteps > 1 ? 's' : ''}
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                {project.objectives && project.objectives.length > 0 && (
+                                                    <div className="flex flex-wrap gap-1.5 mt-2">
+                                                        {project.objectives.slice(0, 4).map((obj) => (
+                                                            <span
+                                                                key={obj.id}
+                                                                className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                                                                    obj.completed
+                                                                        ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/5 line-through'
+                                                                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
+                                                                }`}
+                                                            >
+                                                                {obj.title}
+                                                            </span>
+                                                        ))}
+                                                        {project.objectives.length > 4 && (
+                                                            <span className="text-[10px] font-mono text-zinc-400 px-1">
+                                                                +{project.objectives.length - 4}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-4 shrink-0">
+                                                <div className="w-32">
+                                                    <div className="flex justify-between text-[10px] font-mono text-zinc-500 mb-1">
+                                                        <span>{stats.completedSteps}/{stats.totalSteps}</span>
+                                                        <span className="font-bold text-zinc-900 dark:text-white">{progress}%</span>
+                                                    </div>
+                                                    <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden">
+                                                        <div
+                                                            className={`h-full ${progress === 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                            style={{ width: `${progress}%` }}
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                <div className={`text-xs font-mono font-bold min-w-[90px] text-right ${
+                                                    deadlineMeta.tone === 'overdue'
+                                                        ? 'text-rose-500'
+                                                        : deadlineMeta.tone === 'soon'
+                                                            ? 'text-amber-500'
+                                                            : 'text-zinc-500'
+                                                }`}>
+                                                    {deadlineMeta.label}
+                                                </div>
+
                                                 <button
-                                                    key={key}
-                                                    onClick={() => updateProjectStatus(project.id, key)}
-                                                    className={`px-3 py-1.5 text-[11px] font-mono font-bold uppercase tracking-wider rounded-lg border transition-colors ${(project.status || 'todo') === key ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                                    type="button"
+                                                    onClick={() => setFocusedProjectId(project.id)}
+                                                    className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold hover:border-zinc-500 text-zinc-700 dark:text-zinc-200 flex items-center gap-1"
                                                 >
-                                                    {label}
+                                                    <Maximize2 size={12} /> Focus
                                                 </button>
-                                            ))}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            ) : (
+                /* ================= LIST DETAIL VIEW ================= */
+                <div className="space-y-4">
+                    {filteredSortedProjects.map((project) => {
+                        const isExpanded = expandedIdStr === String(project.id);
+                        const progress = calculateProjectProgress(project.objectives || []);
+                        const owner = isProjectOwner(project, currentUserId);
+                        const { shares: projShares, assignees } = getProjectCollaborators(
+                            project,
+                            projectShares,
+                            currentUserId,
+                            currentEmail
+                        );
+                        const stepStats = countProjectStepStats(project, { isOwner: owner, currentEmail, todayKey });
+                        const deadlineMeta = getDeadlineMeta(project.deadline, project.status, todayKey);
+                        const health = getProjectHealth(project, { todayKey, stepStats });
+                        const financialStatus = getProjectFinancialStatus(project);
+                        const noteValue =
+                            noteDrafts[String(project.id)] !== undefined
+                                ? noteDrafts[String(project.id)]
+                                : (project.notes || '');
+                        const linkedNotes = allNotes.filter((n) => String(n.linkedProjectId) === String(project.id));
+                        const objectives = project.objectives || [];
+
+                        // Filter objectives in detail view according to stepViewFilter
+                        const displayedObjectives = objectives.filter((obj) => {
+                            if (stepViewFilter === 'all') return true;
+                            const subs = obj.subObjectives || [];
+                            if (stepViewFilter === 'pending') {
+                                if (subs.length > 0) return subs.some((s) => !s.completed);
+                                return !obj.completed;
+                            }
+                            if (stepViewFilter === 'mine') {
+                                if (subs.length > 0) {
+                                    return subs.some((s) => !s.completed && isAssigneeCurrentUser(s.assignee || obj.assignee, { isOwner: owner, currentEmail }));
+                                }
+                                return !obj.completed && isAssigneeCurrentUser(obj.assignee, { isOwner: owner, currentEmail });
+                            }
+                            if (stepViewFilter === 'overdue') {
+                                if (subs.length > 0) {
+                                    return subs.some((s) => !s.completed && (s.dueDate || obj.dueDate) && (s.dueDate || obj.dueDate) < todayKey);
+                                }
+                                return !obj.completed && obj.dueDate && obj.dueDate < todayKey;
+                            }
+                            return true;
+                        });
+
+                        return (
+                            <div
+                                key={project.id}
+                                className={`bg-white dark:bg-[#111113] rounded-xl border transition-all ${
+                                    isExpanded
+                                        ? 'border-zinc-900 dark:border-zinc-600 shadow-lg'
+                                        : 'border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700'
+                                }`}
+                            >
+                                {/* Card Summary Row */}
+                                <div
+                                    onClick={() => {
+                                        if (isExpanded) {
+                                            flushProjectNotes(project.id);
+                                            setExpandedId(null);
+                                        } else {
+                                            setExpandedId(project.id);
+                                        }
+                                    }}
+                                    className="p-4 sm:p-5 cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-4 select-none"
+                                >
+                                    <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                                        <div
+                                            className={`w-10 h-10 rounded-lg border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${
+                                                project.status === 'Terminé'
+                                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                                                    : 'bg-zinc-100 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white'
+                                            }`}
+                                        >
+                                            {progress}%
+                                        </div>
+
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <h3 className={`font-bold text-base tracking-tight ${project.status === 'Terminé' ? 'line-through text-zinc-400' : 'text-zinc-900 dark:text-white'}`}>
+                                                    {project.title}
+                                                </h3>
+                                                {(projShares.length > 0 || !owner) && (
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
+                                                        <Users size={10} />
+                                                        {owner ? `Partagé (${projShares.length})` : 'Collaborateur'}
+                                                    </span>
+                                                )}
+                                                <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${getPriorityBadgeStyle(project.priority)}`}>
+                                                    {project.priority}
+                                                </span>
+                                                <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${getHealthBadge(health)}`}>
+                                                    {health.label}
+                                                </span>
+                                            </div>
+
+                                            {project.description && (
+                                                <p className="text-xs text-zinc-500 mt-1 line-clamp-1">{project.description}</p>
+                                            )}
+
+                                            <div className="flex flex-wrap items-center gap-3 mt-2 text-[11px] font-mono text-zinc-500">
+                                                <span className={`inline-flex items-center gap-1 ${
+                                                    deadlineMeta.tone === 'overdue'
+                                                        ? 'text-rose-500 font-bold'
+                                                        : deadlineMeta.tone === 'soon'
+                                                            ? 'text-amber-500 font-bold'
+                                                            : ''
+                                                }`}>
+                                                    <Clock size={11} /> {deadlineMeta.label}
+                                                </span>
+                                                <span>{stepStats.completedSteps}/{stepStats.totalSteps} étapes</span>
+                                                {stepStats.mySteps > 0 && (
+                                                    <span className="text-zinc-800 dark:text-zinc-200 font-bold">
+                                                        {stepStats.mySteps} pour moi
+                                                    </span>
+                                                )}
+                                                {linkedNotes.length > 0 && (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        <StickyNote size={11} /> {linkedNotes.length} note{linkedNotes.length > 1 ? 's' : ''}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </div>
                                     </div>
 
-                                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                                        {/* OBJECTIFS & SOUS-TÂCHES */}
-                                        <div className="bg-white dark:bg-[#111113] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 space-y-5">
-                                            <h4 className="text-xs font-mono font-bold text-zinc-900 dark:text-white flex items-center gap-2 uppercase tracking-wider border-b border-zinc-200 dark:border-zinc-800 pb-3">
-                                                <List size={14} /> Objectifs & Étapes
-                                            </h4>
+                                    {/* Card Right Controls */}
+                                    <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                        {stepStats.nextStep && project.status !== 'Terminé' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (stepStats.nextStep.isSub) handleToggleSubObjective(project.id, stepStats.nextStep.objId, stepStats.nextStep.subId);
+                                                    else handleToggleObjective(project.id, stepStats.nextStep.objId);
+                                                }}
+                                                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-emerald-500 text-xs font-mono text-zinc-700 dark:text-zinc-300 max-w-[230px]"
+                                                title={`Valider l'étape : ${stepStats.nextStep.displayText}`}
+                                            >
+                                                <ArrowRight size={12} className="text-zinc-400 shrink-0" />
+                                                <span className="truncate">{stepStats.nextStep.title}</span>
+                                            </button>
+                                        )}
 
-                                            <div className="space-y-4">
-                                                {(project.objectives || []).map(obj => {
-                                                    const hasSubs = obj.subObjectives && obj.subObjectives.length > 0;
-                                                    const objProgress = hasSubs
-                                                        ? Math.round((obj.subObjectives.filter(s => s.completed).length / obj.subObjectives.length) * 100)
-                                                        : (obj.completed ? 100 : 0);
+                                        <select
+                                            value={project.status || 'À faire'}
+                                            onChange={(e) => handleUpdateStatus(project.id, e.target.value)}
+                                            className="px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-800 dark:text-zinc-200 outline-none"
+                                        >
+                                            {PROJECT_STATUSES.map((st) => (
+                                                <option key={st} value={st}>{st}</option>
+                                            ))}
+                                        </select>
+
+                                        <div className="flex items-center gap-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => setFocusedProjectId(project.id)}
+                                                className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Mode Focus"
+                                            >
+                                                <Maximize2 size={14} />
+                                            </button>
+                                            {owner && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSharingProjectId(project.id)}
+                                                    className={`p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:text-zinc-900 dark:hover:text-white ${
+                                                        projShares.length > 0 ? 'text-zinc-900 dark:text-white bg-zinc-100 dark:bg-zinc-900' : 'text-zinc-500'
+                                                    }`}
+                                                    title="Partager"
+                                                >
+                                                    <Users size={14} />
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDuplicateProject(project)}
+                                                className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Dupliquer"
+                                            >
+                                                <Copy size={14} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => openEditModal(project)}
+                                                className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Modifier"
+                                            >
+                                                <Edit2 size={14} />
+                                            </button>
+                                            {owner ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setDeletingProjectId(project.id)}
+                                                    className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-rose-500 hover:border-rose-500/40"
+                                                    title="Supprimer"
+                                                >
+                                                    <Trash2 size={14} />
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleLeaveProject(project.id)}
+                                                    className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-rose-500"
+                                                    title="Quitter le projet"
+                                                >
+                                                    <LogOut size={14} />
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Progress bar along bottom of summary */}
+                                {!isExpanded && (
+                                    <div className="h-1 w-full bg-zinc-100 dark:bg-zinc-900 overflow-hidden rounded-b-xl">
+                                        <div
+                                            className={`h-full transition-all duration-300 ${progress === 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                            style={{ width: `${progress}%` }}
+                                        />
+                                    </div>
+                                )}
+
+                                {/* ================= EXPANDED WORKSPACE ================= */}
+                                {isExpanded && (
+                                    <div className="border-t border-zinc-200 dark:border-zinc-800 p-4 sm:p-6 bg-zinc-50/40 dark:bg-[#09090b]/60 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                                        {/* Left 8 cols: Objectives & Sub-steps */}
+                                        <div className="lg:col-span-8 space-y-4">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-2">
+                                                    <Layers size={14} /> Objectifs & Étapes ({stepStats.completedSteps}/{stepStats.totalSteps})
+                                                </h4>
+
+                                                <div className="flex items-center gap-1 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg p-0.5">
+                                                    {[
+                                                        { id: 'all', label: 'Tout' },
+                                                        { id: 'pending', label: 'Restants' },
+                                                        ...(stepStats.mySteps > 0 ? [{ id: 'mine', label: `Mes étapes (${stepStats.mySteps})` }] : []),
+                                                        ...(stepStats.overdueSteps > 0 ? [{ id: 'overdue', label: `Retard (${stepStats.overdueSteps})` }] : [])
+                                                    ].map((tab) => (
+                                                        <button
+                                                            key={tab.id}
+                                                            type="button"
+                                                            onClick={() => setStepViewFilter(tab.id)}
+                                                            className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors ${
+                                                                stepViewFilter === tab.id
+                                                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                                                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                                            }`}
+                                                        >
+                                                            {tab.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            {/* Quick Starter Templates if empty */}
+                                            {objectives.length === 0 && (
+                                                <div className="p-4 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white dark:bg-[#111113]">
+                                                    <div className="flex items-center gap-1.5 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 mb-2">
+                                                        <Sparkles size={13} /> Modèles d’objectifs rapides
+                                                    </div>
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                        {PROJECT_TEMPLATES.map((tpl) => (
+                                                            <button
+                                                                key={tpl.id}
+                                                                type="button"
+                                                                onClick={() => handleApplyTemplate(project.id, tpl.id)}
+                                                                className="text-left p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-500 bg-zinc-50 dark:bg-[#09090b] transition-colors"
+                                                            >
+                                                                <div className="text-xs font-bold text-zinc-900 dark:text-white">{tpl.label}</div>
+                                                                <div className="text-[11px] text-zinc-500 mt-0.5">{tpl.description}</div>
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
+
+                                            {/* Objectives List */}
+                                            <div className="space-y-3">
+                                                {displayedObjectives.map((obj) => {
+                                                    const origIdx = objectives.findIndex((o) => String(o.id) === String(obj.id));
+                                                    const subs = obj.subObjectives || [];
+                                                    const objStepKey = String(obj.id);
+                                                    const isEditingObj = editingStepKey === objStepKey;
+                                                    const objDueMeta = obj.dueDate ? getDeadlineMeta(obj.dueDate, obj.completed ? 'Terminé' : '', todayKey) : null;
+                                                    const subMeta = subMetaInputs[obj.id] || { show: false, dueDate: '', priority: 'medium', assignee: '' };
 
                                                     return (
-                                                        <div key={obj.id} className="group/obj space-y-2">
-                                                            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
-                                                                <div
-                                                                    onClick={() => { if (!hasSubs) toggleObjective(project.id, obj.id); }}
-                                                                    className={`flex items-center gap-2.5 flex-1 min-w-0 ${!hasSubs ? 'cursor-pointer' : ''}`}
-                                                                >
-                                                                    {!hasSubs ? (
-                                                                        obj.completed ? <CheckSquare size={15} className="text-emerald-500 shrink-0" /> : <Square size={15} className="text-zinc-400 shrink-0" />
-                                                                    ) : (
-                                                                        <span className={`w-1.5 h-4 rounded-full shrink-0 ${objProgress === 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`} />
-                                                                    )}
-                                                                    <span className={`text-xs font-bold truncate ${objProgress === 100 ? 'line-through text-zinc-400' : 'text-zinc-900 dark:text-white'}`}>
-                                                                        {obj.title}
-                                                                    </span>
-                                                                </div>
-                                                                <div className="flex items-center gap-2 shrink-0">
-                                                                    <span className="text-[10px] font-mono text-zinc-400">{objProgress}%</span>
-                                                                    <button onClick={() => deleteObjective(project.id, obj.id)} className="text-zinc-400 hover:text-rose-500 opacity-60 sm:opacity-0 group-hover/obj:opacity-100 transition-opacity p-0.5">
-                                                                        <X size={13} />
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-
-                                                            <div className="pl-4 ml-1.5 border-l border-zinc-200 dark:border-zinc-800 space-y-1">
-                                                                {(obj.subObjectives || []).map(sub => (
-                                                                    <div
-                                                                        key={sub.id}
-                                                                        onClick={() => toggleSubObjective(project.id, obj.id, sub.id)}
-                                                                        className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg cursor-pointer group/sub hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
-                                                                    >
-                                                                        {sub.completed ? <CheckSquare size={15} className="text-emerald-500 shrink-0" /> : <Square size={15} className="text-zinc-400 shrink-0" />}
-                                                                        <span className={`text-xs flex-1 min-w-0 break-words ${sub.completed ? 'line-through text-zinc-400' : 'text-zinc-700 dark:text-zinc-200'}`}>
-                                                                            {sub.title}
-                                                                        </span>
-                                                                        <button
-                                                                            onClick={(e) => { e.stopPropagation(); deleteSubObjective(project.id, obj.id, sub.id); }}
-                                                                            className="text-zinc-400 hover:text-rose-500 opacity-60 sm:opacity-0 group-hover/sub:opacity-100 p-0.5 shrink-0"
-                                                                        >
-                                                                            <X size={12} />
-                                                                        </button>
-                                                                    </div>
-                                                                ))}
-                                                                <div className="flex gap-1.5 pt-1">
+                                                        <div key={obj.id} className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 space-y-2.5">
+                                                            {isEditingObj ? (
+                                                                <div className="space-y-2 bg-zinc-50 dark:bg-[#09090b] p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800">
                                                                     <input
                                                                         type="text"
-                                                                        className="flex-1 text-xs bg-transparent border-b border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 outline-none py-1.5 text-zinc-900 dark:text-white placeholder:text-zinc-400"
-                                                                        placeholder="Ajouter une étape..."
-                                                                        value={newSubObjectiveText[`${project.id}-${obj.id}`] || ''}
-                                                                        onChange={(e) => setNewSubObjectiveText(prev => ({ ...prev, [`${project.id}-${obj.id}`]: e.target.value }))}
-                                                                        onKeyDown={(e) => e.key === 'Enter' && addSubObjective(project.id, obj.id)}
+                                                                        value={editingStepDraft.title}
+                                                                        onChange={(e) => setEditingStepDraft((p) => ({ ...p, title: e.target.value }))}
+                                                                        onKeyDown={(e) => {
+                                                                            if (e.key === 'Enter') {
+                                                                                e.preventDefault();
+                                                                                saveEditingStep(project.id, obj.id, null);
+                                                                            }
+                                                                        }}
+                                                                        className="w-full px-2.5 py-1.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                                                                        autoFocus
+                                                                    />
+                                                                    <div className="flex flex-wrap items-center gap-2">
+                                                                        <input
+                                                                            type="date"
+                                                                            value={editingStepDraft.dueDate}
+                                                                            onChange={(e) => setEditingStepDraft((p) => ({ ...p, dueDate: e.target.value }))}
+                                                                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                        />
+                                                                        <select
+                                                                            value={editingStepDraft.priority}
+                                                                            onChange={(e) => setEditingStepDraft((p) => ({ ...p, priority: e.target.value }))}
+                                                                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                        >
+                                                                            {STEP_PRIORITIES.map((sp) => (
+                                                                                <option key={sp.id} value={sp.id}>{sp.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                        <select
+                                                                            value={editingStepDraft.assignee}
+                                                                            onChange={(e) => setEditingStepDraft((p) => ({ ...p, assignee: e.target.value }))}
+                                                                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                        >
+                                                                            <option value="">Non assigné</option>
+                                                                            {assignees.map((a) => (
+                                                                                <option key={a.id} value={a.id}>{a.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                        <div className="ml-auto flex gap-1.5">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => setEditingStepKey(null)}
+                                                                                className="px-2 py-1 rounded text-[11px] font-mono text-zinc-500"
+                                                                            >
+                                                                                Annuler
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => saveEditingStep(project.id, obj.id, null)}
+                                                                                className="px-2.5 py-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[11px] font-mono font-bold"
+                                                                            >
+                                                                                OK
+                                                                            </button>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="flex items-start justify-between gap-2 group">
+                                                                    <div className="flex items-start gap-2.5 min-w-0">
+                                                                        {subs.length === 0 ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleToggleObjective(project.id, obj.id)}
+                                                                                className="mt-0.5 text-zinc-400 hover:text-emerald-500 shrink-0"
+                                                                            >
+                                                                                {obj.completed ? <CheckCircle2 size={16} className="text-emerald-500" /> : <Circle size={16} />}
+                                                                            </button>
+                                                                        ) : (
+                                                                            <span className="mt-0.5 px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 shrink-0">
+                                                                                {subs.filter((s) => s.completed).length}/{subs.length}
+                                                                            </span>
+                                                                        )}
+                                                                        <div className="min-w-0">
+                                                                            <span className={`font-bold text-sm block ${obj.completed ? 'line-through text-zinc-400' : 'text-zinc-900 dark:text-white'}`}>
+                                                                                {obj.title}
+                                                                            </span>
+                                                                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                                                                {obj.priority && obj.priority !== 'medium' && (
+                                                                                    <span className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${getPriorityBadgeStyle(obj.priority)}`}>
+                                                                                        {obj.priority === 'high' ? 'Haute' : 'Basse'}
+                                                                                    </span>
+                                                                                )}
+                                                                                {objDueMeta && (
+                                                                                    <span className={`text-[10px] font-mono ${objDueMeta.isOverdue ? 'text-rose-500 font-bold' : 'text-zinc-400'}`}>
+                                                                                        <Clock size={10} className="inline mr-0.5" />{objDueMeta.label}
+                                                                                    </span>
+                                                                                )}
+                                                                                {obj.assignee && (
+                                                                                    <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
+                                                                                        {formatAssigneeLabel(obj.assignee, { isOwner: owner, currentEmail })}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+
+                                                                    <div className="flex items-center gap-1 shrink-0">
+                                                                        {origIdx > 0 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleMoveObjective(project.id, origIdx, -1)}
+                                                                                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                                                title="Monter"
+                                                                            >
+                                                                                <ChevronUp size={13} />
+                                                                            </button>
+                                                                        )}
+                                                                        {origIdx >= 0 && origIdx < objectives.length - 1 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleMoveObjective(project.id, origIdx, 1)}
+                                                                                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                                                title="Descendre"
+                                                                            >
+                                                                                <ChevronDown size={13} />
+                                                                            </button>
+                                                                        )}
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => startEditingStep(objStepKey, obj)}
+                                                                            className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                                            title="Éditer date / assigné / titre"
+                                                                        >
+                                                                            <Edit2 size={12} />
+                                                                        </button>
+                                                                        {subs.length === 0 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleSendStepToTodo(project, obj.title, obj.priority, obj.dueDate, objStepKey)}
+                                                                                className={`p-1 text-[10px] font-mono rounded ${
+                                                                                    todoFlashKey === objStepKey ? 'text-emerald-500' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                                                                                }`}
+                                                                                title="Envoyer vers To-Do"
+                                                                            >
+                                                                                <CheckSquare size={12} />
+                                                                            </button>
+                                                                        )}
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleDeleteObjective(project.id, obj.id)}
+                                                                            className="p-1 text-zinc-400 hover:text-rose-500"
+                                                                            title="Supprimer l'objectif"
+                                                                        >
+                                                                            <Trash2 size={12} />
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+
+                                                            {/* Sub-objectives */}
+                                                            {subs.length > 0 && (
+                                                                <div className="pl-5 border-l border-zinc-200 dark:border-zinc-800 space-y-1.5">
+                                                                    {subs.map((sub) => {
+                                                                        const subKey = `${obj.id}:${sub.id}`;
+                                                                        const isEditingSub = editingStepKey === subKey;
+                                                                        const subDue = sub.dueDate || obj.dueDate;
+                                                                        const subDueMeta = subDue ? getDeadlineMeta(subDue, sub.completed ? 'Terminé' : '', todayKey) : null;
+                                                                        const effectiveAssignee = sub.assignee || obj.assignee;
+
+                                                                        if (isEditingSub) {
+                                                                            return (
+                                                                                <div key={sub.id} className="space-y-1.5 bg-zinc-50 dark:bg-[#09090b] p-2 rounded-lg border border-zinc-200 dark:border-zinc-800">
+                                                                                    <input
+                                                                                        type="text"
+                                                                                        value={editingStepDraft.title}
+                                                                                        onChange={(e) => setEditingStepDraft((p) => ({ ...p, title: e.target.value }))}
+                                                                                        onKeyDown={(e) => {
+                                                                                            if (e.key === 'Enter') {
+                                                                                                e.preventDefault();
+                                                                                                saveEditingStep(project.id, obj.id, sub.id);
+                                                                                            }
+                                                                                        }}
+                                                                                        className="w-full px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                                                        autoFocus
+                                                                                    />
+                                                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                                                        <input
+                                                                                            type="date"
+                                                                                            value={editingStepDraft.dueDate}
+                                                                                            onChange={(e) => setEditingStepDraft((p) => ({ ...p, dueDate: e.target.value }))}
+                                                                                            className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                                        />
+                                                                                        <select
+                                                                                            value={editingStepDraft.priority}
+                                                                                            onChange={(e) => setEditingStepDraft((p) => ({ ...p, priority: e.target.value }))}
+                                                                                            className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                                        >
+                                                                                            {STEP_PRIORITIES.map((sp) => (
+                                                                                                <option key={sp.id} value={sp.id}>{sp.label}</option>
+                                                                                            ))}
+                                                                                        </select>
+                                                                                        <select
+                                                                                            value={editingStepDraft.assignee}
+                                                                                            onChange={(e) => setEditingStepDraft((p) => ({ ...p, assignee: e.target.value }))}
+                                                                                            className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                                        >
+                                                                                            <option value="">Hériter / Aucun</option>
+                                                                                            {assignees.map((a) => (
+                                                                                                <option key={a.id} value={a.id}>{a.label}</option>
+                                                                                            ))}
+                                                                                        </select>
+                                                                                        <div className="ml-auto flex gap-1">
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => setEditingStepKey(null)}
+                                                                                                className="px-2 py-0.5 text-[10px] font-mono text-zinc-500"
+                                                                                            >
+                                                                                                Annuler
+                                                                                            </button>
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => saveEditingStep(project.id, obj.id, sub.id)}
+                                                                                                className="px-2 py-0.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold"
+                                                                                            >
+                                                                                                OK
+                                                                                            </button>
+                                                                                        </div>
+                                                                                    </div>
+                                                                                </div>
+                                                                            );
+                                                                        }
+
+                                                                        return (
+                                                                            <div key={sub.id} className="flex items-center justify-between gap-2 py-1 px-2 rounded-lg hover:bg-zinc-50 dark:hover:bg-[#09090b] group">
+                                                                                <div className="flex items-center gap-2 min-w-0">
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => handleToggleSubObjective(project.id, obj.id, sub.id)}
+                                                                                        className="text-zinc-400 hover:text-emerald-500 shrink-0"
+                                                                                    >
+                                                                                        {sub.completed ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Circle size={14} />}
+                                                                                    </button>
+                                                                                    <span className={`text-xs font-mono truncate ${sub.completed ? 'line-through text-zinc-400' : 'text-zinc-800 dark:text-zinc-200'}`}>
+                                                                                        {sub.title}
+                                                                                    </span>
+                                                                                    {sub.priority && sub.priority !== 'medium' && (
+                                                                                        <span className={`px-1 rounded border text-[9px] font-mono font-bold shrink-0 ${getPriorityBadgeStyle(sub.priority)}`}>
+                                                                                            {sub.priority === 'high' ? '!' : '↓'}
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {subDueMeta && (
+                                                                                        <span className={`text-[10px] font-mono shrink-0 ${subDueMeta.isOverdue ? 'text-rose-500 font-bold' : 'text-zinc-400'}`}>
+                                                                                            {subDueMeta.label}
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {effectiveAssignee && (
+                                                                                        <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-[9px] font-mono text-zinc-600 dark:text-zinc-300 shrink-0">
+                                                                                            {formatAssigneeLabel(effectiveAssignee, { isOwner: owner, currentEmail })}
+                                                                                        </span>
+                                                                                    )}
+                                                                                </div>
+                                                                                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => startEditingStep(subKey, sub)}
+                                                                                        className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                                                        title="Éditer"
+                                                                                    >
+                                                                                        <Edit2 size={11} />
+                                                                                    </button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => handleSendStepToTodo(project, `${obj.title} › ${sub.title}`, sub.priority || obj.priority, sub.dueDate || obj.dueDate, subKey)}
+                                                                                        className={`p-1 ${todoFlashKey === subKey ? 'text-emerald-500' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'}`}
+                                                                                        title={todoFlashKey === subKey ? 'Ajouté à To-Do' : 'Envoyer vers To-Do'}
+                                                                                    >
+                                                                                        <CheckSquare size={11} />
+                                                                                    </button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => handleDeleteSubObjective(project.id, obj.id, sub.id)}
+                                                                                        className="p-1 text-zinc-400 hover:text-rose-500"
+                                                                                        title="Supprimer"
+                                                                                    >
+                                                                                        <Trash2 size={11} />
+                                                                                    </button>
+                                                                                </div>
+                                                                            </div>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            )}
+
+                                                            {/* Add sub-objective row */}
+                                                            <form onSubmit={(e) => handleAddSubObjective(project.id, obj.id, e)} className="pt-1 space-y-1.5">
+                                                                <div className="flex gap-1.5">
+                                                                    <input
+                                                                        type="text"
+                                                                        value={subInputs[obj.id] || ''}
+                                                                        onChange={(e) => setSubInputs((p) => ({ ...p, [obj.id]: e.target.value }))}
+                                                                        placeholder="+ Sous-étape..."
+                                                                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
                                                                     />
                                                                     <button
-                                                                        onClick={() => addSubObjective(project.id, obj.id)}
-                                                                        className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setSubMetaInputs((prev) => ({
+                                                                                ...prev,
+                                                                                [obj.id]: { ...subMeta, show: !subMeta.show }
+                                                                            }))
+                                                                        }
+                                                                        className={`px-2 py-1.5 rounded-lg border text-xs font-mono ${
+                                                                            subMeta.show
+                                                                                ? 'border-zinc-900 dark:border-white text-zinc-900 dark:text-white'
+                                                                                : 'border-zinc-200 dark:border-zinc-800 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                                                                        }`}
+                                                                        title="Options date / priorité / assigné"
                                                                     >
-                                                                        <Plus size={14} />
+                                                                        <SlidersHorizontal size={12} />
+                                                                    </button>
+                                                                    <button
+                                                                        type="submit"
+                                                                        disabled={!(subInputs[obj.id] || '').trim()}
+                                                                        className="px-2.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-40 text-xs font-mono font-bold text-zinc-800 dark:text-zinc-200"
+                                                                    >
+                                                                        +
                                                                     </button>
                                                                 </div>
-                                                            </div>
+                                                                {subMeta.show && (
+                                                                    <div className="flex flex-wrap gap-1.5 pl-1">
+                                                                        <input
+                                                                            type="date"
+                                                                            value={subMeta.dueDate || ''}
+                                                                            onChange={(e) =>
+                                                                                setSubMetaInputs((prev) => ({
+                                                                                    ...prev,
+                                                                                    [obj.id]: { ...subMeta, dueDate: e.target.value }
+                                                                                }))
+                                                                            }
+                                                                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                        />
+                                                                        <select
+                                                                            value={subMeta.priority || 'medium'}
+                                                                            onChange={(e) =>
+                                                                                setSubMetaInputs((prev) => ({
+                                                                                    ...prev,
+                                                                                    [obj.id]: { ...subMeta, priority: e.target.value }
+                                                                                }))
+                                                                            }
+                                                                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                        >
+                                                                            {STEP_PRIORITIES.map((sp) => (
+                                                                                <option key={sp.id} value={sp.id}>{sp.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                        <select
+                                                                            value={subMeta.assignee || ''}
+                                                                            onChange={(e) =>
+                                                                                setSubMetaInputs((prev) => ({
+                                                                                    ...prev,
+                                                                                    [obj.id]: { ...subMeta, assignee: e.target.value }
+                                                                                }))
+                                                                            }
+                                                                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                                                        >
+                                                                            <option value="">Assigné : Aucun</option>
+                                                                            {assignees.map((a) => (
+                                                                                <option key={a.id} value={a.id}>{a.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </div>
+                                                                )}
+                                                            </form>
                                                         </div>
                                                     );
                                                 })}
                                             </div>
 
-                                            <div className="flex gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-                                                <input
-                                                    type="text"
-                                                    className="flex-1 px-3 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
-                                                    placeholder="Nouvel objectif principal..."
-                                                    value={newObjectiveText[project.id] || ''}
-                                                    onChange={(e) => setNewObjectiveText(prev => ({ ...prev, [project.id]: e.target.value }))}
-                                                    onKeyDown={(e) => e.key === 'Enter' && addObjective(project.id)}
-                                                />
-                                                <button onClick={() => addObjective(project.id)} className="px-3.5 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold rounded-lg hover:opacity-90">
-                                                    Ajouter
-                                                </button>
-                                            </div>
+                                            {/* Add new main objective */}
+                                            <form onSubmit={(e) => handleAddObjective(project.id, e)} className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
+                                                <div className="flex gap-2">
+                                                    <input
+                                                        type="text"
+                                                        value={newObjInput}
+                                                        onChange={(e) => setNewObjInput(e.target.value)}
+                                                        placeholder="Ajouter un nouvel objectif..."
+                                                        className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setNewObjMeta((p) => ({ ...p, show: !p.show }))}
+                                                        className={`px-2.5 py-2 rounded-lg border text-xs font-mono ${
+                                                            newObjMeta.show
+                                                                ? 'border-zinc-900 dark:border-white text-zinc-900 dark:text-white'
+                                                                : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                                                        }`}
+                                                        title="Options date / priorité / assigné"
+                                                    >
+                                                        <SlidersHorizontal size={13} />
+                                                    </button>
+                                                    <button
+                                                        type="submit"
+                                                        disabled={!newObjInput.trim()}
+                                                        className="px-4 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] disabled:opacity-40 text-xs font-mono font-bold flex items-center gap-1"
+                                                    >
+                                                        <Plus size={13} /> Objectif
+                                                    </button>
+                                                </div>
+                                                {newObjMeta.show && (
+                                                    <div className="flex flex-wrap gap-2">
+                                                        <input
+                                                            type="date"
+                                                            value={newObjMeta.dueDate}
+                                                            onChange={(e) => setNewObjMeta((p) => ({ ...p, dueDate: e.target.value }))}
+                                                            className="px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-700 dark:text-zinc-300"
+                                                        />
+                                                        <select
+                                                            value={newObjMeta.priority}
+                                                            onChange={(e) => setNewObjMeta((p) => ({ ...p, priority: e.target.value }))}
+                                                            className="px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-700 dark:text-zinc-300"
+                                                        >
+                                                            {STEP_PRIORITIES.map((sp) => (
+                                                                <option key={sp.id} value={sp.id}>Priorité : {sp.label}</option>
+                                                            ))}
+                                                        </select>
+                                                        <select
+                                                            value={newObjMeta.assignee}
+                                                            onChange={(e) => setNewObjMeta((p) => ({ ...p, assignee: e.target.value }))}
+                                                            className="px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-700 dark:text-zinc-300"
+                                                        >
+                                                            <option value="">Assigné : Aucun</option>
+                                                            {assignees.map((a) => (
+                                                                <option key={a.id} value={a.id}>{a.label}</option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                )}
+                                            </form>
                                         </div>
 
-                                        {/* NOTES & BROUILLON DÉBOUNCÉ */}
-                                        <div className="space-y-5">
-                                            <div className="bg-white dark:bg-[#111113] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                                                <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3 mb-4">
-                                                    <h4 className="text-xs font-mono font-bold text-zinc-900 dark:text-white flex items-center gap-2 uppercase tracking-wider">
-                                                        <StickyNote size={14} /> Notes & Brouillon partagé
-                                                    </h4>
-                                                    {noteSyncState[project.id] && (
-                                                        <span className={`text-[10px] font-mono uppercase ${noteSyncState[project.id] === 'saving' ? 'text-zinc-400' : 'text-emerald-500'}`}>
-                                                            {noteSyncState[project.id] === 'saving' ? 'Sync...' : 'Sync OK'}
+                                        {/* Right 4 cols: Finance, Shared Notes, Linked Bloc-notes */}
+                                        <div className="lg:col-span-4 space-y-4">
+                                            {/* Financial Panel (strictly gated) */}
+                                            {financialStatus && (
+                                                <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
+                                                    <div className="flex items-center justify-between">
+                                                        <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-1.5">
+                                                            <Wallet size={13} /> Budget & Trésorerie
                                                         </span>
+                                                        {financialStatus.isPrivateOnly && <Lock size={12} className="text-zinc-400" />}
+                                                    </div>
+
+                                                    {financialStatus.isPrivateOnly ? (
+                                                        <div className="flex justify-between text-xs font-mono">
+                                                            <span className="text-zinc-500">Coût estimé</span>
+                                                            <span className="font-bold text-zinc-900 dark:text-white">{financialStatus.cost.toLocaleString()} €</span>
+                                                        </div>
+                                                    ) : (
+                                                        <>
+                                                            <div className="flex justify-between items-baseline text-xs">
+                                                                <span className="text-zinc-500 truncate pr-2">{financialStatus.accountName}</span>
+                                                                <span className="font-mono font-bold text-zinc-900 dark:text-white">
+                                                                    {isPrivacyMode ? '•••' : `${financialStatus.fundingPercent}%`}
+                                                                </span>
+                                                            </div>
+                                                            <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden">
+                                                                <div
+                                                                    className={`h-full ${financialStatus.fundingPercent >= 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                                    style={{ width: `${financialStatus.fundingPercent}%` }}
+                                                                />
+                                                            </div>
+                                                            <div className="flex justify-between text-[11px] font-mono text-zinc-500">
+                                                                <span>{isPrivacyMode ? 'Solde masqué' : `Dispo : ${financialStatus.availableBalance.toLocaleString()} €`}</span>
+                                                                <span>Cible : {financialStatus.cost.toLocaleString()} €</span>
+                                                            </div>
+                                                            {financialStatus.recentTx.length > 0 && !isPrivacyMode && (
+                                                                <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 space-y-1">
+                                                                    <span className="text-[10px] font-mono uppercase text-zinc-400 block">Derniers mouvements</span>
+                                                                    {financialStatus.recentTx.map((tx) => (
+                                                                        <div key={tx.id} className="flex justify-between text-[11px] font-mono">
+                                                                            <span className="text-zinc-500 truncate pr-2">{tx.description || 'Opération'}</span>
+                                                                            <span className={tx.type === 'income' ? 'text-emerald-500' : 'text-zinc-700 dark:text-zinc-300'}>
+                                                                                {tx.type === 'income' ? '+' : '-'}{parseFloat(tx.amount).toLocaleString()} €
+                                                                            </span>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+                                                        </>
                                                     )}
                                                 </div>
+                                            )}
+
+                                            {/* Shared Internal Notes */}
+                                            <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5">
+                                                <div className="flex items-center justify-between">
+                                                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-1.5">
+                                                        <FileText size={13} /> Notes partagées
+                                                    </span>
+                                                    <span className="text-[10px] font-mono text-zinc-400">
+                                                        {noteSaveState[String(project.id)] === 'saving'
+                                                            ? 'Enregistrement...'
+                                                            : 'Synchronisé'}
+                                                    </span>
+                                                </div>
                                                 <textarea
-                                                    value={displayNotes}
-                                                    onChange={(e) => handleNoteDraftChange(project.id, e.target.value)}
+                                                    value={noteValue}
+                                                    onChange={(e) => handleNoteChange(project.id, e.target.value)}
                                                     onBlur={() => flushProjectNotes(project.id)}
-                                                    rows={6}
-                                                    className="w-full p-3.5 text-xs bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:border-zinc-500 outline-none resize-y text-zinc-900 dark:text-zinc-200 custom-scrollbar"
-                                                    placeholder="Notes internes, spécifications, liens utiles..."
+                                                    rows={5}
+                                                    placeholder="Spécifications, liens clés, décisions d'équipe..."
+                                                    className="w-full p-3 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 outline-none text-xs font-mono text-zinc-800 dark:text-zinc-200 resize-y"
                                                 />
                                             </div>
 
-                                            <div className="bg-white dark:bg-[#111113] p-5 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                                                <h4 className="text-xs font-mono font-bold text-zinc-900 dark:text-white mb-3.5 flex items-center gap-2 uppercase tracking-wider border-b border-zinc-200 dark:border-zinc-800 pb-3">
-                                                    <LinkIcon size={14} /> Notes du Bloc-notes ({linkedNotes.length})
-                                                </h4>
+                                            {/* Linked Bloc-notes */}
+                                            <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
+                                                <div className="flex items-center justify-between">
+                                                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-1.5">
+                                                        <StickyNote size={13} /> Bloc-notes lié ({linkedNotes.length})
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setQuickNoteProjectId((prev) =>
+                                                                String(prev) === String(project.id) ? null : project.id
+                                                            )
+                                                        }
+                                                        className="text-[11px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
+                                                    >
+                                                        + Note
+                                                    </button>
+                                                </div>
+
+                                                {String(quickNoteProjectId) === String(project.id) && (
+                                                    <form onSubmit={(e) => handleCreateLinkedNote(project, e)} className="space-y-2 p-2.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800">
+                                                        <input
+                                                            type="text"
+                                                            value={quickNoteTitle}
+                                                            onChange={(e) => setQuickNoteTitle(e.target.value)}
+                                                            placeholder="Titre de la note..."
+                                                            className="w-full px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                        />
+                                                        <textarea
+                                                            rows={2}
+                                                            value={quickNoteContent}
+                                                            onChange={(e) => setQuickNoteContent(e.target.value)}
+                                                            placeholder="Contenu..."
+                                                            className="w-full px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono text-zinc-900 dark:text-white outline-none resize-none"
+                                                        />
+                                                        <div className="flex justify-end gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setQuickNoteProjectId(null)}
+                                                                className="px-2 py-1 text-[11px] font-mono text-zinc-500"
+                                                            >
+                                                                Annuler
+                                                            </button>
+                                                            <button
+                                                                type="submit"
+                                                                disabled={!quickNoteTitle.trim() && !quickNoteContent.trim()}
+                                                                className="px-2.5 py-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] disabled:opacity-40 text-[11px] font-mono font-bold"
+                                                            >
+                                                                Créer
+                                                            </button>
+                                                        </div>
+                                                    </form>
+                                                )}
+
                                                 {linkedNotes.length > 0 ? (
-                                                    <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar">
-                                                        {linkedNotes.map(note => (
-                                                            <div key={note.id} className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b]">
-                                                                <h5 className="font-bold text-xs text-zinc-900 dark:text-white">{note.title}</h5>
-                                                                <p className="text-[11px] text-zinc-500 line-clamp-2 mt-0.5">{note.content}</p>
-                                                            </div>
+                                                    <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar">
+                                                        {linkedNotes.map((n) => (
+                                                            <button
+                                                                key={n.id}
+                                                                type="button"
+                                                                onClick={() => handleOpenLinkedNote(n.id)}
+                                                                className="w-full text-left px-2.5 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 flex items-center justify-between gap-2"
+                                                            >
+                                                                <span className="text-xs font-mono text-zinc-800 dark:text-zinc-200 truncate">
+                                                                    {n.title || 'Sans titre'}
+                                                                </span>
+                                                                <ExternalLink size={11} className="text-zinc-400 shrink-0" />
+                                                            </button>
                                                         ))}
                                                     </div>
                                                 ) : (
-                                                    <p className="text-xs font-mono text-zinc-400 text-center py-3">Aucune note liée.</p>
+                                                    <p className="text-[11px] font-mono text-zinc-400">
+                                                        Aucune fiche Bloc-notes rattachée.
+                                                    </p>
                                                 )}
                                             </div>
                                         </div>
                                     </div>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+
+            {/* Create / Edit Project Modal */}
+            {isProjectModalOpen && (
+                <div
+                    className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+                    onClick={() => {
+                        setIsProjectModalOpen(false);
+                        setEditingProjectId(null);
+                    }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-white dark:bg-[#111113] rounded-xl w-full max-w-lg border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+                    >
+                        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
+                            <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-2">
+                                <Flag size={15} />
+                                {activeEditingProject ? 'Modifier le projet' : 'Nouveau projet'}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setIsProjectModalOpen(false);
+                                    setEditingProjectId(null);
+                                }}
+                                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleProjectSubmit} className="p-5 space-y-4">
+                            <div>
+                                <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                    Nom du projet *
+                                </label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={formData.title}
+                                    onChange={(e) => setFormData((p) => ({ ...p, title: e.target.value }))}
+                                    placeholder="Ex: Refonte plateforme SaaS..."
+                                    className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-sm text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                    autoFocus
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                    Description
+                                </label>
+                                <textarea
+                                    rows={2}
+                                    value={formData.description}
+                                    onChange={(e) => setFormData((p) => ({ ...p, description: e.target.value }))}
+                                    placeholder="Périmètre, objectifs clés..."
+                                    className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-sm text-zinc-900 dark:text-white outline-none focus:border-zinc-500 resize-none"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div>
+                                    <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                        Statut
+                                    </label>
+                                    <select
+                                        value={formData.status}
+                                        onChange={(e) => setFormData((p) => ({ ...p, status: e.target.value }))}
+                                        className="w-full px-2.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    >
+                                        {PROJECT_STATUSES.map((st) => (
+                                            <option key={st} value={st}>{st}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                        Priorité
+                                    </label>
+                                    <select
+                                        value={formData.priority}
+                                        onChange={(e) => setFormData((p) => ({ ...p, priority: e.target.value }))}
+                                        className="w-full px-2.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    >
+                                        {PROJECT_PRIORITIES.map((pr) => (
+                                            <option key={pr} value={pr}>{pr}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                        Échéance
+                                    </label>
+                                    <input
+                                        type="date"
+                                        value={formData.deadline}
+                                        onChange={(e) => setFormData((p) => ({ ...p, deadline: e.target.value }))}
+                                        className="w-full px-2.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Host-only Financial Fields */}
+                            {(!activeEditingProject || isProjectOwner(activeEditingProject, currentUserId)) && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                            Budget estimé (€)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={formData.cost}
+                                            onChange={(e) => setFormData((p) => ({ ...p, cost: e.target.value }))}
+                                            placeholder="0"
+                                            className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                            Compte financier lié
+                                        </label>
+                                        <select
+                                            value={formData.linkedAccountId}
+                                            onChange={(e) => setFormData((p) => ({ ...p, linkedAccountId: e.target.value }))}
+                                            className="w-full px-2.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                        >
+                                            <option value="">Budget Libre Global</option>
+                                            {accounts.map((acc) => (
+                                                <option key={acc.id} value={acc.id}>{acc.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
                                 </div>
                             )}
+
+                            {/* Starter Template on Creation */}
+                            {!activeEditingProject && (
+                                <div>
+                                    <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                                        Modèle de structure (optionnel)
+                                    </label>
+                                    <select
+                                        value={selectedTemplateId}
+                                        onChange={(e) => setSelectedTemplateId(e.target.value)}
+                                        className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    >
+                                        <option value="">Aucun (projet vide)</option>
+                                        {PROJECT_TEMPLATES.map((tpl) => (
+                                            <option key={tpl.id} value={tpl.id}>{tpl.label} — {tpl.description}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIsProjectModalOpen(false);
+                                        setEditingProjectId(null);
+                                    }}
+                                    className="px-4 py-2 rounded-lg text-xs font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                >
+                                    Annuler
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="px-5 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90"
+                                >
+                                    {activeEditingProject ? 'Enregistrer' : 'Créer le projet'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Delete Confirmation Modal */}
+            {activeDeletingProject && (
+                <div
+                    className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+                    onClick={() => setDeletingProjectId(null)}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-white dark:bg-[#111113] rounded-xl w-full max-w-sm border border-zinc-200 dark:border-zinc-800 p-5 space-y-4 shadow-2xl"
+                    >
+                        <div className="flex items-center gap-2.5 text-rose-500">
+                            <AlertTriangle size={18} />
+                            <h3 className="text-sm font-mono font-bold uppercase tracking-wider">Supprimer le projet</h3>
                         </div>
-                    );
-                })}
-            </div>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                            Confirmer la suppression définitive de <strong>{activeDeletingProject.title}</strong> ainsi que de tous ses accès partagés ?
+                        </p>
+                        <div className="flex justify-end gap-2 pt-2">
+                            <button
+                                type="button"
+                                onClick={() => setDeletingProjectId(null)}
+                                className="px-3.5 py-2 rounded-lg text-xs font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                            >
+                                Annuler
+                            </button>
+                            <button
+                                type="button"
+                                onClick={confirmDeleteProject}
+                                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold"
+                            >
+                                Supprimer
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Focus Mode Modal */}
+            {activeFocusedProject && (
+                <FocusProjectModal
+                    project={activeFocusedProject}
+                    onClose={() => setFocusedProjectId(null)}
+                    updateProject={updateFromFocus}
+                    accounts={accounts}
+                    availableForProjects={availableForProjectsGlobal}
+                    getAccountBalance={getAccountBalance}
+                    currentUserId={currentUserId}
+                    isPrivacyMode={isPrivacyMode}
+                    shares={projectShares}
+                    currentEmail={currentEmail}
+                    onLeaveProject={handleLeaveProject}
+                />
+            )}
+
+            {/* Share Project Modal */}
+            {activeSharingProject && (
+                <ShareProjectModal
+                    project={activeSharingProject}
+                    shares={projectShares.filter((s) => String(s.project_id) === String(activeSharingProject.id))}
+                    onClose={() => setSharingProjectId(null)}
+                    updateData={updateData}
+                    data={data}
+                />
+            )}
         </div>
     );
 }

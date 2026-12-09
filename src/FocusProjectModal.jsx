@@ -1,273 +1,663 @@
-import { useEffect } from 'react';
-import { X, ChevronLeft, CheckCircle2, AlertCircle, Calendar, Check } from 'lucide-react';
-
-const calculateObjectivesProgress = (objectives) => {
-    if (!objectives || objectives.length === 0) return 0;
-    const totalProgress = objectives.reduce((acc, obj) => {
-        if (!obj.subObjectives || obj.subObjectives.length === 0) return acc + (obj.completed ? 100 : 0);
-        const completedSubs = obj.subObjectives.filter(sub => sub.completed).length;
-        return acc + (completedSubs / obj.subObjectives.length) * 100;
-    }, 0);
-    return Math.round(totalProgress / objectives.length);
-};
+import { useState, useMemo, useEffect } from 'react';
+import {
+    X, CheckCircle2, Circle, Layers, Clock, ArrowRight, Flag, Plus,
+    Users, Lock, FileText, SkipForward, RotateCcw, LogOut, Sparkles
+} from 'lucide-react';
+import {
+    PROJECT_STATUSES,
+    calculateProjectProgress,
+    countProjectStepStats,
+    flattenProjectSteps,
+    formatAssigneeLabel,
+    getDeadlineMeta,
+    getProjectCollaborators,
+    getProjectHealth,
+    isAssigneeCurrentUser,
+    isProjectOwner,
+    toggleProjectStepInObjectives
+} from './utils/projectHelpers';
 
 export default function FocusProjectModal({
     project,
     onClose,
     updateProject,
     accounts = [],
-    availableForProjects = 0,
+    availableForProjects,
     getAccountBalance,
     currentUserId,
-    isPrivacyMode = false,
+    isPrivacyMode,
+    shares = [],
+    currentEmail = '',
+    onLeaveProject = null
 }) {
+    const [activeTab, setActiveTab] = useState('execution'); // 'execution' | 'notes'
+    const [stepFilter, setStepFilter] = useState('pending'); // 'pending' | 'mine' | 'all'
+    const [selectedStepId, setSelectedStepId] = useState(null);
+    const [quickStepTitle, setQuickStepTitle] = useState('');
+    const [notesDraft, setNotesDraft] = useState(null);
+    const notesDirty = notesDraft !== null;
+    const currentNotesValue = notesDraft !== null ? notesDraft : (project?.notes || '');
+
+    const isOwner = isProjectOwner(project, currentUserId);
+    const { shares: projectShares } = useMemo(
+        () => getProjectCollaborators(project, shares, currentUserId, currentEmail),
+        [project, shares, currentUserId, currentEmail]
+    );
+
+    const progress = calculateProjectProgress(project?.objectives || []);
+    const allSteps = useMemo(() => flattenProjectSteps(project?.objectives || []), [project?.objectives]);
+    const stepStats = useMemo(
+        () => countProjectStepStats(project, { isOwner, currentEmail }),
+        [project, isOwner, currentEmail]
+    );
+    const deadlineMeta = useMemo(
+        () => getDeadlineMeta(project?.deadline, project?.status),
+        [project?.deadline, project?.status]
+    );
+    const health = useMemo(
+        () => getProjectHealth(project, { stepStats }),
+        [project, stepStats]
+    );
+
+    const filteredSteps = useMemo(() => {
+        if (stepFilter === 'all') return allSteps;
+        if (stepFilter === 'mine') {
+            return allSteps.filter((s) => !s.completed && isAssigneeCurrentUser(s.assignee, { isOwner, currentEmail }));
+        }
+        return allSteps.filter((s) => !s.completed);
+    }, [allSteps, stepFilter, isOwner, currentEmail]);
+
+    const activeStep = useMemo(() => {
+        if (selectedStepId) {
+            const match = allSteps.find((s) => s.id === selectedStepId);
+            if (match) return match;
+        }
+        return stepStats.nextStep || allSteps[0] || null;
+    }, [allSteps, selectedStepId, stepStats.nextStep]);
+
+    const completeStep = (step) => {
+        if (!step || !project) return;
+        const newObjectives = toggleProjectStepInObjectives(project.objectives || [], {
+            objId: step.objId,
+            subId: step.subId
+        });
+        const newProgress = calculateProjectProgress(newObjectives);
+        updateProject(
+            { ...project, objectives: newObjectives, progress: newProgress },
+            { objectives: newObjectives, progress: newProgress }
+        );
+    };
+
+    const handleCycleNextStep = () => {
+        const pendingSteps = allSteps.filter((s) => !s.completed);
+        if (pendingSteps.length === 0) return;
+        const idx = activeStep ? pendingSteps.findIndex((s) => s.id === activeStep.id) : -1;
+        const nextIdx = (idx + 1) % pendingSteps.length;
+        setSelectedStepId(pendingSteps[nextIdx].id);
+    };
+
     useEffect(() => {
-        if (!project) return;
         const onKey = (e) => {
-            if (e.key === 'Escape') onClose();
+            if (e.key === 'Escape') {
+                onClose();
+                return;
+            }
+            const tag = e.target?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            if (e.key === 'ArrowDown' && filteredSteps.length > 0) {
+                e.preventDefault();
+                const idx = activeStep ? filteredSteps.findIndex((s) => s.id === activeStep.id) : -1;
+                const next = filteredSteps[(idx + 1) % filteredSteps.length];
+                if (next) setSelectedStepId(next.id);
+            } else if (e.key === 'ArrowUp' && filteredSteps.length > 0) {
+                e.preventDefault();
+                const idx = activeStep ? filteredSteps.findIndex((s) => s.id === activeStep.id) : 0;
+                const prev = filteredSteps[(idx - 1 + filteredSteps.length) % filteredSteps.length];
+                if (prev) setSelectedStepId(prev.id);
+            }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [project, onClose]);
+    }, [onClose, filteredSteps, activeStep]);
 
     if (!project) return null;
 
-    const formatCurrency = (val) => {
-        if (isPrivacyMode) return '•••• €';
-        return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(val);
+    const handleStatusChange = (nextStatus) => {
+        if (!nextStatus || nextStatus === project.status) return;
+        updateProject({ ...project, status: nextStatus }, { status: nextStatus });
     };
 
-    const allSteps = [];
-    (project.objectives || []).forEach(obj => {
-        if (obj.subObjectives && obj.subObjectives.length > 0) {
-            obj.subObjectives.forEach(sub => {
-                if (!sub.completed) {
-                    allSteps.push({
-                        type: 'sub',
-                        objId: obj.id,
-                        id: sub.id,
-                        title: sub.title,
-                        parentTitle: obj.title,
-                        siblings: obj.subObjectives,
-                    });
-                }
-            });
-        } else if (!obj.completed) {
-            allSteps.push({
-                type: 'main',
-                id: obj.id,
-                title: obj.title,
-            });
-        }
-    });
+    const handleQuickAddStep = (e) => {
+        e.preventDefault();
+        const title = quickStepTitle.trim();
+        if (!title) return;
 
-    const nextStep = allSteps[0] || null;
-    const upcomingTasks = allSteps.slice(1);
-
-    const completeStep = (step) => {
-        if (!step) return;
-        let updatedObjectives = [...(project.objectives || [])];
-        if (step.type === 'sub') {
-            updatedObjectives = updatedObjectives.map(o => {
-                if (o.id === step.objId) {
-                    return {
-                        ...o,
-                        subObjectives: o.subObjectives.map(s => (s.id === step.id ? { ...s, completed: true } : s)),
-                    };
-                }
-                return o;
-            });
+        const objectives = Array.isArray(project.objectives) ? project.objectives : [];
+        let nextObjectives;
+        if (activeStep?.objId && activeStep.isSub) {
+            nextObjectives = objectives.map((obj) =>
+                String(obj.id) === String(activeStep.objId)
+                    ? {
+                        ...obj,
+                        completed: false,
+                        subObjectives: [
+                            ...(obj.subObjectives || []),
+                            {
+                                id: `${Date.now()}`,
+                                title,
+                                completed: false,
+                                priority: 'medium',
+                                dueDate: '',
+                                assignee: ''
+                            }
+                        ]
+                    }
+                    : obj
+            );
         } else {
-            updatedObjectives = updatedObjectives.map(o => (o.id === step.id ? { ...o, completed: true } : o));
+            nextObjectives = [
+                ...objectives,
+                {
+                    id: `${Date.now()}`,
+                    title,
+                    completed: false,
+                    priority: 'medium',
+                    dueDate: '',
+                    assignee: '',
+                    subObjectives: []
+                }
+            ];
         }
-
-        updateProject({
-            ...project,
-            objectives: updatedObjectives,
-            progress: calculateObjectivesProgress(updatedObjectives),
-        });
+        const nextProgress = calculateProjectProgress(nextObjectives);
+        updateProject(
+            { ...project, objectives: nextObjectives, progress: nextProgress },
+            { objectives: nextObjectives, progress: nextProgress }
+        );
+        setQuickStepTitle('');
     };
 
-    // Sécurité partage : ne jamais exposer ou utiliser la trésorerie personnelle de l'invité sur le projet de l'hôte
-    const isOwner = !project.user_id || !currentUserId || project.user_id === currentUserId;
-    const hasAccessibleAccount = project.linkedAccountId
-        ? accounts.some(a => String(a.id) === String(project.linkedAccountId))
-        : isOwner;
+    const handleSaveNotes = () => {
+        if (notesDraft === null) return;
+        updateProject(
+            { ...project, notes: notesDraft },
+            { internal_notes: notesDraft }
+        );
+        setNotesDraft(null);
+    };
 
-    const financeInfo = project.cost > 0 && hasAccessibleAccount && getAccountBalance
-        ? (() => {
-            const balance = project.linkedAccountId ? getAccountBalance(project.linkedAccountId) : availableForProjects;
-            const safeBalance = Math.max(0, balance);
-            const pct = Math.min(100, (safeBalance / project.cost) * 100);
-            const missing = Math.max(0, project.cost - safeBalance);
-            return { pct, missing, isFunded: safeBalance >= project.cost };
-        })()
-        : null;
+    const handleCloseModal = () => {
+        if (notesDraft !== null) {
+            updateProject(
+                { ...project, notes: notesDraft },
+                { internal_notes: notesDraft }
+            );
+            setNotesDraft(null);
+        }
+        onClose();
+    };
 
-    let currentChapterProgress = 0;
-    if (nextStep?.siblings) {
-        const done = nextStep.siblings.filter(s => s.completed).length;
-        currentChapterProgress = Math.round((done / nextStep.siblings.length) * 100);
+    const cost = parseFloat(project.cost) || 0;
+    const isSharedProject = projectShares.length > 0 || !isOwner;
+    let financeInfo = null;
+    if (cost > 0) {
+        if (!isOwner) {
+            financeInfo = { cost, isPrivateOnly: true };
+        } else {
+            const linkedAccount = project.linkedAccountId
+                ? accounts.find((a) => String(a.id) === String(project.linkedAccountId))
+                : null;
+            const balance = linkedAccount && getAccountBalance
+                ? getAccountBalance(linkedAccount.id)
+                : (availableForProjects ?? 0);
+            const pct = Math.min(100, Math.round((balance / cost) * 100));
+            const missing = Math.max(0, cost - balance);
+            financeInfo = {
+                cost,
+                balance,
+                pct,
+                missing,
+                accountName: linkedAccount ? linkedAccount.name : 'Budget Libre Global',
+                isPrivateOnly: false
+            };
+        }
     }
 
-    const safeProgress = Math.round(project.progress || 0);
+    const priorityStyle = (p) => {
+        if (p === 'Haute' || p === 'high') return 'border-rose-500/40 text-rose-500 bg-rose-500/5';
+        if (p === 'Basse' || p === 'low') return 'border-zinc-300 dark:border-zinc-700 text-zinc-400';
+        return 'border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300';
+    };
+
+    const healthBadgeClass =
+        health.code === 'done'
+            ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+            : health.code === 'overdue'
+                ? 'bg-rose-500/10 text-rose-500 border-rose-500/30'
+                : health.code === 'at_risk'
+                    ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                    : health.code === 'paused'
+                        ? 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30'
+                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800';
 
     return (
-        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 fade-in" onClick={onClose}>
+        <div
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 sm:p-6 animate-fade-in"
+            onClick={handleCloseModal}
+        >
             <div
-                onClick={e => e.stopPropagation()}
-                className="bg-white dark:bg-[#111113] w-full max-w-5xl max-h-[90vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row border border-zinc-200 dark:border-zinc-800"
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white dark:bg-[#111113] rounded-xl w-full max-w-4xl border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
             >
-                {/* SIDEBAR FOCUS */}
-                <div className="md:w-1/3 bg-zinc-50 dark:bg-[#09090b] p-6 flex flex-col justify-between border-b md:border-b-0 md:border-r border-zinc-200 dark:border-zinc-800">
-                    <div>
-                        <button onClick={onClose} className="mb-5 flex items-center gap-1.5 text-xs font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white">
-                            <ChevronLeft size={14} /> Retour
-                        </button>
-                        <div className="flex items-center gap-2 mb-1">
-                            {!isOwner && (
-                                <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500">
-                                    Partagé
+                {/* Header */}
+                <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap justify-between items-center gap-3 shrink-0 bg-zinc-50/70 dark:bg-[#09090b]">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <span className="p-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] shrink-0">
+                            <Layers size={16} />
+                        </span>
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <h2 className="font-bold text-base sm:text-lg text-zinc-900 dark:text-white tracking-tight truncate">
+                                    {project.title}
+                                </h2>
+                                {isSharedProject && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider bg-zinc-200/70 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                                        <Users size={10} />
+                                        {isOwner ? `Partagé (${projectShares.length})` : 'Collaborateur'}
+                                    </span>
+                                )}
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${healthBadgeClass}`}>
+                                    {health.label}
                                 </span>
-                            )}
-                        </div>
-                        <h2 className="text-xl font-black text-zinc-900 dark:text-white mb-2 leading-tight">{project.title}</h2>
-                        <p className="text-zinc-500 text-xs mb-6 line-clamp-3">{project.description || 'Aucune description'}</p>
-
-                        <div className="space-y-3">
-                            <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                                <div className="flex justify-between items-end mb-2">
-                                    <span className="text-[10px] font-mono uppercase text-zinc-500 tracking-wider">Progression</span>
-                                    <span className="text-lg font-mono font-bold text-zinc-900 dark:text-white">{safeProgress}%</span>
-                                </div>
-                                <div className="h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                    <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-300" style={{ width: `${safeProgress}%` }} />
-                                </div>
                             </div>
-
-                            {project.cost > 0 && (
-                                <div className="bg-white dark:bg-[#111113] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                                    <div className="flex justify-between items-end mb-1.5">
-                                        <span className="text-[10px] font-mono uppercase text-zinc-500 tracking-wider">Budget estimé</span>
-                                        <span className="text-xs font-mono font-bold text-zinc-900 dark:text-white">
-                                            {formatCurrency(project.cost)}
-                                        </span>
-                                    </div>
-                                    {financeInfo ? (
-                                        <>
-                                            <div className="h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden mt-2">
-                                                <div className={`h-full transition-all duration-300 ${financeInfo.isFunded ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${financeInfo.pct}%` }} />
-                                            </div>
-                                            <p className="text-[10px] font-mono text-zinc-500 mt-1.5 text-right">
-                                                {financeInfo.isFunded ? 'Financé à 100%' : `Manque ${formatCurrency(financeInfo.missing)}`}
-                                            </p>
-                                        </>
-                                    ) : (
-                                        <p className="text-[10px] font-mono text-zinc-500">Suivi bancaire géré par le propriétaire</p>
-                                    )}
-                                </div>
+                            {project.description && (
+                                <p className="text-xs text-zinc-500 truncate mt-0.5">{project.description}</p>
                             )}
                         </div>
                     </div>
 
-                    <div className="mt-6 pt-4 border-t border-zinc-200 dark:border-zinc-800">
-                        <p className="text-[10px] font-mono text-zinc-500 uppercase mb-1">Échéance</p>
-                        <div className="flex items-center gap-2 text-zinc-800 dark:text-zinc-200 font-mono text-xs">
-                            <Calendar size={14} className="text-zinc-500" />
-                            {project.deadline
-                                ? new Date(`${project.deadline}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
-                                : 'Aucune date'}
-                        </div>
+                    <div className="flex items-center gap-2">
+                        <select
+                            value={project.status || 'À faire'}
+                            onChange={(e) => handleStatusChange(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono font-semibold text-zinc-800 dark:text-zinc-200 outline-none focus:border-zinc-500"
+                            title="Statut du projet"
+                        >
+                            {PROJECT_STATUSES.map((st) => (
+                                <option key={st} value={st}>{st}</option>
+                            ))}
+                        </select>
+
+                        {!isOwner && onLeaveProject && (
+                            <button
+                                onClick={() => onLeaveProject(project.id)}
+                                className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-500 hover:text-rose-500 hover:border-rose-500/40 flex items-center gap-1"
+                                title="Quitter ce projet partagé"
+                            >
+                                <LogOut size={13} /> Quitter
+                            </button>
+                        )}
+
+                        <button
+                            onClick={handleCloseModal}
+                            className="p-2 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg"
+                            title="Fermer (Échap)"
+                        >
+                            <X size={18} />
+                        </button>
                     </div>
                 </div>
 
-                {/* ZONE CENTRALE ACTION */}
-                <div className="md:w-2/3 p-6 md:p-7 flex flex-col relative bg-white dark:bg-[#111113] overflow-y-auto">
-                    <button onClick={onClose} className="absolute top-5 right-5 p-2 text-zinc-400 hover:text-zinc-900 dark:hover:text-white bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg">
-                        <X size={16} />
-                    </button>
+                {/* Main Content Split */}
+                <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12 min-h-0">
+                    {/* Left Column: Metrics & Controls */}
+                    <div className="md:col-span-4 border-b md:border-b-0 md:border-r border-zinc-200 dark:border-zinc-800 p-5 sm:p-6 bg-zinc-50/50 dark:bg-[#09090b] flex flex-col justify-between gap-5">
+                        <div className="space-y-4">
+                            <div>
+                                <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-1">
+                                    Avancement global
+                                </span>
+                                <div className="flex items-baseline justify-between mb-2">
+                                    <span className="text-3xl font-mono font-bold text-zinc-900 dark:text-white tabular-nums">
+                                        {progress}%
+                                    </span>
+                                    <span className="text-xs font-mono text-zinc-500">
+                                        {stepStats.completedSteps}/{stepStats.totalSteps} étapes
+                                    </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
+                                    <div
+                                        className={`h-full transition-all duration-300 ${progress === 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                        style={{ width: `${progress}%` }}
+                                    />
+                                </div>
+                            </div>
 
-                    <div className="flex-1 flex flex-col justify-center items-center text-center max-w-lg mx-auto w-full py-4">
-                        <div className="mb-4 px-2.5 py-1 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white rounded text-[10px] font-mono font-bold uppercase tracking-widest">
-                            Mode Focus · {allSteps.length} étape{allSteps.length > 1 ? 's' : ''} restante{allSteps.length > 1 ? 's' : ''}
-                        </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <div className="p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113]">
+                                    <span className="text-[9px] font-mono uppercase text-zinc-400 block">Priorité</span>
+                                    <span className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[11px] font-mono font-bold border ${priorityStyle(project.priority)}`}>
+                                        <Flag size={10} className="inline mr-1" />{project.priority || 'Normale'}
+                                    </span>
+                                </div>
+                                <div className="p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113]">
+                                    <span className="text-[9px] font-mono uppercase text-zinc-400 block">Échéance</span>
+                                    <span className={`inline-flex items-center gap-1 mt-1 text-xs font-mono font-bold ${
+                                        deadlineMeta.tone === 'overdue'
+                                            ? 'text-rose-500'
+                                            : deadlineMeta.tone === 'soon'
+                                                ? 'text-amber-500'
+                                                : 'text-zinc-800 dark:text-zinc-200'
+                                    }`}>
+                                        <Clock size={11} />
+                                        {deadlineMeta.label}
+                                    </span>
+                                </div>
+                            </div>
 
-                        {nextStep ? (
-                            <div className="w-full">
-                                <div className="relative p-6 md:p-7 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 mb-5 text-left">
-                                    <div className="absolute top-3 right-5 text-4xl font-mono font-black text-zinc-200 dark:text-zinc-800 select-none">01</div>
-                                    {nextStep.parentTitle && (
-                                        <div className="flex items-center gap-2 mb-2.5">
-                                            <span className="text-[9px] font-mono font-bold uppercase bg-zinc-200 dark:bg-zinc-800 text-zinc-900 dark:text-white px-2 py-0.5 rounded">
-                                                Objectif
+                            {financeInfo && (
+                                <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113]">
+                                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-2">
+                                        {financeInfo.isPrivateOnly ? 'Budget projet' : 'Financement'}
+                                    </span>
+                                    {financeInfo.isPrivateOnly ? (
+                                        <div className="flex justify-between items-center text-xs font-mono">
+                                            <span className="text-zinc-500 flex items-center gap-1">
+                                                <Lock size={11} /> Coût estimé
                                             </span>
-                                            <span className="text-xs text-zinc-500 font-medium truncate pr-10">{nextStep.parentTitle}</span>
+                                            <span className="font-bold text-zinc-900 dark:text-white">{financeInfo.cost.toLocaleString()} €</span>
                                         </div>
-                                    )}
-                                    <h3 className="text-zinc-500 font-mono text-[10px] mb-1 uppercase tracking-wider">Prochaine action</h3>
-                                    <p className="text-xl font-bold text-zinc-900 dark:text-white leading-snug mb-4 pr-8">{nextStep.title}</p>
-                                    {nextStep.type === 'sub' && (
-                                        <div className="space-y-1.5">
-                                            <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                <span>Progression de l&apos;objectif</span>
-                                                <span>{currentChapterProgress}%</span>
+                                    ) : (
+                                        <>
+                                            <div className="flex justify-between items-baseline text-xs mb-1.5">
+                                                <span className="text-zinc-500 truncate pr-2">{financeInfo.accountName}</span>
+                                                <span className="font-mono font-bold text-zinc-900 dark:text-white shrink-0">
+                                                    {isPrivacyMode ? '•••' : `${financeInfo.pct}%`}
+                                                </span>
                                             </div>
-                                            <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-300" style={{ width: `${currentChapterProgress}%` }} />
+                                            <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden mb-1.5">
+                                                <div
+                                                    className={`h-full ${financeInfo.pct >= 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                    style={{ width: `${financeInfo.pct}%` }}
+                                                />
                                             </div>
-                                        </div>
+                                            <div className="text-[11px] font-mono text-zinc-500">
+                                                {isPrivacyMode
+                                                    ? 'Solde masqué'
+                                                    : (financeInfo.missing === 0
+                                                        ? 'Financé à 100%'
+                                                        : `Manque ${financeInfo.missing.toLocaleString()} € / ${financeInfo.cost.toLocaleString()} €`)}
+                                            </div>
+                                        </>
                                     )}
                                 </div>
+                            )}
 
+                            {/* Mode Switch: Execution vs Notes */}
+                            <div className="grid grid-cols-2 gap-1.5 p-1 bg-zinc-200/70 dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800">
                                 <button
-                                    onClick={() => completeStep(nextStep)}
-                                    className="inline-flex items-center justify-center gap-2.5 px-6 py-3 font-mono font-bold text-white dark:text-[#09090b] bg-zinc-900 dark:bg-white text-xs uppercase tracking-wider rounded-lg hover:opacity-90 w-full md:w-auto"
+                                    type="button"
+                                    onClick={() => setActiveTab('execution')}
+                                    className={`py-1.5 rounded-md text-xs font-mono font-bold transition-colors ${
+                                        activeTab === 'execution'
+                                            ? 'bg-white dark:bg-[#111113] text-zinc-900 dark:text-white shadow-sm'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
                                 >
-                                    <CheckCircle2 size={16} />
-                                    <span>Terminer cette étape</span>
+                                    Exécution ({stepStats.remainingSteps})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('notes')}
+                                    className={`py-1.5 rounded-md text-xs font-mono font-bold flex items-center justify-center gap-1 transition-colors ${
+                                        activeTab === 'notes'
+                                            ? 'bg-white dark:bg-[#111113] text-zinc-900 dark:text-white shadow-sm'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    <FileText size={12} /> Notes {notesDirty && '*'}
                                 </button>
                             </div>
-                        ) : (
-                            <div className="text-center py-8 space-y-3">
-                                <div className="inline-flex items-center justify-center w-16 h-16 bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 rounded-xl">
-                                    <CheckCircle2 size={30} />
-                                </div>
-                                <h2 className="text-xl font-bold text-zinc-900 dark:text-white">Toutes les tâches sont achevées</h2>
-                                {financeInfo && !financeInfo.isFunded && (
-                                    <p className="text-amber-500 font-mono text-xs flex items-center gap-1.5 justify-center">
-                                        <AlertCircle size={14} /> Financement incomplet ({formatCurrency(financeInfo.missing)} manquants)
-                                    </p>
-                                )}
-                            </div>
-                        )}
+                        </div>
+
+                        <div className="text-[11px] font-mono text-zinc-400 hidden md:block">
+                            Navigation clavier : ↑ / ↓ pour parcourir les étapes • Échap pour fermer
+                        </div>
                     </div>
 
-                    <div className="mt-auto pt-4 border-t border-zinc-200 dark:border-zinc-800">
-                        <p className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider mb-2.5">
-                            File d&apos;attente ({upcomingTasks.length}) — cliquer pour valider directement
-                        </p>
-                        <div className="flex gap-2.5 overflow-x-auto pb-1 custom-scrollbar">
-                            {upcomingTasks.slice(0, 8).map((task, idx) => (
-                                <button
-                                    key={task.id}
-                                    type="button"
-                                    onClick={() => completeStep(task)}
-                                    className="text-left shrink-0 w-56 p-3 bg-zinc-50 dark:bg-[#09090b] rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-colors group"
-                                    title="Cliquer pour marquer comme terminée"
-                                >
-                                    <div className="flex items-center justify-between mb-1">
-                                        <span className="bg-zinc-200 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-700 dark:text-zinc-300">
-                                            #{idx + 2}
-                                        </span>
-                                        <span className="opacity-0 group-hover:opacity-100 text-emerald-500 transition-opacity">
-                                            <Check size={12} />
-                                        </span>
+                    {/* Right Column */}
+                    <div className="md:col-span-8 p-5 sm:p-6 flex flex-col justify-between gap-5 overflow-y-auto custom-scrollbar">
+                        {activeTab === 'notes' ? (
+                            <div className="flex-1 flex flex-col gap-3">
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
+                                            Notes partagées du projet
+                                        </h3>
+                                        <p className="text-xs text-zinc-500">Synchronisées sans écraser les objectifs en cours.</p>
                                     </div>
-                                    {task.parentTitle && <p className="text-[10px] font-mono text-zinc-400 truncate mb-0.5">{task.parentTitle}</p>}
-                                    <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 line-clamp-2">{task.title}</p>
-                                </button>
-                            ))}
-                        </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleSaveNotes}
+                                        disabled={!notesDirty}
+                                        className="px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] disabled:opacity-40 text-xs font-mono font-bold"
+                                    >
+                                        {notesDirty ? 'Enregistrer' : 'À jour'}
+                                    </button>
+                                </div>
+                                <textarea
+                                    value={currentNotesValue}
+                                    onChange={(e) => setNotesDraft(e.target.value)}
+                                    onBlur={handleSaveNotes}
+                                    placeholder="Compte-rendu, liens utiles, blocages, spécifications partagées..."
+                                    className="w-full flex-1 min-h-[260px] p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 focus:border-zinc-500 outline-none text-sm font-mono text-zinc-800 dark:text-zinc-200 resize-none"
+                                />
+                            </div>
+                        ) : (
+                            <>
+                                {/* Current Focus Action Card */}
+                                <div>
+                                    <div className="flex items-center justify-between gap-2 mb-3">
+                                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 font-bold">
+                                            {activeStep
+                                                ? (activeStep.completed ? 'Étape terminée sélectionnée' : 'Étape active')
+                                                : 'Avancement'}
+                                        </span>
+                                        {stepStats.remainingSteps > 1 && (
+                                            <button
+                                                type="button"
+                                                onClick={handleCycleNextStep}
+                                                className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                            >
+                                                <SkipForward size={12} /> Passer à la suivante
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {activeStep ? (
+                                        <div className="p-5 sm:p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b] mb-5">
+                                            {activeStep.isSub && (
+                                                <p className="text-[11px] font-mono text-zinc-500 uppercase tracking-wider mb-1">
+                                                    {activeStep.objTitle}
+                                                </p>
+                                            )}
+                                            <h3 className={`text-lg sm:text-xl font-bold mb-3 leading-snug ${activeStep.completed ? 'line-through text-zinc-400' : 'text-zinc-900 dark:text-white'}`}>
+                                                {activeStep.title}
+                                            </h3>
+
+                                            <div className="flex flex-wrap items-center gap-2 mb-5">
+                                                <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${priorityStyle(activeStep.priority)}`}>
+                                                    {activeStep.priority === 'high' ? 'Priorité Haute' : activeStep.priority === 'low' ? 'Priorité Basse' : 'Priorité Normale'}
+                                                </span>
+                                                {activeStep.dueDate && (
+                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono border border-zinc-200 dark:border-zinc-800 ${
+                                                        getDeadlineMeta(activeStep.dueDate, activeStep.completed ? 'Terminé' : '').isOverdue
+                                                            ? 'text-rose-500 border-rose-500/30'
+                                                            : 'text-zinc-600 dark:text-zinc-300'
+                                                    }`}>
+                                                        <Clock size={10} className="inline mr-1" />
+                                                        {getDeadlineMeta(activeStep.dueDate, activeStep.completed ? 'Terminé' : '').label}
+                                                    </span>
+                                                )}
+                                                {activeStep.assignee && (
+                                                    <span className="px-2 py-0.5 rounded text-[10px] font-mono border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-700 dark:text-zinc-300">
+                                                        Assigné : {formatAssigneeLabel(activeStep.assignee, { isOwner, currentEmail })}
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            <button
+                                                type="button"
+                                                onClick={() => completeStep(activeStep)}
+                                                className={`px-5 py-2.5 rounded-lg font-mono text-xs font-bold flex items-center gap-2 transition-colors ${
+                                                    activeStep.completed
+                                                        ? 'border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-zinc-800'
+                                                        : 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] hover:opacity-90'
+                                                }`}
+                                            >
+                                                {activeStep.completed ? (
+                                                    <>
+                                                        <RotateCcw size={14} /> Rouvrir cette étape
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <CheckCircle2 size={15} /> Valider cette étape <ArrowRight size={13} />
+                                                    </>
+                                                )}
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] mb-5 text-center">
+                                            <Sparkles size={22} className="mx-auto mb-2 text-zinc-400" />
+                                            <h3 className="text-base font-bold text-zinc-900 dark:text-white mb-1">
+                                                Aucune étape définie
+                                            </h3>
+                                            <p className="text-xs text-zinc-500">
+                                                Ajoutez une première étape ci-dessous pour piloter ce projet en mode focus.
+                                            </p>
+                                        </div>
+                                    )}
+
+                                    {/* Quick Complete Banner */}
+                                    {allSteps.length > 0 && stepStats.remainingSteps === 0 && project.status !== 'Terminé' && (
+                                        <div className="mb-4 px-4 py-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between gap-3">
+                                            <span className="text-xs font-mono text-emerald-700 dark:text-emerald-300">
+                                                Toutes les étapes sont cochées (100%).
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleStatusChange('Terminé')}
+                                                className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-mono font-bold shrink-0"
+                                            >
+                                                Clôturer le projet
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {/* Quick Add Step */}
+                                    <form onSubmit={handleQuickAddStep} className="flex gap-2 mb-5">
+                                        <input
+                                            type="text"
+                                            value={quickStepTitle}
+                                            onChange={(e) => setQuickStepTitle(e.target.value)}
+                                            placeholder={
+                                                activeStep?.isSub
+                                                    ? `Ajouter une sous-étape à "${activeStep.objTitle}"...`
+                                                    : 'Ajouter un nouvel objectif / étape rapide...'
+                                            }
+                                            className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                        />
+                                        <button
+                                            type="submit"
+                                            disabled={!quickStepTitle.trim()}
+                                            className="px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-40 text-xs font-mono font-bold text-zinc-900 dark:text-white flex items-center gap-1"
+                                        >
+                                            <Plus size={13} /> Ajouter
+                                        </button>
+                                    </form>
+                                </div>
+
+                                {/* Steps Queue */}
+                                {allSteps.length > 0 && (
+                                    <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 font-bold">
+                                                File d’exécution ({filteredSteps.length})
+                                            </span>
+                                            <div className="flex items-center gap-1">
+                                                {[
+                                                    { id: 'pending', label: `À faire (${stepStats.remainingSteps})` },
+                                                    ...(stepStats.mySteps > 0 ? [{ id: 'mine', label: `Mes étapes (${stepStats.mySteps})` }] : []),
+                                                    { id: 'all', label: `Tout (${allSteps.length})` }
+                                                ].map((tab) => (
+                                                    <button
+                                                        key={tab.id}
+                                                        type="button"
+                                                        onClick={() => setStepFilter(tab.id)}
+                                                        className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors ${
+                                                            stepFilter === tab.id
+                                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                                                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                                        }`}
+                                                    >
+                                                        {tab.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                                            {filteredSteps.map((step) => {
+                                                const isFocused = activeStep && step.id === activeStep.id;
+                                                return (
+                                                    <div
+                                                        key={step.id}
+                                                        onClick={() => setSelectedStepId(step.id)}
+                                                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
+                                                            isFocused
+                                                                ? 'border-zinc-900 dark:border-white bg-zinc-100/80 dark:bg-zinc-900'
+                                                                : 'border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 bg-white dark:bg-[#09090b]'
+                                                        }`}
+                                                    >
+                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    completeStep(step);
+                                                                }}
+                                                                className="text-zinc-400 hover:text-emerald-500 shrink-0"
+                                                                title={step.completed ? 'Rouvrir' : 'Valider'}
+                                                            >
+                                                                {step.completed ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Circle size={14} />}
+                                                            </button>
+                                                            <span className={`text-xs font-mono truncate ${step.completed ? 'line-through text-zinc-400' : 'text-zinc-800 dark:text-zinc-200'}`}>
+                                                                {step.displayText}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                            {step.assignee && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
+                                                                    {formatAssigneeLabel(step.assignee, { isOwner, currentEmail })}
+                                                                </span>
+                                                            )}
+                                                            {step.dueDate && (
+                                                                <span className={`text-[10px] font-mono ${
+                                                                    getDeadlineMeta(step.dueDate, step.completed ? 'Terminé' : '').isOverdue
+                                                                        ? 'text-rose-500'
+                                                                        : 'text-zinc-400'
+                                                                }`}>
+                                                                    {getDeadlineMeta(step.dueDate, step.completed ? 'Terminé' : '').label}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </>
+                        )}
                     </div>
                 </div>
             </div>

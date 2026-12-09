@@ -902,11 +902,14 @@ export default function Dashboard({ data, updateData, setView }) {
         internal_notes: p.notes,
     });
 
-    const updateProjectFromFocus = (updatedProject) => {
-        const updatedProjects = projects.map(p => (p.id === updatedProject.id ? updatedProject : p));
+    const updateProjectFromFocus = (updatedProject, partialDbPatch = null) => {
+        const dbPatch = partialDbPatch || mapProjectForDB(updatedProject);
         updateData(
-            { ...data, projects: updatedProjects },
-            { table: 'projects', id: updatedProject.id, action: 'update', data: mapProjectForDB(updatedProject) }
+            (prev) => ({
+                ...prev,
+                projects: (prev?.projects || []).map(p => (String(p.id) === String(updatedProject.id) ? updatedProject : p))
+            }),
+            { table: 'projects', id: updatedProject.id, action: 'update', data: dbPatch }
         );
     };
 
@@ -1931,6 +1934,8 @@ export default function Dashboard({ data, updateData, setView }) {
                     getAccountBalance={getAccountBalanceForProject}
                     currentUserId={currentUserId}
                     isPrivacyMode={isPrivacyMode}
+                    shares={data?.project_shares || []}
+                    currentEmail={data?.profile?.email || ''}
                 />
             )}
 

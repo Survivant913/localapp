@@ -1686,7 +1686,7 @@ export default function App() {
    switch(currentView) {
      case 'dashboard': return <Dashboard data={data} updateData={updateData} setView={setView} />;
      case 'calendar': return <BudgetManager data={data} updateData={updateData} initialTab="calendar" />;
-     case 'projects': return <ProjectsManager data={data} updateData={updateData} />;
+     case 'projects': return <ProjectsManager data={data} updateData={updateData} setView={setView} />;
      case 'budget': return <BudgetManager data={data} updateData={updateData} />;
      case 'prospection': return <ProspectionManager currentUser={session?.user} />;
      case 'notes': return <NotesManager data={data} updateData={updateData} />;
