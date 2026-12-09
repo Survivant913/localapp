@@ -1,58 +1,94 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, FolderKanban, StickyNote, CheckSquare, Settings, LayoutDashboard, Box, Wallet, Calendar as CalendarIcon, X, ChevronRight, Activity, CalendarRange, Target, Users, Book, MessageSquare } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+    Search, FolderKanban, StickyNote, CheckSquare, Settings, LayoutDashboard, Box,
+    Wallet, Calendar as CalendarIcon, X, ChevronRight, Activity, CalendarRange,
+    Target, Users, Book, MessageSquare, PhoneCall
+} from 'lucide-react';
+import { supabase } from './supabaseClient';
+import { normalizeBoardData } from './utils/prospectionDefaults';
 
 export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle }) {
     const [query, setQuery] = useState('');
+    const [selectedIndex, setSelectedIndex] = useState(0);
+    const [prospectionBoards, setProspectionBoards] = useState([]);
+    const [prospectionShares, setProspectionShares] = useState([]);
     const inputRef = useRef(null);
+    const itemRefs = useRef([]);
 
-    // Raccourci clavier Ctrl+K / Cmd+K
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-                e.preventDefault();
-                onToggle();
-            }
-            if (e.key === 'Escape' && isOpen) {
-                onClose();
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, onToggle, onClose]);
+    const myId = data?.profile?.id;
+    const myEmail = (data?.profile?.email || '').trim().toLowerCase();
 
     useEffect(() => {
         if (isOpen && inputRef.current) {
-            setTimeout(() => inputRef.current.focus(), 100);
+            setTimeout(() => inputRef.current?.focus(), 100);
             setQuery('');
+            setSelectedIndex(0);
         }
     }, [isOpen]);
 
-    const hasJournalAccess = (itemId, isPage = false) => {
-        let currFolderId = itemId;
-        if (isPage) {
-            const page = (data.journal_pages || []).find(p => String(p.id) === String(itemId));
-            if (!page || page.folder_id == null) return false;
-            currFolderId = page.folder_id;
-        }
-        let currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolderId));
-        let safety = 0;
-        while (currFolder && safety < 20) {
-            if (data.profile?.id && currFolder.user_id === data.profile.id) return true;
-            const isShared = (data.journal_shares || []).some(s => 
-                String(s.folder_id) === String(currFolder.id) && 
-                s.user_email?.trim().toLowerCase() === data.profile?.email?.trim().toLowerCase()
-            );
-            if (isShared) return true;
-            if (!currFolder.parent_id) break;
-            currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolder.parent_id));
-            safety++;
-        }
-        return false;
-    };
+    // Chargement frais + synchro temps réel du Démarchage tant que la recherche est ouverte
+    useEffect(() => {
+        if (!isOpen || !myId) return;
+        let cancelled = false;
+
+        const fetchProspection = async () => {
+            try {
+                const [boardsRes, sharesRes] = await Promise.all([
+                    supabase.from('prospection_boards').select('*').order('updated_at', { ascending: false }),
+                    supabase.from('prospection_shares').select('*'),
+                ]);
+                if (cancelled) return;
+                if (boardsRes.data) setProspectionBoards(boardsRes.data);
+                if (sharesRes.data) setProspectionShares(sharesRes.data);
+            } catch (err) {
+                console.error('Erreur chargement Démarchage GlobalSearch:', err);
+            }
+        };
+
+        fetchProspection();
+
+        const ch = supabase
+            .channel(`global-search-prospection-${myId}`)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'prospection_boards' }, () => {
+                fetchProspection();
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'prospection_shares' }, () => {
+                fetchProspection();
+            })
+            .subscribe();
+
+        return () => {
+            cancelled = true;
+            supabase.removeChannel(ch);
+        };
+    }, [isOpen, myId]);
 
     const results = useMemo(() => {
         if (!query.trim()) return [];
-        
+
+        const hasJournalAccess = (itemId, isPage = false) => {
+            let currFolderId = itemId;
+            if (isPage) {
+                const page = (data.journal_pages || []).find(p => String(p.id) === String(itemId));
+                if (!page || page.folder_id == null) return false;
+                currFolderId = page.folder_id;
+            }
+            let currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolderId));
+            let safety = 0;
+            while (currFolder && safety < 20) {
+                if (myId && currFolder.user_id === myId) return true;
+                const isShared = (data.journal_shares || []).some(s =>
+                    String(s.folder_id) === String(currFolder.id) &&
+                    s.user_email?.trim().toLowerCase() === myEmail
+                );
+                if (isShared) return true;
+                if (!currFolder.parent_id) break;
+                currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolder.parent_id));
+                safety++;
+            }
+            return false;
+        };
+
         const q = query.toLowerCase();
         let res = [];
 
@@ -67,6 +103,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             { id: 'goals', title: 'Objectifs', type: 'module', icon: <Target size={16}/> },
             { id: 'habits', title: 'Suivi Habitudes', type: 'module', icon: <Activity size={16}/> },
             { id: 'budget', title: 'Budget & Finance', type: 'module', icon: <Wallet size={16}/> },
+            { id: 'prospection', title: 'Démarchage', type: 'module', icon: <PhoneCall size={16}/> },
             { id: 'clients', title: 'Gestion Client', type: 'module', icon: <Users size={16}/> },
             { id: 'notes', title: 'Bloc-notes', type: 'module', icon: <StickyNote size={16}/> },
             { id: 'journal', title: 'Carnet', type: 'module', icon: <Book size={16}/> },
@@ -169,13 +206,31 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             }
         });
 
-        // 4. Tâches
+        // 4. Tâches (avec cloisonnement strict privé/partagé)
+        const todoShares = new Set(
+            (data?.todo_list_shares || [])
+                .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
+                .map(s => String(s.list_id))
+        );
+        const accessibleListNames = new Map([['default', 'To-Do']]);
+        (data?.todoLists || []).forEach(l => {
+            if (!l || l.id === 'default') return;
+            if (!l.user_id || !myId || l.user_id === myId || todoShares.has(String(l.id))) {
+                accessibleListNames.set(String(l.id), l.name || 'Liste');
+            }
+        });
+
         (data.todos || []).forEach(t => {
+            if (!t) return;
+            const lid = String(t.listId || t.list_id || 'default');
+            if (lid === 'default' && t.user_id && myId && t.user_id !== myId) return;
+            if (!accessibleListNames.has(lid)) return;
             if (t.text?.toLowerCase().includes(q)) {
+                const listLabel = accessibleListNames.get(lid);
                 res.push({
                     id: 'todo',
                     title: t.text,
-                    subtitle: t.completed ? 'Tâche (Terminée)' : 'Tâche',
+                    subtitle: `${listLabel}${t.completed ? ' · Terminée' : ''}`,
                     type: 'task',
                     icon: <CheckSquare size={16}/>,
                     score: 50
@@ -256,18 +311,133 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             }
         });
 
-        // Tri par pertinence (score)
-        return res.sort((a, b) => b.score - a.score).slice(0, 8); // On garde les 8 meilleurs résultats
-    }, [query, data]);
+        // 9. Démarchage (Campagnes & Prospects avec vérification stricte propriétaire/partagé)
+        const myProspectionBoardIds = new Set(
+            (prospectionShares || [])
+                .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
+                .map(s => String(s.board_id))
+        );
 
-    const handleSelect = (item) => {
-        if (item.type === 'venture' || item.type === 'journal_folder' || item.type === 'journal_page' || item.type === 'note' || item.type === 'invoice' || item.type === 'quote') {
-            localStorage.setItem('pendingDeepLink', JSON.stringify({ type: item.type, itemId: item.itemId, timestamp: Date.now() }));
+        (prospectionBoards || []).forEach(board => {
+            if (!board) return;
+            const isOwner = !board.user_id || (myId && board.user_id === myId);
+            const isInvited = myProspectionBoardIds.has(String(board.id));
+            if (!isOwner && !isInvited) return;
+
+            const norm = normalizeBoardData(board.data || {});
+            if (board.title?.toLowerCase().includes(q)) {
+                res.push({
+                    id: 'prospection',
+                    itemId: board.id,
+                    title: board.title,
+                    subtitle: isOwner
+                        ? `Campagne Démarchage · ${norm.companies.length} prospect(s)`
+                        : `Campagne Démarchage (Partagée) · ${norm.companies.length} prospect(s)`,
+                    type: 'prospection_board',
+                    icon: <PhoneCall size={16}/>,
+                    score: board.title.toLowerCase().startsWith(q) ? 88 : 82
+                });
+            }
+
+            norm.companies.forEach(c => {
+                if (!c || !c.name) return;
+                const hay = `${c.name || ''} ${c.phone || ''} ${c.email || ''} ${c.dept || ''} ${c.address || ''} ${c.status || ''} ${c.notes || ''} ${c.action || ''}`.toLowerCase();
+                if (hay.includes(q)) {
+                    res.push({
+                        id: 'prospection',
+                        itemId: board.id,
+                        companyId: c.id,
+                        title: c.name,
+                        subtitle: `Prospect (${c.status || 'À appeler'}) · ${board.title}${c.dept ? ` · Dept ${c.dept}` : ''}`,
+                        type: 'prospection_company',
+                        icon: <PhoneCall size={16}/>,
+                        score: c.name.toLowerCase().includes(q) ? 78 : 68
+                    });
+                }
+            });
+        });
+
+        // Tri par pertinence (score)
+        return res.sort((a, b) => b.score - a.score).slice(0, 12);
+    }, [query, data, prospectionBoards, prospectionShares, myId, myEmail]);
+
+    const safeSelectedIndex = results.length === 0
+        ? -1
+        : Math.min(Math.max(0, selectedIndex), results.length - 1);
+
+    const handleSelect = useCallback((item) => {
+        if (!item) return;
+        const deepLinkTypes = new Set([
+            'venture', 'journal_folder', 'journal_page', 'note',
+            'invoice', 'quote', 'prospection_board', 'prospection_company',
+        ]);
+        if (deepLinkTypes.has(item.type)) {
+            const payload = {
+                type: item.type,
+                itemId: item.itemId,
+                companyId: item.companyId || null,
+                timestamp: Date.now(),
+            };
+            try {
+                localStorage.setItem('pendingDeepLink', JSON.stringify(payload));
+            } catch (_) {}
+            window.dispatchEvent(new CustomEvent('alife:deeplink', { detail: payload }));
         }
-        
+
         setView(item.id);
         onClose();
-    };
+    }, [setView, onClose]);
+
+    // Navigation clavier complète (Ctrl+K, Esc, Flèches Haut/Bas, Entrée)
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                onToggle();
+                return;
+            }
+            if (!isOpen) return;
+
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                onClose();
+                return;
+            }
+            if (e.key === 'ArrowDown') {
+                if (results.length === 0) return;
+                e.preventDefault();
+                setSelectedIndex(prev => {
+                    const base = prev < 0 || prev >= results.length ? -1 : prev;
+                    return (base + 1) % results.length;
+                });
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                if (results.length === 0) return;
+                e.preventDefault();
+                setSelectedIndex(prev => {
+                    const base = prev < 0 || prev >= results.length ? 0 : prev;
+                    return (base - 1 + results.length) % results.length;
+                });
+                return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (results.length === 0 || safeSelectedIndex < 0) return;
+                const chosen = results[safeSelectedIndex];
+                if (chosen) {
+                    e.preventDefault();
+                    handleSelect(chosen);
+                }
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, onToggle, onClose, results, safeSelectedIndex, handleSelect]);
+
+    useEffect(() => {
+        if (!isOpen || safeSelectedIndex < 0) return;
+        itemRefs.current[safeSelectedIndex]?.scrollIntoView({ block: 'nearest' });
+    }, [isOpen, safeSelectedIndex]);
 
     if (!isOpen) return null;
 
@@ -283,8 +453,11 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                         ref={inputRef}
                         type="text"
                         value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Rechercher projets, notes, tâches ou modules..."
+                        onChange={(e) => {
+                            setQuery(e.target.value);
+                            setSelectedIndex(0);
+                        }}
+                        placeholder="Rechercher projets, notes, tâches, prospects ou modules..."
                         className="flex-1 bg-transparent border-none focus:ring-0 text-lg text-zinc-900 dark:text-white placeholder-zinc-500 font-medium h-10 outline-none"
                     />
                     <button onClick={onClose} className="p-2 text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-lg transition-all mr-1">
@@ -297,41 +470,61 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                     {query.trim() === '' ? (
                         <div className="p-12 text-center text-zinc-500 flex flex-col items-center">
                             <Search size={40} className="opacity-20 mb-4" />
-                            <p className="font-medium text-zinc-300">Que cherchez-vous aujourd'hui ?</p>
-                            <p className="text-xs opacity-60 mt-1">Tapez un mot-clé pour lancer la recherche.</p>
+                            <p className="font-medium text-zinc-700 dark:text-zinc-300">Que cherchez-vous aujourd&apos;hui ?</p>
+                            <p className="text-xs opacity-60 mt-1">Tapez un mot-clé pour rechercher dans tout l&apos;espace.</p>
                         </div>
                     ) : results.length === 0 ? (
                         <div className="p-12 text-center text-zinc-500">
-                            <p className="font-medium">Aucun résultat trouvé pour "{query}"</p>
+                            <p className="font-medium">Aucun résultat trouvé pour &quot;{query}&quot;</p>
                         </div>
                     ) : (
                         <div className="p-2.5 space-y-1">
-                            {results.map((item, idx) => (
-                                <button
-                                    key={idx}
-                                    onClick={() => handleSelect(item)}
-                                    className="w-full flex items-center justify-between p-3.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-900 group transition-all text-left border border-transparent hover:border-zinc-200 dark:hover:border-zinc-800"
-                                >
-                                    <div className="flex items-center gap-3.5 min-w-0">
-                                        <div className="p-2.5 bg-zinc-100 dark:bg-zinc-900 group-hover:bg-zinc-900 dark:group-hover:bg-white text-zinc-500 dark:text-zinc-400 group-hover:text-white dark:group-hover:text-[#09090b] rounded-lg transition-colors shrink-0 border border-zinc-200 dark:border-zinc-800">
-                                            {item.icon}
+                            {results.map((item, idx) => {
+                                const isActive = idx === safeSelectedIndex;
+                                return (
+                                    <button
+                                        key={`${item.type}-${item.id}-${item.itemId || ''}-${item.companyId || ''}-${idx}`}
+                                        ref={(el) => { itemRefs.current[idx] = el; }}
+                                        onMouseEnter={() => setSelectedIndex(idx)}
+                                        onClick={() => handleSelect(item)}
+                                        aria-selected={isActive}
+                                        className={`w-full flex items-center justify-between p-3.5 rounded-xl group transition-all text-left border ${
+                                            isActive
+                                                ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-300 dark:border-zinc-700'
+                                                : 'border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:border-zinc-200 dark:hover:border-zinc-800'
+                                        }`}
+                                    >
+                                        <div className="flex items-center gap-3.5 min-w-0">
+                                            <div className={`p-2.5 rounded-lg transition-colors shrink-0 border ${
+                                                isActive
+                                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                    : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800'
+                                            }`}>
+                                                {item.icon}
+                                            </div>
+                                            <div className="min-w-0">
+                                                <p className="font-semibold text-zinc-900 dark:text-white text-sm transition-colors truncate">{item.title}</p>
+                                                {item.subtitle && <p className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 mt-0.5 truncate">{item.subtitle}</p>}
+                                            </div>
                                         </div>
-                                        <div className="min-w-0">
-                                            <p className="font-semibold text-zinc-900 dark:text-white text-sm transition-colors truncate">{item.title}</p>
-                                            {item.subtitle && <p className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 mt-0.5 truncate">{item.subtitle}</p>}
-                                        </div>
-                                    </div>
-                                    <ChevronRight size={16} className="text-zinc-400 dark:text-zinc-600 opacity-0 group-hover:opacity-100 transform -translate-x-2 group-hover:translate-x-0 transition-all shrink-0" />
-                                </button>
-                            ))}
+                                        <ChevronRight size={16} className={`shrink-0 transition-all ${
+                                            isActive
+                                                ? 'text-zinc-900 dark:text-white opacity-100 translate-x-0'
+                                                : 'text-zinc-400 dark:text-zinc-600 opacity-0 -translate-x-2'
+                                        }`} />
+                                    </button>
+                                );
+                            })}
                         </div>
                     )}
                 </div>
                 
                 {/* Footer Shortcuts hint */}
-                <div className="p-3 bg-zinc-50 dark:bg-[#09090b] border-t border-zinc-200 dark:border-zinc-800 flex justify-center items-center gap-6 text-[10px] font-mono text-zinc-500 uppercase tracking-widest shrink-0">
-                    <span className="flex items-center gap-2"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">ESC</kbd> pour fermer</span>
-                    <span className="flex items-center gap-2"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">CTRL+K</kbd> pour rechercher</span>
+                <div className="p-3 bg-zinc-50 dark:bg-[#09090b] border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap justify-center items-center gap-4 sm:gap-6 text-[10px] font-mono text-zinc-500 uppercase tracking-widest shrink-0">
+                    <span className="flex items-center gap-1.5"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">↑↓</kbd> naviguer</span>
+                    <span className="flex items-center gap-1.5"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">ENTRÉE</kbd> ouvrir</span>
+                    <span className="flex items-center gap-1.5"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">ESC</kbd> fermer</span>
+                    <span className="hidden sm:flex items-center gap-1.5"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">CTRL+K</kbd> rechercher</span>
                 </div>
             </div>
 

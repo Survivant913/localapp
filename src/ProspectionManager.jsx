@@ -220,8 +220,70 @@ export default function ProspectionManager({ currentUser }) {
         await supabase.from('prospection_shares').delete().eq('id', myShare.id);
     };
 
-    const activeBoard = useMemo(() => boards.find(b => b.id === activeBoardId) || null, [boards, activeBoardId]);
+    const myEmailLower = (currentUser?.email || '').trim().toLowerCase();
+    const myShareBoardIds = useMemo(() => {
+        return new Set(
+            shares
+                .filter(s => s.user_email?.trim().toLowerCase() === myEmailLower)
+                .map(s => String(s.board_id))
+        );
+    }, [shares, myEmailLower]);
+
+    const accessibleBoards = useMemo(() => {
+        return boards.filter(b => b && (!b.user_id || !currentUser?.id || b.user_id === currentUser.id || myShareBoardIds.has(String(b.id))));
+    }, [boards, currentUser?.id, myShareBoardIds]);
+
+    const activeBoard = useMemo(
+        () => accessibleBoards.find(b => b.id === activeBoardId) || null,
+        [accessibleBoards, activeBoardId]
+    );
     const activeBoardData = useMemo(() => normalizeBoardData(activeBoard?.data || {}), [activeBoard]);
+
+    // Garde temps réel si une carte partagée ou une entreprise est retirée / révoquée
+    useEffect(() => {
+        if (loading) return;
+        if (activeBoardId && !activeBoard) {
+            setActiveBoardId(null);
+            setDrawerCompanyId(null);
+            setEmailCompanyId(null);
+            setSharingBoardId(null);
+        }
+    }, [loading, activeBoardId, activeBoard]);
+
+    // Ouverture directe via Recherche Globale (pendingDeepLink + alife:deeplink)
+    useEffect(() => {
+        if (loading) return;
+
+        const applyDeepLink = (raw = null) => {
+            try {
+                const link = raw || JSON.parse(localStorage.getItem('pendingDeepLink') || 'null');
+                if (!link || (link.type !== 'prospection_board' && link.type !== 'prospection_company')) return;
+                if (link.timestamp && Date.now() - link.timestamp > 15000) {
+                    localStorage.removeItem('pendingDeepLink');
+                    return;
+                }
+                const targetBoard = accessibleBoards.find(b => String(b.id) === String(link.itemId));
+                if (targetBoard) {
+                    setActiveBoardId(targetBoard.id);
+                    if (link.type === 'prospection_company' && link.companyId) {
+                        const norm = normalizeBoardData(targetBoard.data || {});
+                        const foundComp = norm.companies.find(c => String(c.id) === String(link.companyId));
+                        setDrawerCompanyId(foundComp ? foundComp.id : null);
+                    } else {
+                        setDrawerCompanyId(null);
+                    }
+                    setEmailCompanyId(null);
+                }
+                localStorage.removeItem('pendingDeepLink');
+            } catch (_) {}
+        };
+
+        applyDeepLink();
+
+        const onDeepLinkEvt = (e) => applyDeepLink(e?.detail || null);
+        window.addEventListener('alife:deeplink', onDeepLinkEvt);
+        return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
+    }, [loading, accessibleBoards]);
 
     const filteredCompanies = useMemo(() => {
         const todayStr = new Date().toISOString().split('T')[0];
@@ -385,7 +447,7 @@ export default function ProspectionManager({ currentUser }) {
                     </form>
                 </div>
 
-                {boards.length === 0 ? (
+                {accessibleBoards.length === 0 ? (
                     <div className="bg-white dark:bg-[#111113] border border-dashed border-zinc-300 dark:border-zinc-800 rounded-2xl p-12 text-center space-y-3">
                         <PhoneCall size={36} className="mx-auto text-zinc-500 opacity-40" />
                         <p className="text-sm font-semibold text-zinc-900 dark:text-white">Aucune carte de démarchage</p>
@@ -393,7 +455,7 @@ export default function ProspectionManager({ currentUser }) {
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {boards.map(board => {
+                        {accessibleBoards.map(board => {
                             const bData = normalizeBoardData(board.data);
                             const isOwner = board.user_id === currentUser?.id;
                             const boardShares = shares.filter(s => s.board_id === board.id);
@@ -426,10 +488,10 @@ export default function ProspectionManager({ currentUser }) {
                                             )}
 
                                             <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border shrink-0 ${isOwner
-                                                    ? boardShares.length > 0
-                                                        ? 'border-emerald-500/40 text-emerald-500'
-                                                        : 'border-zinc-300 dark:border-zinc-700 text-zinc-500'
-                                                    : 'border-sky-500/40 text-sky-400'
+                                                ? boardShares.length > 0
+                                                    ? 'border-emerald-500/40 text-emerald-500'
+                                                    : 'border-zinc-300 dark:border-zinc-700 text-zinc-500'
+                                                : 'border-sky-500/40 text-sky-400'
                                                 }`}>
                                                 {isOwner ? (boardShares.length > 0 ? `PARTAGÉ (${boardShares.length})` : 'PERSO') : 'INVITÉ'}
                                             </span>

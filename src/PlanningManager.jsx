@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import {
     ChevronLeft, ChevronRight, Plus, Repeat, Trash2,
     X, Clock, Pencil, Calendar, UserPlus, Check, Ban, Bell, Users, UserX,
-    LayoutGrid, CalendarDays, List
+    LayoutGrid, CalendarDays, List, CheckSquare, Square, Search,
+    PanelRightOpen, PanelRightClose, GripVertical, AlertCircle
 } from 'lucide-react';
 import {
     format, addDays, startOfWeek, addWeeks, subWeeks,
@@ -64,9 +65,125 @@ export default function PlanningManager({ data, updateData }) {
     const resizeRef = useRef(null);
     const ignoreNextClick = useRef(false);
 
+    // Panneau latéral "À planifier" (To-Do Time-blocking)
+    const [isTodoPanelOpen, setIsTodoPanelOpen] = useState(true);
+    const [todoSearch, setTodoSearch] = useState('');
+    const [todoListFilter, setTodoListFilter] = useState('__all__');
+    const [todoTab, setTodoTab] = useState('unscheduled'); // 'unscheduled' | 'scheduled'
+    const [defaultTaskDuration, setDefaultTaskDuration] = useState(60);
+    const [quickTodoText, setQuickTodoText] = useState('');
+    const [selectedTodoTask, setSelectedTodoTask] = useState(null);
+    const [syncNotice, setSyncNotice] = useState('');
+
     const events = Array.isArray(data?.calendar_events) ? data.calendar_events : [];
     const currentUserId = data?.profile?.id;
-    const currentUserEmail = (data?.profile?.email || '').toLowerCase();
+    const currentUserEmail = (data?.profile?.email || '').trim().toLowerCase();
+
+    const showSyncNotice = (msg) => {
+        setSyncNotice(msg);
+        setTimeout(() => setSyncNotice(prev => (prev === msg ? '' : prev)), 3500);
+    };
+
+    // Isolation stricte des listes To-Do accessibles (privé vs partagé)
+    const myTodoShareIds = new Set(
+        (Array.isArray(data?.todo_list_shares) ? data.todo_list_shares : [])
+            .filter(s => s.user_email?.trim().toLowerCase() === currentUserEmail)
+            .map(s => String(s.list_id))
+    );
+    const accessibleTodoLists = [
+        { id: 'default', name: 'To-Do (Privé)', isShared: false },
+        ...(Array.isArray(data?.todoLists) ? data.todoLists : [])
+            .filter(l => l && l.id !== 'default' && (!l.user_id || !currentUserId || l.user_id === currentUserId || myTodoShareIds.has(String(l.id))))
+            .map(l => ({
+                id: String(l.id),
+                name: l.name || 'Liste',
+                isShared: Boolean(l.user_id && currentUserId && l.user_id !== currentUserId) ||
+                    (Array.isArray(data?.todo_list_shares) && data.todo_list_shares.some(s => String(s.list_id) === String(l.id))),
+            })),
+    ];
+    const accessibleTodoListMap = new Map(accessibleTodoLists.map(l => [String(l.id), l]));
+
+    const accessibleTodos = (Array.isArray(data?.todos) ? data.todos : []).filter(t => {
+        if (!t) return false;
+        const lid = String(t.listId || t.list_id || 'default');
+        if (lid === 'default') return !t.user_id || !currentUserId || t.user_id === currentUserId;
+        return accessibleTodoListMap.has(lid);
+    });
+
+    const isTodoTimed = (t) => Boolean(t?.scheduled_date && String(t.scheduled_date).includes('T'));
+    const getTodoTimeBounds = (t) => {
+        if (!t?.scheduled_date) return null;
+        const raw = String(t.scheduled_date);
+        if (raw.includes('T')) {
+            const st = new Date(raw);
+            if (Number.isNaN(st.getTime())) return null;
+            const dur = Math.max(15, Number(t.duration_minutes) || 60);
+            const en = addMinutes(st, dur);
+            return { startStr: st.toISOString(), endStr: en.toISOString(), isAllDay: false, duration: dur };
+        }
+        const dOnly = parse(raw.slice(0, 10), 'yyyy-MM-dd', new Date());
+        if (!isValid(dOnly)) return null;
+        return {
+            startStr: setMinutes(setHours(dOnly, 0), 0).toISOString(),
+            endStr: setMinutes(setHours(dOnly, 23), 59).toISOString(),
+            isAllDay: true,
+            duration: 60,
+        };
+    };
+
+    const effectiveTodoListFilter = (todoListFilter !== '__all__' && !accessibleTodoListMap.has(String(todoListFilter)))
+        ? '__all__'
+        : todoListFilter;
+
+    const panelTodos = accessibleTodos
+        .filter(t => {
+            if (t.completed) return false;
+            const lid = String(t.listId || t.list_id || 'default');
+            if (effectiveTodoListFilter !== '__all__' && lid !== String(effectiveTodoListFilter)) return false;
+            const hasTimedSlot = isTodoTimed(t);
+            if (todoTab === 'unscheduled' && hasTimedSlot) return false;
+            if (todoTab === 'scheduled' && !hasTimedSlot) return false;
+            if (todoSearch.trim() && !(t.text || '').toLowerCase().includes(todoSearch.trim().toLowerCase())) return false;
+            return true;
+        })
+        .sort((a, b) => {
+            const rank = { high: 3, warm: 3, medium: 2, low: 1 };
+            const rDiff = (rank[b.priority] || 2) - (rank[a.priority] || 2);
+            if (rDiff !== 0) return rDiff;
+            return Number(b.id) - Number(a.id);
+        });
+
+    const activeSelectedTodo = selectedTodoTask
+        ? (accessibleTodos.find(t => String(t.id) === String(selectedTodoTask.id)) || null)
+        : null;
+
+    useEffect(() => {
+        if (selectedTodoTask && !activeSelectedTodo) {
+            setSelectedTodoTask(null);
+            showSyncNotice("La tâche sélectionnée n'est plus accessible (liste retirée ou déplacée).");
+        }
+    }, [selectedTodoTask, activeSelectedTodo]);
+
+    useEffect(() => {
+        const onEsc = (e) => {
+            if (e.key !== 'Escape') return;
+            if (selectedTodoTask) {
+                setSelectedTodoTask(null);
+                return;
+            }
+            if (isCreating) {
+                setIsCreating(false);
+                setConfirmMode(null);
+                return;
+            }
+            if (selectedEvent) {
+                setSelectedEvent(null);
+                setConfirmMode(null);
+            }
+        };
+        window.addEventListener('keydown', onEsc);
+        return () => window.removeEventListener('keydown', onEsc);
+    }, [selectedTodoTask, isCreating, selectedEvent]);
 
     const currentWeekStart = startOfWeek(currentDate, { weekStartsOn: 1 });
     const currentMonthStart = startOfMonth(currentDate);
@@ -108,7 +225,7 @@ export default function PlanningManager({ data, updateData }) {
 
     const pendingInvites = visibleEvents.filter(isPendingInviteForMe);
 
-    const isItemAllDay = (item) => Boolean(item?.data?.is_all_day);
+    const isItemAllDay = (item) => item?.kind === 'todo' ? Boolean(item.isAllDay) : Boolean(item?.data?.is_all_day);
 
     const safeParseISO = (isoStr) => {
         if (!isoStr || typeof isoStr !== 'string') return null;
@@ -289,7 +406,11 @@ export default function PlanningManager({ data, updateData }) {
             ignoreNextClick.current = true;
             setTimeout(() => { ignoreNextClick.current = false; }, 200);
             const finalDuration = resizeRef.current.currentDurationTemp;
-            finishResize(resizeRef.current.event, finalDuration);
+            if (resizeRef.current.kind === 'todo') {
+                finishTodoResize(resizeRef.current.event, finalDuration);
+            } else {
+                finishResize(resizeRef.current.event, finalDuration);
+            }
             setResizingEvent(null);
             resizeRef.current = null;
         };
@@ -303,16 +424,47 @@ export default function PlanningManager({ data, updateData }) {
         };
     }, [resizingEvent]);
 
-    const startResize = (e, evt) => {
+    const startResize = (e, itemData, kind = 'event') => {
         e.stopPropagation();
         e.preventDefault();
-        if (evt.is_all_day || !isEventOwner(evt)) return;
-        const startTime = parseISO(evt.start_time);
-        const endTime = parseISO(evt.end_time);
+        if (kind === 'todo') {
+            const bounds = getTodoTimeBounds(itemData);
+            if (!bounds || bounds.isAllDay) return;
+            const lid = String(itemData.listId || itemData.list_id || 'default');
+            if (!accessibleTodoListMap.has(lid)) return;
+            const dur = bounds.duration;
+            const initData = { id: `todo_${itemData.id}`, kind: 'todo', startY: e.clientY, startDuration: dur, currentDuration: dur, currentDurationTemp: dur, event: itemData };
+            setResizingEvent(initData);
+            resizeRef.current = initData;
+            return;
+        }
+        if (itemData.is_all_day || !isEventOwner(itemData)) return;
+        const startTime = parseISO(itemData.start_time);
+        const endTime = parseISO(itemData.end_time);
         const dur = differenceInMinutes(endTime, startTime);
-        const initData = { id: evt.id, startY: e.clientY, startDuration: dur, currentDuration: dur, currentDurationTemp: dur, event: evt };
+        const initData = { id: itemData.id, kind: 'event', startY: e.clientY, startDuration: dur, currentDuration: dur, currentDurationTemp: dur, event: itemData };
         setResizingEvent(initData);
         resizeRef.current = initData;
+    };
+
+    const finishTodoResize = (todo, newDuration) => {
+        if (!todo) return;
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (lid === 'default' && todo.user_id && currentUserId && todo.user_id !== currentUserId) return;
+        if (!accessibleTodoListMap.has(lid)) {
+            showSyncNotice("Cette liste partagée n'est plus accessible.");
+            return;
+        }
+        const safeDur = Math.max(15, newDuration);
+        updateData(
+            prev => ({
+                ...prev,
+                todos: (prev.todos || []).map(td =>
+                    String(td.id) === String(todo.id) ? { ...td, duration_minutes: safeDur } : td
+                ),
+            }),
+            { table: 'todos', id: todo.id, action: 'update', data: { duration_minutes: safeDur }, expected_list_id: lid }
+        );
     };
 
     const finishResize = (evt, newDuration) => {
@@ -380,7 +532,8 @@ export default function PlanningManager({ data, updateData }) {
             const end = parseISO(item.endStr);
             if (!isValid(start) || !isValid(end)) return;
             const startMin = getHours(start) * 60 + getMinutes(start);
-            const duration = (resizingEvent && String(item.data.id) === String(resizingEvent.id))
+            const matchId = item.kind === 'todo' ? `todo_${item.data.id}` : item.data.id;
+            const duration = (resizingEvent && String(matchId) === String(resizingEvent.id))
                 ? resizingEvent.currentDuration
                 : differenceInMinutes(end, start);
             const top = Math.max(0, startMin);
@@ -389,7 +542,8 @@ export default function PlanningManager({ data, updateData }) {
                 if (!col.some(ev => {
                     const evS = parseISO(ev.startStr);
                     const evE = parseISO(ev.endStr);
-                    const evD = (resizingEvent && String(ev.data.id) === String(resizingEvent.id))
+                    const evMatchId = ev.kind === 'todo' ? `todo_${ev.data.id}` : ev.data.id;
+                    const evD = (resizingEvent && String(evMatchId) === String(resizingEvent.id))
                         ? resizingEvent.currentDuration
                         : differenceInMinutes(evE, evS);
                     const otherTop = getHours(evS) * 60 + getMinutes(evS);
@@ -409,7 +563,7 @@ export default function PlanningManager({ data, updateData }) {
                     ...item,
                     style: {
                         top: `${item.top}px`,
-                        height: `${item.height}px`,
+                        height: `${Math.min(item.height, Math.max(15, 1440 - item.top))}px`,
                         width: `${100 / columns.length}%`,
                         left: `${(colIndex * 100) / columns.length}%`,
                         position: 'absolute',
@@ -795,39 +949,194 @@ export default function PlanningManager({ data, updateData }) {
         setConfirmMode(null);
     };
 
+    const scheduleTodoAt = (todo, startDateObj, durationMins, isAllDaySlot = false) => {
+        if (!todo) return;
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (lid === 'default' && todo.user_id && currentUserId && todo.user_id !== currentUserId) return;
+        if (!accessibleTodoListMap.has(lid)) {
+            showSyncNotice("Cette liste partagée n'est plus accessible.");
+            return;
+        }
+        const safeDur = Math.max(15, Number(durationMins) || defaultTaskDuration || 60);
+        const patch = isAllDaySlot
+            ? { scheduled_date: format(startDateObj, 'yyyy-MM-dd'), duration_minutes: null }
+            : { scheduled_date: startDateObj.toISOString(), duration_minutes: safeDur };
+
+        updateData(
+            prev => ({
+                ...prev,
+                todos: (prev.todos || []).map(td =>
+                    String(td.id) === String(todo.id) ? { ...td, ...patch } : td
+                ),
+            }),
+            { table: 'todos', id: todo.id, action: 'update', data: patch, expected_list_id: lid }
+        );
+    };
+
+    const unscheduleTodo = (todo) => {
+        if (!todo) return;
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (!accessibleTodoListMap.has(lid)) {
+            showSyncNotice("Cette liste partagée n'est plus accessible.");
+            return;
+        }
+        const patch = { scheduled_date: null, duration_minutes: null };
+        updateData(
+            prev => ({
+                ...prev,
+                todos: (prev.todos || []).map(td =>
+                    String(td.id) === String(todo.id) ? { ...td, ...patch } : td
+                ),
+            }),
+            { table: 'todos', id: todo.id, action: 'update', data: patch, expected_list_id: lid }
+        );
+        setSelectedTodoTask(null);
+    };
+
+    const toggleTodoCompleted = (todo, e) => {
+        if (e) e.stopPropagation();
+        if (!todo) return;
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (!accessibleTodoListMap.has(lid)) {
+            showSyncNotice("Cette liste partagée n'est plus accessible.");
+            return;
+        }
+        const nextCompleted = !todo.completed;
+        const nextStatus = nextCompleted ? 'done' : 'todo';
+        updateData(
+            prev => ({
+                ...prev,
+                todos: (prev.todos || []).map(td =>
+                    String(td.id) === String(todo.id) ? { ...td, completed: nextCompleted, status: nextStatus } : td
+                ),
+            }),
+            { table: 'todos', id: todo.id, action: 'update', data: { completed: nextCompleted, status: nextStatus }, expected_list_id: lid }
+        );
+        if (selectedTodoTask && String(selectedTodoTask.id) === String(todo.id) && nextCompleted) {
+            setSelectedTodoTask(null);
+        }
+    };
+
+    const handleQuickAddTodo = (e) => {
+        e.preventDefault();
+        const clean = quickTodoText.trim();
+        if (!clean) return;
+        const targetListId = (effectiveTodoListFilter !== '__all__' && accessibleTodoListMap.has(String(effectiveTodoListFilter)))
+            ? String(effectiveTodoListFilter)
+            : 'default';
+
+        const dbTodo = {
+            id: Date.now(),
+            text: clean,
+            completed: false,
+            priority: 'medium',
+            deadline: null,
+            scheduled_date: null,
+            duration_minutes: defaultTaskDuration,
+            list_id: targetListId,
+            status: 'todo',
+            user_id: currentUserId,
+        };
+        const clientTodo = { ...dbTodo, listId: targetListId };
+        updateData(
+            prev => ({ ...prev, todos: [...(prev.todos || []), clientTodo] }),
+            { table: 'todos', action: 'insert', data: dbTodo }
+        );
+        setQuickTodoText('');
+        setTodoTab('unscheduled');
+    };
+
     const onDragStart = (e, item) => {
         if (resizeRef.current || !isEventOwner(item)) return e.preventDefault();
         setDraggedItem({ type: 'event', data: item });
         e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', JSON.stringify({ type: 'event', id: item.id }));
         const img = new Image();
         img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
         e.dataTransfer.setDragImage(img, 0, 0);
     };
 
+    const onDragStartTodo = (e, todo) => {
+        if (resizeRef.current) return e.preventDefault();
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (!accessibleTodoListMap.has(lid)) return e.preventDefault();
+        setDraggedItem({ type: 'todo', data: todo });
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', JSON.stringify({ type: 'todo', id: todo.id }));
+    };
+
+    const resolveDraggedPayload = (e) => {
+        if (draggedItem) return draggedItem;
+        try {
+            const raw = e.dataTransfer?.getData('text/plain');
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (parsed.type === 'todo') {
+                const td = accessibleTodos.find(t => String(t.id) === String(parsed.id));
+                return td ? { type: 'todo', data: td } : null;
+            }
+            if (parsed.type === 'event') {
+                const ev = visibleEvents.find(x => String(x.id) === String(parsed.id));
+                return ev ? { type: 'event', data: ev } : null;
+            }
+        } catch {
+            return null;
+        }
+        return null;
+    };
+
     const onDragOverGrid = (e, dayIdx) => {
         e.preventDefault();
         const rect = e.currentTarget.getBoundingClientRect();
-        const y = e.clientY - rect.top;
-        let h = Math.floor(y / 60);
-        let snap = Math.round((y % 60) / 15) * 15;
-        if (snap === 60) { snap = 0; h++; }
-        const dur = (draggedItem?.data.is_all_day || !draggedItem?.data.start_time || !draggedItem?.data.end_time)
-            ? 60
-            : Math.max(15, differenceInMinutes(parseISO(draggedItem.data.end_time), parseISO(draggedItem.data.start_time)));
-        setPreviewSlot({ dayIndex: dayIdx, top: h * 60 + snap, height: Math.max(30, dur), timeLabel: `${h}:${snap.toString().padStart(2, '0')}` });
+        const clampedY = Math.max(0, Math.min(1425, e.clientY - rect.top));
+        let h = Math.floor(clampedY / 60);
+        let snap = Math.round((clampedY % 60) / 15) * 15;
+        if (snap === 60) { snap = 0; h = Math.min(23, h + 1); }
+
+        let dur = defaultTaskDuration || 60;
+        let labelTitle = '';
+        if (draggedItem?.type === 'todo') {
+            dur = Math.max(15, Number(draggedItem.data.duration_minutes) || defaultTaskDuration || 60);
+            labelTitle = draggedItem.data.text || '';
+        } else if (draggedItem?.type === 'event') {
+            dur = (draggedItem.data.is_all_day || !draggedItem.data.start_time || !draggedItem.data.end_time)
+                ? 60
+                : Math.max(15, differenceInMinutes(parseISO(draggedItem.data.end_time), parseISO(draggedItem.data.start_time)));
+            labelTitle = draggedItem.data.title || '';
+        }
+        setPreviewSlot({
+            dayIndex: dayIdx,
+            top: h * 60 + snap,
+            height: Math.max(30, dur),
+            timeLabel: `${h}:${snap.toString().padStart(2, '0')}`,
+            title: labelTitle,
+        });
     };
 
     const onDropGrid = (e, day) => {
         e.preventDefault();
         setPreviewSlot(null);
-        if (!draggedItem) return;
+        const activeDrag = resolveDraggedPayload(e);
+        if (!activeDrag) {
+            setDraggedItem(null);
+            return;
+        }
         const rect = e.currentTarget.getBoundingClientRect();
-        const y = e.clientY - rect.top;
-        let h = Math.floor(y / 60);
-        let m = Math.round((y % 60) / 15) * 15;
-        if (m === 60) { m = 0; h++; }
+        const clampedY = Math.max(0, Math.min(1425, e.clientY - rect.top));
+        let h = Math.floor(clampedY / 60);
+        let m = Math.round((clampedY % 60) / 15) * 15;
+        if (m === 60) { m = 0; h = Math.min(23, h + 1); }
         const start = setMinutes(setHours(day, h), m);
-        const evt = draggedItem.data;
+
+        if (activeDrag.type === 'todo') {
+            const todo = activeDrag.data;
+            const dur = Math.max(15, Number(todo.duration_minutes) || defaultTaskDuration || 60);
+            scheduleTodoAt(todo, start, dur, false);
+            setDraggedItem(null);
+            return;
+        }
+
+        const evt = activeDrag.data;
         const dur = (evt.is_all_day || !evt.start_time || !evt.end_time) ? 60 : Math.max(15, differenceInMinutes(parseISO(evt.end_time), parseISO(evt.start_time)));
         const newEnd = addMinutes(start, dur);
 
@@ -875,6 +1184,54 @@ export default function PlanningManager({ data, updateData }) {
                 }
             );
         }
+        setDraggedItem(null);
+    };
+
+    const onDropMonthDay = (e, day) => {
+        e.preventDefault();
+        const activeDrag = resolveDraggedPayload(e);
+        if (!activeDrag) {
+            setDraggedItem(null);
+            return;
+        }
+        if (activeDrag.type === 'todo') {
+            const todo = activeDrag.data;
+            const prevTimed = todo.scheduled_date && String(todo.scheduled_date).includes('T')
+                ? new Date(todo.scheduled_date)
+                : null;
+            const start = prevTimed && !Number.isNaN(prevTimed.getTime())
+                ? setMinutes(setHours(day, prevTimed.getHours()), prevTimed.getMinutes())
+                : setMinutes(setHours(day, 9), 0);
+            const dur = Math.max(15, Number(todo.duration_minutes) || defaultTaskDuration || 60);
+            scheduleTodoAt(todo, start, dur, false);
+            setDraggedItem(null);
+            return;
+        }
+        const evt = activeDrag.data;
+        if (!isEventOwner(evt) || evt.recurrence_group_id) {
+            setDraggedItem(null);
+            return;
+        }
+        const origStart = safeParseISO(evt.start_time) || setMinutes(setHours(day, 9), 0);
+        const origEnd = safeParseISO(evt.end_time) || addMinutes(origStart, 60);
+        const dur = evt.is_all_day ? 60 : Math.max(15, differenceInMinutes(origEnd, origStart));
+        const newStart = evt.is_all_day
+            ? setMinutes(setHours(day, 0), 0)
+            : setMinutes(setHours(day, getHours(origStart)), getMinutes(origStart));
+        const newEnd = evt.is_all_day
+            ? setMinutes(setHours(day, 23), 59)
+            : addMinutes(newStart, dur);
+        updateData(
+            prev => ({
+                ...prev,
+                calendar_events: (prev.calendar_events || []).map(ev =>
+                    String(ev.id) === String(evt.id)
+                        ? { ...ev, start_time: newStart.toISOString(), end_time: newEnd.toISOString() }
+                        : ev
+                ),
+            }),
+            { table: 'calendar_events', id: evt.id, action: 'update', data: { start_time: newStart.toISOString(), end_time: newEnd.toISOString() } }
+        );
         setDraggedItem(null);
     };
 
@@ -955,13 +1312,40 @@ export default function PlanningManager({ data, updateData }) {
                                 </button>
                             )}
                             <button onClick={cleanPastEvents} className="flex items-center gap-1.5 px-3 py-2 text-zinc-500 hover:text-red-500 hover:bg-red-500/10 rounded-xl font-semibold text-xs transition-colors border border-transparent hover:border-red-500/20" title="Nettoyer les événements passés">
-                                <Trash2 size={14} /> Nettoyer
+                                <Trash2 size={14} /> <span className="hidden xl:inline">Nettoyer</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsTodoPanelOpen(p => !p)}
+                                className={`py-2 px-3 rounded-xl font-mono font-bold text-xs border transition-all flex items-center gap-1.5 ${
+                                    isTodoPanelOpen
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                        : 'bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400'
+                                }`}
+                                title="Afficher / masquer le panneau À planifier"
+                            >
+                                {isTodoPanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                                <span>À planifier</span>
+                                <span className={`px-1.5 py-0.2 rounded text-[10px] ${isTodoPanelOpen ? 'bg-white/20 dark:bg-black/15' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'}`}>
+                                    {accessibleTodos.filter(t => !t.completed && !isTodoTimed(t)).length}
+                                </span>
                             </button>
                             <button onClick={() => openCreateModal(new Date())} className="py-2 px-4 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl font-semibold text-xs hover:opacity-90 transition-all flex items-center gap-1.5">
                                 <Plus size={15} /> Planifier
                             </button>
                         </div>
                     </div>
+
+                    {syncNotice && (
+                        <div className="px-5 py-2 bg-rose-500/10 border-b border-rose-500/30 text-rose-500 text-xs font-mono flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2"><AlertCircle size={13} /> {syncNotice}</span>
+                            <button type="button" onClick={() => setSyncNotice('')} className="hover:opacity-75"><X size={13} /></button>
+                        </div>
+                    )}
+
+                    {/* CONTENU + PANNEAU LATÉRAL "À PLANIFIER" */}
+                    <div className="flex-1 flex overflow-hidden min-h-0 relative">
+                        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
 
                     {/* BANDEAU INVITATIONS EN ATTENTE */}
                     {pendingInvites.length > 0 && viewMode !== 'agenda' && (
@@ -985,8 +1369,8 @@ export default function PlanningManager({ data, updateData }) {
 
                     {/* VUE SEMAINE */}
                     {viewMode === 'week' && (
-                        <div className="flex-1 overflow-y-auto relative custom-scrollbar select-none bg-white dark:bg-[#111113]">
-                            <div className="flex w-full h-full min-h-[1440px]">
+                        <div className="flex-1 overflow-y-auto overflow-x-auto relative custom-scrollbar select-none bg-white dark:bg-[#111113]">
+                            <div className="flex w-full h-full min-h-[1440px] min-w-[680px]">
                                 <div className="w-16 flex-shrink-0 border-r border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] sticky left-0 z-20">
                                     <div className="h-14 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113]"></div>
                                     <div className="h-24 border-b-2 border-zinc-200 dark:border-zinc-800 flex flex-col justify-center items-center p-2 text-[10px] font-mono font-bold text-zinc-500 bg-white dark:bg-[#111113] z-10"><span>ALL</span><span>DAY</span></div>
@@ -1000,12 +1384,23 @@ export default function PlanningManager({ data, updateData }) {
                                 <div className="flex-1 grid grid-cols-7 divide-x divide-zinc-200 dark:divide-zinc-800">
                                     {weekDays.map((day, dayIndex) => {
                                         const isToday = isSameDay(day, new Date());
-                                        const rawEvents = visibleEvents
+                                        const rawCalendarEvents = visibleEvents
                                             .filter(e => {
                                                 const st = safeParseISO(e.start_time);
                                                 return st && isSameDay(st, day);
                                             })
-                                            .map(e => ({ data: e, startStr: e.start_time, endStr: e.end_time }));
+                                            .map(e => ({ kind: 'event', data: e, startStr: e.start_time, endStr: e.end_time, isAllDay: Boolean(e.is_all_day) }));
+                                        const rawTodoEvents = accessibleTodos
+                                            .filter(t => t.scheduled_date)
+                                            .map(t => {
+                                                const bounds = getTodoTimeBounds(t);
+                                                if (!bounds) return null;
+                                                const st = parseISO(bounds.startStr);
+                                                if (!isValid(st) || !isSameDay(st, day)) return null;
+                                                return { kind: 'todo', data: t, startStr: bounds.startStr, endStr: bounds.endStr, isAllDay: bounds.isAllDay };
+                                            })
+                                            .filter(Boolean);
+                                        const rawEvents = [...rawCalendarEvents, ...rawTodoEvents];
                                         const layoutItems = getLayoutForDay(rawEvents);
 
                                         return (
@@ -1023,30 +1418,49 @@ export default function PlanningManager({ data, updateData }) {
                                                     onDragOver={e => { e.preventDefault(); setPreviewSlot(null); }}
                                                     onDrop={e => {
                                                         e.preventDefault();
-                                                        if (draggedItem) {
+                                                        const activeDrag = resolveDraggedPayload(e);
+                                                        if (activeDrag?.type === 'todo') {
+                                                            scheduleTodoAt(activeDrag.data, day, 60, true);
+                                                        } else if (activeDrag?.type === 'event') {
                                                             const st = setMinutes(setHours(day, 0), 0);
                                                             const et = setMinutes(setHours(day, 23), 59);
                                                             updateData(
                                                                 prev => ({
                                                                     ...prev,
                                                                     calendar_events: (prev.calendar_events || []).map(ev =>
-                                                                        String(ev.id) === String(draggedItem.data.id)
+                                                                        String(ev.id) === String(activeDrag.data.id)
                                                                             ? { ...ev, start_time: st.toISOString(), end_time: et.toISOString(), is_all_day: true }
                                                                             : ev
                                                                     ),
                                                                 }),
-                                                                { table: 'calendar_events', id: draggedItem.data.id, action: 'update', data: { start_time: st.toISOString(), end_time: et.toISOString(), is_all_day: true } }
+                                                                { table: 'calendar_events', id: activeDrag.data.id, action: 'update', data: { start_time: st.toISOString(), end_time: et.toISOString(), is_all_day: true } }
                                                             );
                                                         }
                                                         setDraggedItem(null);
                                                     }}
                                                 >
                                                     {rawEvents.filter(i => isItemAllDay(i)).map(item => {
+                                                        if (item.kind === 'todo') {
+                                                            const td = item.data;
+                                                            return (
+                                                                <div
+                                                                    key={`td-${td.id}`}
+                                                                    draggable
+                                                                    onDragStart={(e) => onDragStartTodo(e, td)}
+                                                                    onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
+                                                                    onClick={(e) => { e.stopPropagation(); setSelectedTodoTask(td); }}
+                                                                    className={`text-[10px] font-semibold px-2 py-1 rounded border border-l-[3px] border-l-amber-500 bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200 truncate cursor-pointer flex items-center gap-1 ${td.completed ? 'line-through opacity-50' : ''}`}
+                                                                >
+                                                                    <CheckSquare size={10} className="shrink-0" />
+                                                                    <span className="truncate">{td.text}</span>
+                                                                </div>
+                                                            );
+                                                        }
                                                         const isOwner = isEventOwner(item.data);
                                                         const styleSet = COLOR_STYLES[item.data.color] || COLOR_STYLES.blue;
                                                         const isPending = isPendingInviteForMe(item.data);
                                                         return (
-                                                            <div key={item.data.id} draggable={isOwner} onDragStart={(e) => onDragStart(e, item.data)} onClick={(e) => handleEventClick(e, item.data)} className={`text-[10px] font-semibold px-2 py-1 rounded border border-l-[3px] truncate cursor-pointer hover:opacity-80 transition-all ${styleSet.pill} ${isPending ? 'border-dashed opacity-75' : ''}`}>
+                                                            <div key={item.data.id} draggable={isOwner} onDragStart={(e) => onDragStart(e, item.data)} onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }} onClick={(e) => handleEventClick(e, item.data)} className={`text-[10px] font-semibold px-2 py-1 rounded border border-l-[3px] truncate cursor-pointer hover:opacity-80 transition-all ${styleSet.pill} ${isPending ? 'border-dashed opacity-75' : ''}`}>
                                                                 {isPending && '🔔 '}{item.data.title}
                                                             </div>
                                                         );
@@ -1064,13 +1478,69 @@ export default function PlanningManager({ data, updateData }) {
                                                 >
                                                     {Array.from({ length: 24 }).map((_, i) => <div key={i} className="absolute w-full border-t border-zinc-100 dark:border-zinc-800/60 h-[60px]" style={{ top: `${i * 60}px` }}></div>)}
                                                     {isToday && (<div className="absolute w-full border-t border-red-500 z-10 pointer-events-none flex items-center" style={{ top: `${getHours(new Date()) * 60 + getMinutes(new Date())}px` }}><div className="w-2 h-2 bg-red-500 rounded-full -ml-[4px]"></div></div>)}
-                                                    {previewSlot && previewSlot.dayIndex === dayIndex && (<div className="absolute z-0 rounded-lg bg-white/10 border border-dashed border-white pointer-events-none flex items-center justify-center text-xs font-mono font-bold text-white" style={{ top: `${previewSlot.top}px`, height: `${previewSlot.height}px`, left: '2px', right: '2px' }}>{previewSlot.timeLabel}</div>)}
+                                                    {previewSlot && previewSlot.dayIndex === dayIndex && (
+                                                        <div
+                                                            className="absolute z-20 rounded-lg bg-zinc-900/10 dark:bg-white/15 border-2 border-dashed border-zinc-900 dark:border-white pointer-events-none flex items-center justify-center px-2 text-xs font-mono font-bold text-zinc-900 dark:text-white truncate"
+                                                            style={{ top: `${previewSlot.top}px`, height: `${Math.min(previewSlot.height, Math.max(15, 1440 - previewSlot.top))}px`, left: '2px', right: '2px' }}
+                                                        >
+                                                            <span className="truncate">{previewSlot.timeLabel}{previewSlot.title ? ` · ${previewSlot.title}` : ''}</span>
+                                                        </div>
+                                                    )}
                                                     {layoutItems.map((item) => {
+                                                        if (item.kind === 'todo') {
+                                                            const td = item.data;
+                                                            const isResizingThis = resizingEvent && resizingEvent.kind === 'todo' && String(`todo_${td.id}`) === String(resizingEvent.id);
+                                                            const displayEnd = isResizingThis && item.startStr
+                                                                ? format(addMinutes(parseISO(item.startStr), resizingEvent.currentDuration), 'HH:mm')
+                                                                : safeFormatDate(item.endStr, 'HH:mm');
+                                                            const listMeta = accessibleTodoListMap.get(String(td.listId || td.list_id || 'default'));
+
+                                                            return (
+                                                                <div
+                                                                    key={`todo_${td.id}`}
+                                                                    style={item.style}
+                                                                    draggable={!resizeRef.current}
+                                                                    onDragStart={(e) => onDragStartTodo(e, td)}
+                                                                    onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        if (ignoreNextClick.current) { ignoreNextClick.current = false; return; }
+                                                                        setSelectedTodoTask(td);
+                                                                    }}
+                                                                    className={`absolute rounded p-2 text-xs cursor-pointer hover:brightness-105 hover:z-30 transition-all z-10 overflow-hidden flex flex-col group/item select-none border border-amber-500/35 border-l-[3px] border-l-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100 ${td.completed ? 'opacity-50' : ''}`}
+                                                                >
+                                                                    <div className="flex items-start gap-1.5 min-w-0">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => toggleTodoCompleted(td, e)}
+                                                                            className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400 hover:scale-110 transition-transform"
+                                                                            title="Cocher la tâche"
+                                                                        >
+                                                                            {td.completed ? <CheckSquare size={12} /> : <Square size={12} />}
+                                                                        </button>
+                                                                        <span className={`font-semibold truncate leading-tight text-[11px] ${td.completed ? 'line-through' : ''}`}>
+                                                                            {td.text}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="flex items-center justify-between gap-1 mt-auto pt-1 opacity-80 mb-1">
+                                                                        <span className="text-[10px] font-mono">{safeFormatDate(item.startStr, 'HH:mm')} - {displayEnd}</span>
+                                                                        {listMeta?.isShared && <Users size={10} className="shrink-0" />}
+                                                                    </div>
+                                                                    <div
+                                                                        className="absolute bottom-0 left-0 w-full h-3 cursor-s-resize hover:bg-black/5 dark:hover:bg-white/10 transition-colors z-50 flex items-center justify-center opacity-0 group-hover/item:opacity-100"
+                                                                        onMouseDown={(e) => startResize(e, td, 'todo')}
+                                                                    >
+                                                                        <div className="w-8 h-1 bg-amber-500/40 rounded-full"></div>
+                                                                    </div>
+                                                                </div>
+                                                            );
+                                                        }
+
                                                         const dataItem = item.data;
                                                         const isOwner = isEventOwner(dataItem);
                                                         const isPending = isPendingInviteForMe(dataItem);
                                                         const styleSet = COLOR_STYLES[dataItem.color] || COLOR_STYLES.blue;
-                                                        const isResizingThis = resizingEvent && String(dataItem.id) === String(resizingEvent.id);
+                                                        const isResizingThis = resizingEvent && resizingEvent.kind !== 'todo' && String(dataItem.id) === String(resizingEvent.id);
                                                         const displayEnd = isResizingThis && item.startStr ? format(addMinutes(parseISO(item.startStr), resizingEvent.currentDuration), 'HH:mm') : safeFormatDate(item.endStr, 'HH:mm');
 
                                                         return (
@@ -1079,6 +1549,7 @@ export default function PlanningManager({ data, updateData }) {
                                                                 style={{ ...item.style, opacity: isPending ? 0.72 : 1 }}
                                                                 draggable={isOwner && !resizeRef.current}
                                                                 onDragStart={(e) => onDragStart(e, dataItem)}
+                                                                onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
                                                                 onClick={(e) => handleEventClick(e, dataItem)}
                                                                 className={`absolute rounded p-2 text-xs cursor-pointer hover:brightness-110 hover:z-30 transition-all z-10 overflow-hidden flex flex-col group/item select-none border border-zinc-200/60 dark:border-zinc-800 border-l-[3px] ${styleSet.grid} ${isPending ? 'border-dashed' : ''}`}
                                                             >
@@ -1121,17 +1592,31 @@ export default function PlanningManager({ data, updateData }) {
                                 {monthDays.map((day, idx) => {
                                     const inMonth = isSameMonth(day, currentMonthStart);
                                     const isToday = isSameDay(day, new Date());
-                                    const dayEvts = visibleEvents
+                                    const dayCalEvts = visibleEvents
                                         .filter(e => {
                                             const st = safeParseISO(e.start_time);
                                             return st && isSameDay(st, day);
                                         })
+                                        .map(e => ({ kind: 'event', id: `ev-${e.id}`, start_time: e.start_time, is_all_day: e.is_all_day, title: e.title, color: e.color, data: e }));
+                                    const dayTodoEvts = accessibleTodos
+                                        .filter(t => t.scheduled_date)
+                                        .map(t => {
+                                            const b = getTodoTimeBounds(t);
+                                            if (!b) return null;
+                                            const st = parseISO(b.startStr);
+                                            if (!isValid(st) || !isSameDay(st, day)) return null;
+                                            return { kind: 'todo', id: `td-${t.id}`, start_time: b.startStr, is_all_day: b.isAllDay, title: t.text, completed: t.completed, data: t };
+                                        })
+                                        .filter(Boolean);
+                                    const dayEvts = [...dayCalEvts, ...dayTodoEvts]
                                         .sort((a, b) => (safeParseISO(a.start_time)?.getTime() || 0) - (safeParseISO(b.start_time)?.getTime() || 0));
 
                                     return (
                                         <div
                                             key={idx}
                                             onClick={() => openCreateModal(day)}
+                                            onDragOver={(e) => e.preventDefault()}
+                                            onDrop={(e) => onDropMonthDay(e, day)}
                                             className={`min-h-[110px] p-2 border-b border-r border-zinc-200 dark:border-zinc-800 flex flex-col gap-1 cursor-pointer transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900/40 ${!inMonth ? 'opacity-40 bg-zinc-50/50 dark:bg-[#09090b]/50' : ''}`}
                                         >
                                             <div className="flex items-center justify-between mb-1">
@@ -1143,12 +1628,33 @@ export default function PlanningManager({ data, updateData }) {
                                                 )}
                                             </div>
                                             <div className="space-y-1 overflow-y-auto max-h-[82px] custom-scrollbar">
-                                                {dayEvts.slice(0, 4).map(ev => {
+                                                {dayEvts.slice(0, 4).map(item => {
+                                                    if (item.kind === 'todo') {
+                                                        return (
+                                                            <div
+                                                                key={item.id}
+                                                                draggable
+                                                                onDragStart={(e) => onDragStartTodo(e, item.data)}
+                                                                onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
+                                                                onClick={(e) => { e.stopPropagation(); setSelectedTodoTask(item.data); }}
+                                                                className={`px-1.5 py-0.5 rounded border border-l-[3px] border-l-amber-500 bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200 text-[10px] font-medium truncate flex items-center gap-1 ${item.completed ? 'line-through opacity-50' : ''}`}
+                                                            >
+                                                                {!item.is_all_day && (
+                                                                    <span className="font-mono text-[9px] opacity-70 shrink-0">{safeFormatDate(item.start_time, 'HH:mm')}</span>
+                                                                )}
+                                                                <span className="truncate">{item.title}</span>
+                                                            </div>
+                                                        );
+                                                    }
+                                                    const ev = item.data;
                                                     const styleSet = COLOR_STYLES[ev.color] || COLOR_STYLES.blue;
                                                     const isPending = isPendingInviteForMe(ev);
                                                     return (
                                                         <div
-                                                            key={ev.id}
+                                                            key={item.id}
+                                                            draggable={isEventOwner(ev)}
+                                                            onDragStart={(e) => onDragStart(e, ev)}
+                                                            onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
                                                             onClick={(e) => handleEventClick(e, ev)}
                                                             className={`px-1.5 py-0.5 rounded border border-l-[3px] text-[10px] font-medium truncate flex items-center gap-1 ${styleSet.pill} ${isPending ? 'border-dashed' : ''}`}
                                                         >
@@ -1242,6 +1748,205 @@ export default function PlanningManager({ data, updateData }) {
                             </div>
                         </div>
                     )}
+                        </div>
+
+                        {/* PANNEAU LATÉRAL "À PLANIFIER" (GLISSER-DÉPOSER SUR CRÉNEAU) */}
+                        {isTodoPanelOpen && (
+                            <aside className="absolute md:static inset-y-0 right-0 z-40 w-80 max-w-full border-l border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex flex-col shrink-0 shadow-2xl md:shadow-none">
+                                <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 space-y-3 bg-white dark:bg-[#111113]">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div>
+                                            <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-1.5">
+                                                <CheckSquare size={14} className="text-amber-500" /> À planifier
+                                            </h3>
+                                            <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                                                Glissez une tâche sur un créneau horaire
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsTodoPanelOpen(false)}
+                                            className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                            title="Fermer le panneau"
+                                        >
+                                            <X size={14} />
+                                        </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-1 bg-zinc-100 dark:bg-[#09090b] p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 font-mono text-[10px]">
+                                        <button
+                                            type="button"
+                                            onClick={() => setTodoTab('unscheduled')}
+                                            className={`py-1 rounded font-bold transition-colors ${todoTab === 'unscheduled' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                        >
+                                            À horairer ({accessibleTodos.filter(t => !t.completed && !isTodoTimed(t)).length})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setTodoTab('scheduled')}
+                                            className={`py-1 rounded font-bold transition-colors ${todoTab === 'scheduled' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                        >
+                                            Sur créneau ({accessibleTodos.filter(t => !t.completed && isTodoTimed(t)).length})
+                                        </button>
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <div className="relative">
+                                            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+                                            <input
+                                                type="text"
+                                                value={todoSearch}
+                                                onChange={(e) => setTodoSearch(e.target.value)}
+                                                placeholder="Filtrer les tâches..."
+                                                className="w-full pl-7 pr-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                            />
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5">
+                                            <select
+                                                value={effectiveTodoListFilter}
+                                                onChange={(e) => setTodoListFilter(e.target.value)}
+                                                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-700 dark:text-zinc-200 outline-none"
+                                            >
+                                                <option value="__all__">Toutes les listes</option>
+                                                {accessibleTodoLists.map(l => (
+                                                    <option key={l.id} value={l.id}>{l.name}{l.isShared ? ' (Partagée)' : ''}</option>
+                                                ))}
+                                            </select>
+
+                                            <select
+                                                value={defaultTaskDuration}
+                                                onChange={(e) => setDefaultTaskDuration(Number(e.target.value) || 60)}
+                                                className="px-2 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono font-bold text-zinc-700 dark:text-zinc-200 outline-none"
+                                                title="Durée par défaut lors du dépôt"
+                                            >
+                                                <option value={30}>30m</option>
+                                                <option value={45}>45m</option>
+                                                <option value={60}>1h</option>
+                                                <option value={90}>1h30</option>
+                                                <option value={120}>2h</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <form onSubmit={handleQuickAddTodo} className="px-3 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex gap-1.5">
+                                    <input
+                                        type="text"
+                                        value={quickTodoText}
+                                        onChange={(e) => setQuickTodoText(e.target.value)}
+                                        placeholder="+ Tâche rapide..."
+                                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={!quickTodoText.trim()}
+                                        className="px-2.5 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-bold disabled:opacity-40"
+                                        title="Ajouter à la liste"
+                                    >
+                                        <Plus size={14} />
+                                    </button>
+                                </form>
+
+                                <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2">
+                                    {panelTodos.length === 0 ? (
+                                        <div className="py-10 text-center text-xs font-mono text-zinc-500">
+                                            {todoTab === 'unscheduled'
+                                                ? 'Aucune tâche à planifier.'
+                                                : 'Aucune tâche sur créneau horaire.'}
+                                        </div>
+                                    ) : (
+                                        panelTodos.map(t => {
+                                            const lid = String(t.listId || t.list_id || 'default');
+                                            const listMeta = accessibleTodoListMap.get(lid);
+                                            const bounds = getTodoTimeBounds(t);
+                                            const pCls = t.priority === 'high'
+                                                ? 'text-rose-500 border-rose-500/30 bg-rose-500/10'
+                                                : t.priority === 'low'
+                                                    ? 'text-sky-500 border-sky-500/30 bg-sky-500/10'
+                                                    : 'text-amber-500 border-amber-500/30 bg-amber-500/10';
+
+                                            return (
+                                                <div
+                                                    key={t.id}
+                                                    draggable
+                                                    onDragStart={(e) => onDragStartTodo(e, t)}
+                                                    onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
+                                                    onClick={() => todoTab === 'scheduled' && setSelectedTodoTask(t)}
+                                                    className="p-2.5 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-grab active:cursor-grabbing transition-all group space-y-1.5"
+                                                >
+                                                    <div className="flex items-start gap-2">
+                                                        <GripVertical size={13} className="text-zinc-400 shrink-0 mt-0.5" />
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => toggleTodoCompleted(t, e)}
+                                                            className="mt-0.5 text-zinc-400 hover:text-emerald-500 shrink-0"
+                                                            title="Marquer comme terminée"
+                                                        >
+                                                            <Square size={13} />
+                                                        </button>
+                                                        <p className="text-xs font-semibold text-zinc-900 dark:text-white leading-snug flex-1 min-w-0 line-clamp-2">
+                                                            {t.text}
+                                                        </p>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center justify-between gap-1 pl-5 font-mono text-[9px]">
+                                                        <div className="flex flex-wrap items-center gap-1">
+                                                            <span className={`px-1.5 py-0.2 rounded border font-bold uppercase ${pCls}`}>
+                                                                {t.priority === 'high' ? 'Haute' : t.priority === 'low' ? 'Basse' : 'Moy.'}
+                                                            </span>
+                                                            {listMeta && (
+                                                                <span className="px-1.5 py-0.2 rounded border border-zinc-200 dark:border-zinc-800 text-zinc-500 flex items-center gap-0.5 max-w-[110px] truncate">
+                                                                    {listMeta.isShared && <Users size={8} className="shrink-0" />}
+                                                                    <span className="truncate">{listMeta.name}</span>
+                                                                </span>
+                                                            )}
+                                                            {t.deadline && (
+                                                                <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-500">
+                                                                    Éch. {String(t.deadline).slice(0, 10).slice(5).split('-').reverse().join('/')}
+                                                                </span>
+                                                            )}
+                                                        </div>
+
+                                                        {todoTab === 'scheduled' && bounds && !bounds.isAllDay ? (
+                                                            <div className="flex items-center gap-1">
+                                                                <span className="text-amber-500 font-bold">
+                                                                    {safeFormatDate(bounds.startStr, 'd/MM HH:mm')}
+                                                                </span>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => { e.stopPropagation(); unscheduleTodo(t); }}
+                                                                    className="text-zinc-400 hover:text-rose-500 p-0.5"
+                                                                    title="Retirer du créneau"
+                                                                >
+                                                                    <X size={10} />
+                                                                </button>
+                                                            </div>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    const now = new Date();
+                                                                    const nextH = Math.min(23, now.getHours() + 1);
+                                                                    const start = setMinutes(setHours(now, nextH), 0);
+                                                                    scheduleTodoAt(t, start, defaultTaskDuration, false);
+                                                                }}
+                                                                className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white font-bold"
+                                                                title="Planifier à la prochaine heure aujourd'hui"
+                                                            >
+                                                                + Auj.
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            </aside>
+                        )}
+                    </div>
                 </div>
             </div>
 
@@ -1461,6 +2166,94 @@ export default function PlanningManager({ data, updateData }) {
                     </div>
                 </div>
             )}
+
+            {/* MODAL DÉTAIL D'UNE TÂCHE PLANIFIÉE SUR CRÉNEAU */}
+            {activeSelectedTodo && (() => {
+                const bounds = getTodoTimeBounds(activeSelectedTodo);
+                const listMeta = accessibleTodoListMap.get(String(activeSelectedTodo.listId || activeSelectedTodo.list_id || 'default'));
+                return (
+                    <div
+                        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+                        onClick={() => setSelectedTodoTask(null)}
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="bg-white dark:bg-[#111113] p-6 rounded-2xl shadow-2xl w-full max-w-sm border border-zinc-200 dark:border-zinc-800 space-y-4"
+                        >
+                            <div className="flex items-start justify-between gap-3">
+                                <div>
+                                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-500 flex items-center gap-1">
+                                        <CheckSquare size={11} /> Tâche To-Do planifiée
+                                    </span>
+                                    <h3 className="text-base font-bold text-zinc-900 dark:text-white mt-1 leading-snug">
+                                        {activeSelectedTodo.text}
+                                    </h3>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedTodoTask(null)}
+                                    className="p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg text-zinc-400"
+                                >
+                                    <X size={16} />
+                                </button>
+                            </div>
+
+                            <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-2 text-xs font-mono">
+                                <div className="flex items-center justify-between text-zinc-600 dark:text-zinc-300">
+                                    <span>Créneau</span>
+                                    <span className="font-bold">
+                                        {bounds
+                                            ? (bounds.isAllDay
+                                                ? `${safeFormatDate(bounds.startStr, 'd MMM yyyy')} · Journée`
+                                                : `${safeFormatDate(bounds.startStr, 'd MMM • HH:mm')} - ${safeFormatDate(bounds.endStr, 'HH:mm')}`)
+                                            : 'Non défini'}
+                                    </span>
+                                </div>
+                                {listMeta && (
+                                    <div className="flex items-center justify-between text-zinc-500">
+                                        <span>Liste</span>
+                                        <span className="flex items-center gap-1">{listMeta.isShared && <Users size={11} />}{listMeta.name}</span>
+                                    </div>
+                                )}
+                                {bounds && !bounds.isAllDay && (
+                                    <div className="flex items-center justify-between text-zinc-500 pt-1 border-t border-zinc-200 dark:border-zinc-800">
+                                        <span>Durée</span>
+                                        <div className="flex items-center gap-1">
+                                            {[30, 60, 90, 120].map(dur => (
+                                                <button
+                                                    key={dur}
+                                                    type="button"
+                                                    onClick={() => finishTodoResize(activeSelectedTodo, dur)}
+                                                    className={`px-2 py-0.5 rounded font-bold border ${bounds.duration === dur ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                                >
+                                                    {dur === 60 ? '1h' : dur === 90 ? '1h30' : dur === 120 ? '2h' : `${dur}m`}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="flex gap-2">
+                                <button
+                                    type="button"
+                                    onClick={(e) => toggleTodoCompleted(activeSelectedTodo, e)}
+                                    className="flex-1 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-mono font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-emerald-500 hover:text-white transition-colors"
+                                >
+                                    <Check size={14} /> Terminer
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => unscheduleTodo(activeSelectedTodo)}
+                                    className="flex-1 py-2.5 rounded-xl bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 font-mono font-bold text-xs flex items-center justify-center gap-1.5 hover:border-rose-500/40 hover:text-rose-500 transition-colors"
+                                >
+                                    <X size={14} /> Déplanifier
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }
