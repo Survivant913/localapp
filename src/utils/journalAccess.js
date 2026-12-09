@@ -1,0 +1,127 @@
+// Helpers partagés de traversée et de contrôle d'accès de l'arborescence Carnet.
+// Empêche tout document ou sous-dossier orphelin (dont le carnet racine a été supprimé)
+// d'apparaître dans les compteurs, listes ou Recherche Globale.
+
+export function getDescendantFolderIds(rootId, folders = []) {
+    if (rootId === null || rootId === undefined) return [];
+    const ids = [rootId];
+    const queue = [String(rootId)];
+    const visited = new Set([String(rootId)]);
+
+    while (queue.length > 0) {
+        const curr = queue.shift();
+        (folders || []).forEach(f => {
+            if (!f || f.id === null || f.id === undefined) return;
+            const fidStr = String(f.id);
+            if (f.parent_id !== null && f.parent_id !== undefined && String(f.parent_id) === curr && !visited.has(fidStr)) {
+                visited.add(fidStr);
+                ids.push(f.id);
+                queue.push(fidStr);
+            }
+        });
+    }
+    return ids;
+}
+
+/**
+ * Regroupe un sous-arbre de dossiers par niveaux hiérarchiques, des feuilles les plus profondes
+ * jusqu'au dossier racine cible (ordre sûr pour suppression en base sans violer les FK parent_id).
+ */
+export function getDescendantFolderLevelsBottomUp(rootId, folders = []) {
+    if (rootId === null || rootId === undefined) return [];
+    const levels = [[rootId]];
+    let frontier = [String(rootId)];
+    const visited = new Set([String(rootId)]);
+
+    while (frontier.length > 0) {
+        const frontierSet = new Set(frontier);
+        const nextLevelIds = [];
+        const nextFrontier = [];
+
+        (folders || []).forEach(f => {
+            if (!f || f.id === null || f.id === undefined) return;
+            const fidStr = String(f.id);
+            if (
+                f.parent_id !== null &&
+                f.parent_id !== undefined &&
+                frontierSet.has(String(f.parent_id)) &&
+                !visited.has(fidStr)
+            ) {
+                visited.add(fidStr);
+                nextLevelIds.push(f.id);
+                nextFrontier.push(fidStr);
+            }
+        });
+
+        if (nextLevelIds.length > 0) {
+            levels.push(nextLevelIds);
+        }
+        frontier = nextFrontier;
+    }
+
+    return levels.reverse();
+}
+
+export function getRootFolder(folderId, folders = []) {
+    if (folderId === null || folderId === undefined) return null;
+    const folderMap = new Map((folders || []).filter(f => f && f.id !== undefined).map(f => [String(f.id), f]));
+    let curr = folderMap.get(String(folderId));
+    const visited = new Set();
+
+    while (curr) {
+        const idStr = String(curr.id);
+        if (visited.has(idStr)) return null;
+        visited.add(idStr);
+        if (curr.parent_id === null || curr.parent_id === undefined || curr.parent_id === '') {
+            return curr;
+        }
+        curr = folderMap.get(String(curr.parent_id));
+        if (!curr) return null;
+    }
+    return null;
+}
+
+/**
+ * Vérifie qu'un dossier ou document appartient à une arborescence complète jusqu'à un Carnet racine
+ * existant (`!parent_id`) ET que l'utilisateur en est propriétaire ou invité via `journal_shares`.
+ */
+export function hasJournalAccess(item, foldersList = [], sharesList = [], ownerId = null, cleanEmail = '') {
+    if (!item || !Array.isArray(foldersList) || foldersList.length === 0) return false;
+
+    const isPage = item.folder_id !== undefined;
+    const startFolderId = isPage ? item.folder_id : item.id;
+    if (startFolderId === null || startFolderId === undefined || startFolderId === '') return false;
+
+    const folderMap = new Map(foldersList.filter(f => f && f.id !== undefined).map(f => [String(f.id), f]));
+    let curr = folderMap.get(String(startFolderId));
+    if (!curr) return false;
+
+    const normalizedEmail = String(cleanEmail || '').trim().toLowerCase();
+    const sharedFolderIds = new Set(
+        (sharesList || [])
+            .filter(s => s?.user_email && s.user_email.trim().toLowerCase() === normalizedEmail)
+            .map(s => String(s.folder_id))
+    );
+
+    const visited = new Set();
+    let hasPermission = false;
+
+    while (curr) {
+        const currIdStr = String(curr.id);
+        if (visited.has(currIdStr)) return false;
+        visited.add(currIdStr);
+
+        if ((ownerId && curr.user_id === ownerId) || sharedFolderIds.has(currIdStr)) {
+            hasPermission = true;
+        }
+
+        if (curr.parent_id === null || curr.parent_id === undefined || curr.parent_id === '') {
+            return hasPermission;
+        }
+
+        curr = folderMap.get(String(curr.parent_id));
+        if (!curr) return false;
+    }
+
+    return false;
+}

@@ -10,6 +10,12 @@ import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import TiptapEditor from './TiptapEditor';
 import { ErrorBoundary } from './ErrorBoundary';
+import {
+    getDescendantFolderIds,
+    getDescendantFolderLevelsBottomUp,
+    getRootFolder,
+    hasJournalAccess,
+} from './utils/journalAccess';
 
 const stripHtml = (html) => {
     if (!html || typeof html !== 'string') return '';
@@ -80,34 +86,7 @@ const formatDateTime = (iso) => {
     return d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
-const getDescendantFolderIds = (rootId, folders) => {
-    const ids = [rootId];
-    const queue = [rootId];
-    const visited = new Set([String(rootId)]);
-    while (queue.length > 0) {
-        const curr = queue.shift();
-        folders.forEach(f => {
-            if (String(f.parent_id) === String(curr) && !visited.has(String(f.id))) {
-                visited.add(String(f.id));
-                ids.push(f.id);
-                queue.push(f.id);
-            }
-        });
-    }
-    return ids;
-};
-
-const getRootFolder = (folderId, folders) => {
-    let curr = folders.find(f => String(f.id) === String(folderId));
-    let safety = 0;
-    while (curr && curr.parent_id && safety < 20) {
-        curr = folders.find(f => String(f.id) === String(curr.parent_id));
-        safety++;
-    }
-    return curr || null;
-};
-
-export default function JournalManager({ data, updateData, currentUserEmail, resyncJournal, onJournalSync }) {
+export default function JournalManager({ data, updateData, currentUserEmail, resyncJournal, onJournalSync, onJournalPatch }) {
     const ownerId = data?.profile?.id;
     const cleanEmail = (currentUserEmail || '').trim().toLowerCase();
 
@@ -149,6 +128,8 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
     const saveTimeoutRef = useRef(null);
     const dirtyPageRef = useRef(null); // { id, folderId, title, content }
     const recentLocalIdsRef = useRef(new Map()); // string(id) -> timestamp
+    const recentDeletedFolderIdsRef = useRef(new Map()); // string(id) -> timestamp
+    const recentDeletedPageIdsRef = useRef(new Map()); // string(id) -> timestamp
     const copyTimerRef = useRef(null);
     const suppressNoticeRef = useRef(false);
     const lastVisibilitySyncRef = useRef(0);
@@ -157,29 +138,32 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
         recentLocalIdsRef.current.set(String(id), Date.now());
     };
 
+    const markRecentDeleted = (folderIds = [], pageIds = []) => {
+        const now = Date.now();
+        folderIds.forEach(fid => {
+            recentDeletedFolderIdsRef.current.set(String(fid), now);
+            recentLocalIdsRef.current.delete(String(fid));
+        });
+        pageIds.forEach(pid => {
+            recentDeletedPageIdsRef.current.set(String(pid), now);
+            recentLocalIdsRef.current.delete(String(pid));
+        });
+    };
+
+    const patchGlobalJournal = (updater) => {
+        if (onJournalPatch) {
+            onJournalPatch(updater);
+        } else if (updateData) {
+            updateData(prev => updater(prev));
+        }
+    };
+
     const isPageFavorite = (pageId) => {
         return (data?.journal_favorites || []).some(f => String(f.page_id) === String(pageId));
     };
 
     const hasAccessToItem = (item, foldersList = allFolders) => {
-        if (!item) return false;
-        let currFolderId = item.folder_id !== undefined ? item.folder_id : item.id;
-        let currFolder = foldersList.find(f => String(f.id) === String(currFolderId));
-        let safety = 0;
-
-        while (currFolder && safety < 20) {
-            if (ownerId && currFolder.user_id === ownerId) return true;
-            const isShared = (data?.journal_shares || []).some(
-                s =>
-                    String(s.folder_id) === String(currFolder.id) &&
-                    s.user_email?.trim().toLowerCase() === cleanEmail
-            );
-            if (isShared) return true;
-            if (!currFolder.parent_id) break;
-            currFolder = foldersList.find(f => String(f.id) === String(currFolder.parent_id));
-            safety++;
-        }
-        return false;
+        return hasJournalAccess(item, foldersList, data?.journal_shares || [], ownerId, cleanEmail);
     };
 
     const flushPendingSave = async () => {
@@ -335,39 +319,64 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
         const channel = new BroadcastChannel('app-sync');
         channel.onmessage = (e) => {
             if (e.data.type === 'journal_page_deleted') {
-                setAllPages(prev => prev.filter(p => String(p.id) !== String(e.data.id)));
-                setActivePageId(prev => (String(prev) === String(e.data.id) ? null : prev));
+                const delPageStr = String(e.data.id);
+                setAllPages(prev => prev.filter(p => String(p.id) !== delPageStr));
+                setActivePageId(prev => (String(prev) === delPageStr ? null : prev));
             } else if (e.data.type === 'journal_folder_deleted') {
-                setAllFolders(prev => prev.filter(f => String(f.id) !== String(e.data.id)));
-                setCurrentFolderId(prev => (String(prev) === String(e.data.id) ? null : prev));
+                setAllFolders(prev => {
+                    const delIds = e.data.descendantIds && e.data.descendantIds.length > 0
+                        ? e.data.descendantIds
+                        : getDescendantFolderIds(e.data.id, prev);
+                    const delSet = new Set(delIds.map(String));
+                    setAllPages(currPages => currPages.filter(p => !delSet.has(String(p.folder_id))));
+                    setCurrentFolderId(curr => (curr && delSet.has(String(curr)) ? null : curr));
+                    setActiveNotebookId(curr => (curr && delSet.has(String(curr)) ? null : curr));
+                    return prev.filter(f => !delSet.has(String(f.id)));
+                });
             }
         };
         return () => channel.close();
     }, []);
 
     // Réconciliation temps réel atomique (dossiers + pages) avec App.jsx sans écraser les frappes en cours
+    // ni réintroduire un dossier/document venant juste d'être supprimé
     useEffect(() => {
         if (!data?.journal_folders && !data?.journal_pages) return;
         const now = Date.now();
+        for (const [k, ts] of recentDeletedFolderIdsRef.current.entries()) {
+            if (now - ts >= 8000) recentDeletedFolderIdsRef.current.delete(k);
+        }
+        for (const [k, ts] of recentDeletedPageIdsRef.current.entries()) {
+            if (now - ts >= 8000) recentDeletedPageIdsRef.current.delete(k);
+        }
 
         if (data?.journal_folders) {
+            const safeFolders = data.journal_folders.filter(
+                f => !recentDeletedFolderIdsRef.current.has(String(f.id))
+            );
             setAllFolders(prev => {
-                const incomingMap = new Map(data.journal_folders.map(f => [String(f.id), f]));
+                const incomingMap = new Map(safeFolders.map(f => [String(f.id), f]));
                 incomingMap.forEach((_, k) => recentLocalIdsRef.current.delete(k));
                 const keptLocal = prev.filter(f => {
+                    if (recentDeletedFolderIdsRef.current.has(String(f.id))) return false;
                     if (incomingMap.has(String(f.id))) return false;
                     const ts = recentLocalIdsRef.current.get(String(f.id));
                     return ts && now - ts < 5000;
                 });
-                return [...data.journal_folders, ...keptLocal];
+                return [...safeFolders, ...keptLocal];
             });
         }
 
         if (data?.journal_pages) {
+            const safePages = data.journal_pages.filter(
+                p =>
+                    !recentDeletedPageIdsRef.current.has(String(p.id)) &&
+                    !recentDeletedFolderIdsRef.current.has(String(p.folder_id))
+            );
             setAllPages(prev => {
-                const incomingMap = new Map(data.journal_pages.map(p => [String(p.id), p]));
+                const incomingMap = new Map(safePages.map(p => [String(p.id), p]));
                 incomingMap.forEach((_, k) => recentLocalIdsRef.current.delete(k));
-                const mergedIncoming = data.journal_pages.map(dp => {
+                const mergedIncoming = safePages.map(dp => {
                     if (dirtyPageRef.current && String(dirtyPageRef.current.id) === String(dp.id)) {
                         // On garde le folder_id du serveur (pour détecter un déplacement), tout en préservant titre/contenu tapés
                         return { ...dp, title: dirtyPageRef.current.title, content: dirtyPageRef.current.content };
@@ -375,6 +384,8 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     return dp;
                 });
                 const keptLocal = prev.filter(p => {
+                    if (recentDeletedPageIdsRef.current.has(String(p.id))) return false;
+                    if (recentDeletedFolderIdsRef.current.has(String(p.folder_id))) return false;
                     if (incomingMap.has(String(p.id))) return false;
                     const ts = recentLocalIdsRef.current.get(String(p.id));
                     return ts && now - ts < 5000;
@@ -483,7 +494,13 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     .update({ name: cleanName })
                     .eq('id', targetId);
                 if (error) throw error;
-                setAllFolders(prev => prev.map(f => (f.id === targetId ? { ...f, name: cleanName } : f)));
+                setAllFolders(prev => prev.map(f => (String(f.id) === String(targetId) ? { ...f, name: cleanName } : f)));
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_folders: (prev.journal_folders || []).map(f =>
+                        String(f.id) === String(targetId) ? { ...f, name: cleanName } : f
+                    ),
+                }));
                 onJournalSync?.({ kind: 'folder_renamed', folderId: targetId });
                 resyncJournal?.();
             } else {
@@ -500,7 +517,13 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     .select();
                 if (error) throw error;
                 if (created && created.length > 0) {
-                    setAllFolders(prev => (prev.some(f => f.id === created[0].id) ? prev : [...prev, created[0]]));
+                    setAllFolders(prev => (prev.some(f => String(f.id) === String(created[0].id)) ? prev : [...prev, created[0]]));
+                    patchGlobalJournal(prev => ({
+                        ...prev,
+                        journal_folders: (prev.journal_folders || []).some(f => String(f.id) === String(created[0].id))
+                            ? prev.journal_folders
+                            : [...(prev.journal_folders || []), created[0]],
+                    }));
                     if (folderModal.mode === 'create-root') {
                         setActiveNotebookId(created[0].id);
                         setCurrentFolderId(created[0].id);
@@ -541,7 +564,13 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
 
             if (error) throw error;
             if (created && created.length > 0) {
-                setAllPages(prev => (prev.some(p => p.id === created[0].id) ? prev : [created[0], ...prev]));
+                setAllPages(prev => (prev.some(p => String(p.id) === String(created[0].id)) ? prev : [created[0], ...prev]));
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_pages: (prev.journal_pages || []).some(p => String(p.id) === String(created[0].id))
+                        ? prev.journal_pages
+                        : [created[0], ...(prev.journal_pages || [])],
+                }));
                 setActivePageId(created[0].id);
                 onJournalSync?.({ kind: 'page_created', pageId: created[0].id, folderId: targetFolder });
                 resyncJournal?.();
@@ -576,6 +605,10 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
             if (error) throw error;
             if (created && created.length > 0) {
                 setAllPages(prev => [created[0], ...prev]);
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_pages: [created[0], ...(prev.journal_pages || [])],
+                }));
                 setActivePageId(created[0].id);
                 onJournalSync?.({ kind: 'page_created', pageId: created[0].id, folderId: page.folder_id });
                 resyncJournal?.();
@@ -627,7 +660,13 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
             return;
         }
         const fromFolderId = page.folder_id;
-        setAllPages(prev => prev.map(p => (p.id === page.id ? { ...p, folder_id: destinationFolderId, updated_at: now } : p)));
+        setAllPages(prev => prev.map(p => (String(p.id) === String(page.id) ? { ...p, folder_id: destinationFolderId, updated_at: now } : p)));
+        patchGlobalJournal(prev => ({
+            ...prev,
+            journal_pages: (prev.journal_pages || []).map(p =>
+                String(p.id) === String(page.id) ? { ...p, folder_id: destinationFolderId, updated_at: now } : p
+            ),
+        }));
         setMoveModalPage(null);
         await openPageDirectly({ ...page, folder_id: destinationFolderId });
         await onJournalSync?.({ kind: 'page_moved', pageId: page.id, fromFolderId, toFolderId: destinationFolderId });
@@ -635,7 +674,9 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
     };
 
     const deleteItem = async (id, type) => {
-        const itemToDelete = type === 'page' ? allPages.find(p => p.id === id) : allFolders.find(f => f.id === id);
+        const itemToDelete = type === 'page'
+            ? allPages.find(p => String(p.id) === String(id))
+            : allFolders.find(f => String(f.id) === String(id));
         if (!itemToDelete) return;
 
         const shareToRemove = type === 'folder'
@@ -656,7 +697,7 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
 
         try {
             if (type === 'page') {
-                if (dirtyPageRef.current?.id === id) {
+                if (dirtyPageRef.current && String(dirtyPageRef.current.id) === String(id)) {
                     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
                     dirtyPageRef.current = null;
                 }
@@ -674,52 +715,133 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     setAccessNotice("Ce document a été déplacé ou supprimé avant votre action.");
                     return;
                 }
-                setAllPages(prev => prev.filter(p => p.id !== id));
-                if (activePageId === id) setActivePageId(null);
-                onJournalSync?.({ kind: 'page_deleted', pageId: id });
-                resyncJournal?.();
+                markRecentDeleted([], [id]);
+                setAllPages(prev => prev.filter(p => String(p.id) !== String(id)));
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_pages: (prev.journal_pages || []).filter(p => String(p.id) !== String(id)),
+                    journal_favorites: (prev.journal_favorites || []).filter(f => String(f.page_id) !== String(id)),
+                }));
+                if (String(activePageId) === String(id)) setActivePageId(null);
+                await onJournalSync?.({ kind: 'page_deleted', pageId: id, deletedPageIds: [id] });
+                await resyncJournal?.();
             } else if (isLeavingShare) {
                 const { error } = await supabase.from('journal_shares').delete().eq('id', shareToRemove.id);
                 if (error) throw error;
                 const ids = getDescendantFolderIds(id, allFolders);
-                setAllFolders(prev => prev.filter(f => !ids.includes(f.id)));
-                setAllPages(prev => prev.filter(p => !ids.includes(p.folder_id)));
-                if (activeNotebookId === id || ids.includes(currentFolderId)) {
+                const idSet = new Set(ids.map(String));
+                if (dirtyPageRef.current && idSet.has(String(dirtyPageRef.current.folderId))) {
+                    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+                    dirtyPageRef.current = null;
+                }
+                setAllFolders(prev => prev.filter(f => !idSet.has(String(f.id))));
+                setAllPages(prev => prev.filter(p => !idSet.has(String(p.folder_id))));
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_shares: (prev.journal_shares || []).filter(s => String(s.id) !== String(shareToRemove.id)),
+                }));
+                if (String(activeNotebookId) === String(id) || (currentFolderId && idSet.has(String(currentFolderId)))) {
                     setActiveNotebookId(null);
                     setCurrentFolderId(null);
                     setActivePageId(null);
                 }
-                onJournalSync?.({ kind: 'share_left', folderId: id });
-                resyncJournal?.();
+                await onJournalSync?.({ kind: 'share_left', folderId: id });
+                await resyncJournal?.();
             } else {
-                const idsToDelete = getDescendantFolderIds(id, allFolders);
-                const pageIds = allPages.filter(p => idsToDelete.includes(p.folder_id)).map(p => p.id);
-                if (dirtyPageRef.current && pageIds.includes(dirtyPageRef.current.id)) {
-                    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+                // Annuler immédiatement toute sauvegarde différée en cours dans ce dossier ou ses sous-dossiers
+                if (saveTimeoutRef.current) {
+                    clearTimeout(saveTimeoutRef.current);
+                    saveTimeoutRef.current = null;
+                }
+
+                // Recharger les dossiers et documents depuis Supabase pour capturer aussi les sous-dossiers/docs récents (ex: collaborateur)
+                const { data: dbFolders } = await supabase.from('journal_folders').select('id, parent_id');
+                const folderPool = Array.isArray(dbFolders) && dbFolders.length > 0 ? dbFolders : allFolders;
+                const idsToDelete = getDescendantFolderIds(id, folderPool);
+                const levelsBottomUp = getDescendantFolderLevelsBottomUp(id, folderPool);
+                const idSet = new Set(idsToDelete.map(String));
+
+                const { data: dbPages } = await supabase
+                    .from('journal_pages')
+                    .select('id, folder_id')
+                    .in('folder_id', idsToDelete);
+                const pageIdMap = new Map();
+                allPages.forEach(p => {
+                    if (idSet.has(String(p.folder_id))) pageIdMap.set(String(p.id), p.id);
+                });
+                (dbPages || []).forEach(p => {
+                    if (p?.id !== undefined) pageIdMap.set(String(p.id), p.id);
+                });
+                const pageIds = Array.from(pageIdMap.values());
+                const pageIdSet = new Set(pageIds.map(String));
+
+                if (
+                    dirtyPageRef.current &&
+                    (pageIdSet.has(String(dirtyPageRef.current.id)) || idSet.has(String(dirtyPageRef.current.folderId)))
+                ) {
                     dirtyPageRef.current = null;
                 }
+
                 if (pageIds.length > 0) {
                     await supabase.from('journal_favorites').delete().in('page_id', pageIds);
                 }
-                const { error: pagesErr } = await supabase.from('journal_pages').delete().in('folder_id', idsToDelete);
+                const { error: pagesErr } = await supabase
+                    .from('journal_pages')
+                    .delete()
+                    .in('folder_id', idsToDelete);
                 if (pagesErr) throw pagesErr;
-                await supabase.from('journal_shares').delete().in('folder_id', idsToDelete);
-                const { error: foldersErr } = await supabase.from('journal_folders').delete().in('id', idsToDelete);
-                if (foldersErr) throw foldersErr;
 
-                setAllFolders(prev => prev.filter(f => !idsToDelete.includes(f.id)));
-                setAllPages(prev => prev.filter(p => !idsToDelete.includes(p.folder_id)));
-                if (idsToDelete.includes(currentFolderId) || activeNotebookId === id) {
-                    if (activeNotebookId === id) {
+                if (pageIds.length > 0) {
+                    await supabase.from('journal_pages').delete().in('id', pageIds);
+                }
+
+                await supabase.from('journal_shares').delete().in('folder_id', idsToDelete);
+
+                // Supprimer les dossiers feuille -> racine pour respecter toute contrainte parent_id
+                for (const levelIds of levelsBottomUp) {
+                    if (levelIds.length === 0) continue;
+                    const { error: foldersErr } = await supabase
+                        .from('journal_folders')
+                        .delete()
+                        .in('id', levelIds);
+                    if (foldersErr) throw foldersErr;
+                }
+
+                markRecentDeleted(idsToDelete, pageIds);
+                setAllFolders(prev => prev.filter(f => !idSet.has(String(f.id))));
+                setAllPages(prev => prev.filter(p => !idSet.has(String(p.folder_id)) && !pageIdSet.has(String(p.id))));
+
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_folders: (prev.journal_folders || []).filter(f => !idSet.has(String(f.id))),
+                    journal_pages: (prev.journal_pages || []).filter(
+                        p => !idSet.has(String(p.folder_id)) && !pageIdSet.has(String(p.id))
+                    ),
+                    journal_shares: (prev.journal_shares || []).filter(s => !idSet.has(String(s.folder_id))),
+                    journal_favorites: (prev.journal_favorites || []).filter(fav => !pageIdSet.has(String(fav.page_id))),
+                }));
+
+                if ((currentFolderId && idSet.has(String(currentFolderId))) || String(activeNotebookId) === String(id)) {
+                    if (String(activeNotebookId) === String(id)) {
                         setActiveNotebookId(null);
                         setCurrentFolderId(null);
                     } else {
                         setCurrentFolderId(itemToDelete.parent_id || activeNotebookId);
                     }
                     setActivePageId(null);
+                } else if (activePageId && pageIdSet.has(String(activePageId))) {
+                    setActivePageId(null);
                 }
-                onJournalSync?.({ kind: 'folder_deleted', folderId: id });
-                resyncJournal?.();
+                setMoveModalPage(curr => (curr && (pageIdSet.has(String(curr.id)) || idSet.has(String(curr.folder_id))) ? null : curr));
+                setShareModalFolder(curr => (curr && idSet.has(String(curr.id)) ? null : curr));
+
+                await onJournalSync?.({
+                    kind: 'folder_deleted',
+                    folderId: id,
+                    deletedFolderIds: idsToDelete,
+                    deletedPageIds: pageIds,
+                });
+                await resyncJournal?.();
             }
         } catch (err) {
             suppressNoticeRef.current = false;
@@ -800,7 +922,10 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
             if (fav) {
                 const { error } = await supabase.from('journal_favorites').delete().eq('id', fav.id);
                 if (!error) {
-                    updateData({ ...data, journal_favorites: (data?.journal_favorites || []).filter(f => f.id !== fav.id) });
+                    patchGlobalJournal(prev => ({
+                        ...prev,
+                        journal_favorites: (prev?.journal_favorites || []).filter(f => String(f.id) !== String(fav.id)),
+                    }));
                 }
             }
         } else {
@@ -809,7 +934,10 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                 .insert([{ page_id: page.id, user_id: ownerId }])
                 .select();
             if (!error && inserted && inserted.length > 0) {
-                updateData({ ...data, journal_favorites: [...(data?.journal_favorites || []), inserted[0]] });
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_favorites: [...(prev?.journal_favorites || []), inserted[0]],
+                }));
             }
         }
     };
@@ -1269,7 +1397,7 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                             ) : (
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                                     {hubMatchingPages.map(page => {
-                                        const folderName = accessibleFolders.find(f => f.id === page.folder_id)?.name || 'Carnet';
+                                        const folderName = accessibleFolders.find(f => String(f.id) === String(page.folder_id))?.name || 'Carnet';
                                         const excerpt = stripHtml(page.content).slice(0, 110);
                                         return (
                                             <div
@@ -1310,7 +1438,8 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                             {filteredNotebooks.map(nb => {
                                 const isOwner = ownerId && nb.user_id === ownerId;
                                 const subIds = getDescendantFolderIds(nb.id, accessibleFolders);
-                                const nbPages = accessiblePages.filter(p => subIds.includes(p.folder_id));
+                                const subIdSet = new Set(subIds.map(String));
+                                const nbPages = accessiblePages.filter(p => subIdSet.has(String(p.folder_id)));
                                 const subCount = Math.max(0, subIds.length - 1);
                                 const shareCount = (data?.journal_shares || []).filter(s => String(s.folder_id) === String(nb.id)).length;
                                 const latestMs = Math.max(

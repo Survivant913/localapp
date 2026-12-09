@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { normalizeBoardData } from './utils/prospectionDefaults';
+import { hasJournalAccess as checkJournalItemAccess } from './utils/journalAccess';
 
 export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle }) {
     const [query, setQuery] = useState('');
@@ -66,29 +67,6 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     const results = useMemo(() => {
         if (!query.trim()) return [];
 
-        const hasJournalAccess = (itemId, isPage = false) => {
-            let currFolderId = itemId;
-            if (isPage) {
-                const page = (data.journal_pages || []).find(p => String(p.id) === String(itemId));
-                if (!page || page.folder_id == null) return false;
-                currFolderId = page.folder_id;
-            }
-            let currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolderId));
-            let safety = 0;
-            while (currFolder && safety < 20) {
-                if (myId && currFolder.user_id === myId) return true;
-                const isShared = (data.journal_shares || []).some(s =>
-                    String(s.folder_id) === String(currFolder.id) &&
-                    s.user_email?.trim().toLowerCase() === myEmail
-                );
-                if (isShared) return true;
-                if (!currFolder.parent_id) break;
-                currFolder = (data.journal_folders || []).find(f => String(f.id) === String(currFolder.parent_id));
-                safety++;
-            }
-            return false;
-        };
-
         const q = query.toLowerCase();
         let res = [];
 
@@ -120,6 +98,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         // 2. Projets (avec vérification stricte propriétaire ou partagé)
         const myEmail = data?.profile?.email?.trim().toLowerCase();
         const myId = data?.profile?.id;
+        const journalFolders = data?.journal_folders || [];
+        const journalShares = data?.journal_shares || [];
         const myProjectShares = new Set((data?.project_shares || [])
             .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
             .map(s => String(s.project_id)));
@@ -175,8 +155,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
 
         // 3b. Carnet (Dossiers)
-        (data.journal_folders || []).forEach(f => {
-            if (!hasJournalAccess(f.id, false)) return;
+        journalFolders.forEach(f => {
+            if (!checkJournalItemAccess(f, journalFolders, journalShares, myId, myEmail)) return;
             if (f.name?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'journal',
@@ -190,9 +170,9 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             }
         });
 
-        // 3c. Carnet (Pages)
+        // 3c. Carnet (Pages - exclut les documents dont le carnet parent est supprimé ou orphelin)
         (data.journal_pages || []).forEach(p => {
-            if (!hasJournalAccess(p.id, true)) return;
+            if (!checkJournalItemAccess(p, journalFolders, journalShares, myId, myEmail)) return;
             if (p.title?.toLowerCase().includes(q) || p.content?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'journal',

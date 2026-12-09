@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import { calculateNextOccurrence, toISODate } from './utils/budgetEngine';
 import { resolveNotificationTarget, emitDeepLink } from './utils/notificationRouting';
+import { getDescendantFolderIds } from './utils/journalAccess';
 import Login from './Login';
 import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
@@ -530,44 +531,96 @@ export default function App() {
     }
  };
 
+ const applyJournalPatch = (updater) => {
+    setData(prev => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        return next || prev;
+    });
+ };
+
  // --- GREFFE : ÉCOUTEUR TEMPS RÉEL JOURNAL (COLLABORATION) ---
  useEffect(() => {
     if (!session || !session.user) return;
 
     const journalChannel = supabase.channel('journal-sync-master', { config: { broadcast: { ack: false, self: false } } })
-        .on('broadcast', { event: 'journal_sync' }, () => {
+        .on('broadcast', { event: 'journal_sync' }, ({ payload }) => {
+            if (payload?.deletedFolderIds?.length || payload?.deletedPageIds?.length) {
+                const delFolderSet = new Set((payload.deletedFolderIds || []).map(String));
+                const delPageSet = new Set((payload.deletedPageIds || []).map(String));
+                setData(prev => ({
+                    ...prev,
+                    journal_folders: (prev.journal_folders || []).filter(f => !delFolderSet.has(String(f.id))),
+                    journal_pages: (prev.journal_pages || []).filter(
+                        p => !delFolderSet.has(String(p.folder_id)) && !delPageSet.has(String(p.id))
+                    ),
+                    journal_shares: (prev.journal_shares || []).filter(s => !delFolderSet.has(String(s.folder_id))),
+                    journal_favorites: (prev.journal_favorites || []).filter(fav => !delPageSet.has(String(fav.page_id))),
+                }));
+            }
             resyncJournalState();
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_pages' }, (payload) => {
             setData(prev => {
                 let currentPages = [...prev.journal_pages];
+                let currentFavs = [...(prev.journal_favorites || [])];
                 if (payload.eventType === 'INSERT') {
                     if (!currentPages.some(p => String(p.id) === String(payload.new.id))) currentPages.push(payload.new);
                 } else if (payload.eventType === 'UPDATE') {
                     const idx = currentPages.findIndex(p => String(p.id) === String(payload.new.id));
                     if (idx !== -1) currentPages[idx] = payload.new;
                     else currentPages.push(payload.new);
-                } else if (payload.eventType === 'DELETE') {
-                    currentPages = currentPages.filter(p => String(p.id) !== String(payload.old.id));
-                    new BroadcastChannel('app-sync').postMessage({ type: 'journal_page_deleted', id: payload.old.id });
+                } else if (payload.eventType === 'DELETE' && payload.old?.id !== undefined) {
+                    const delIdStr = String(payload.old.id);
+                    currentPages = currentPages.filter(p => String(p.id) !== delIdStr);
+                    currentFavs = currentFavs.filter(fav => String(fav.page_id) !== delIdStr);
+                    try {
+                        const bc = new BroadcastChannel('app-sync');
+                        bc.postMessage({ type: 'journal_page_deleted', id: payload.old.id });
+                        bc.close();
+                    } catch {
+                        // ignore
+                    }
                 }
-                return { ...prev, journal_pages: currentPages };
+                return { ...prev, journal_pages: currentPages, journal_favorites: currentFavs };
             });
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_folders' }, (payload) => {
             setData(prev => {
                 let currentFolders = [...prev.journal_folders];
+                let currentPages = [...(prev.journal_pages || [])];
+                let currentShares = [...(prev.journal_shares || [])];
+                let currentFavs = [...(prev.journal_favorites || [])];
                 if (payload.eventType === 'INSERT') {
                     if (!currentFolders.some(f => String(f.id) === String(payload.new.id))) currentFolders.push(payload.new);
                 } else if (payload.eventType === 'UPDATE') {
                     const idx = currentFolders.findIndex(f => String(f.id) === String(payload.new.id));
                     if (idx !== -1) currentFolders[idx] = payload.new;
                     else currentFolders.push(payload.new);
-                } else if (payload.eventType === 'DELETE') {
-                    currentFolders = currentFolders.filter(f => String(f.id) !== String(payload.old.id));
-                    new BroadcastChannel('app-sync').postMessage({ type: 'journal_folder_deleted', id: payload.old.id });
+                } else if (payload.eventType === 'DELETE' && payload.old?.id !== undefined) {
+                    const delIds = getDescendantFolderIds(payload.old.id, currentFolders);
+                    const delFolderSet = new Set(delIds.map(String));
+                    const removedPageIds = new Set(
+                        currentPages.filter(p => delFolderSet.has(String(p.folder_id))).map(p => String(p.id))
+                    );
+                    currentFolders = currentFolders.filter(f => !delFolderSet.has(String(f.id)));
+                    currentPages = currentPages.filter(p => !delFolderSet.has(String(p.folder_id)));
+                    currentShares = currentShares.filter(s => !delFolderSet.has(String(s.folder_id)));
+                    currentFavs = currentFavs.filter(fav => !removedPageIds.has(String(fav.page_id)));
+                    try {
+                        const bc = new BroadcastChannel('app-sync');
+                        bc.postMessage({ type: 'journal_folder_deleted', id: payload.old.id, descendantIds: delIds });
+                        bc.close();
+                    } catch {
+                        // ignore
+                    }
                 }
-                return { ...prev, journal_folders: currentFolders };
+                return {
+                    ...prev,
+                    journal_folders: currentFolders,
+                    journal_pages: currentPages,
+                    journal_shares: currentShares,
+                    journal_favorites: currentFavs,
+                };
             });
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_shares' }, async () => {
@@ -1576,7 +1629,7 @@ export default function App() {
      case 'notes': return <NotesManager data={data} updateData={updateData} />;
      case 'todo': return <TodoList data={data} updateData={updateData} />;
      case 'goals': return <GoalsManager data={data} updateData={updateData} />;
-     case 'journal': return <JournalManager data={data} updateData={updateData} currentUserEmail={session?.user?.email} resyncJournal={resyncJournalState} onJournalSync={broadcastJournalSync} />;
+     case 'journal': return <JournalManager data={data} updateData={updateData} currentUserEmail={session?.user?.email} resyncJournal={resyncJournalState} onJournalSync={broadcastJournalSync} onJournalPatch={applyJournalPatch} />;
      case 'habits': return <HabitTracker data={data} updateData={updateData} />;
      case 'chat': return <ChatManager user={session.user} />; 
      case 'clients': return <ClientHub data={data} updateData={updateData} />;
