@@ -366,10 +366,11 @@ export default function HabitTracker({ data, updateData }) {
             return {
                 ...cat,
                 type: 'category',
-                percent: totalPossible === 0 ? 0 : Math.round((totalDone / totalPossible) * 100),
+                percent: totalPossible === 0 ? null : Math.round((totalDone / totalPossible) * 100),
             };
         }).filter(Boolean);
 
+        const todayISO = getLocalYYYYMMDD(today);
         const habitStats = habits.map(h => {
             const hLogs = logSetByHabit[h.id] || new Set();
             const effectiveStart = effectiveStartByHabit[h.id];
@@ -398,6 +399,7 @@ export default function HabitTracker({ data, updateData }) {
 
             const catName = categories.find(c => c.id === h.category_id)?.name || 'Sans domaine';
             const streak = calculateHabitStreak(h, logs, today, engineOpts);
+            const notStartedYet = Boolean(effectiveStart && effectiveStart > todayISO);
 
             return {
                 id: h.id,
@@ -407,13 +409,14 @@ export default function HabitTracker({ data, updateData }) {
                 catchup: isHabitCatchup(h),
                 cycleDays: getHabitCycleDays(h),
                 effectiveStart,
+                notStartedYet,
                 importance: imp,
                 streak,
                 doneSessions,
                 plannedSessions,
-                percent: totalPossible === 0 ? 0 : Math.round((totalDone / totalPossible) * 100),
+                percent: totalPossible === 0 ? null : Math.round((totalDone / totalPossible) * 100),
             };
-        }).sort((a, b) => b.percent - a.percent);
+        }).sort((a, b) => (b.percent ?? -1) - (a.percent ?? -1));
 
         let perfectDaysCount = 0;
         let activeDaysCount = 0;
@@ -466,7 +469,7 @@ export default function HabitTracker({ data, updateData }) {
             percent: b.possible > 0 ? Math.round((b.done / b.possible) * 100) : null,
         }));
 
-        const globalPercent = totalGlobalPossible > 0 ? Math.round((totalGlobalDone / totalGlobalPossible) * 100) : 0;
+        const globalPercent = totalGlobalPossible > 0 ? Math.round((totalGlobalDone / totalGlobalPossible) * 100) : null;
         const maxStreak = habitStats.reduce((m, h) => Math.max(m, h.streak), 0);
 
         return {
@@ -495,6 +498,17 @@ export default function HabitTracker({ data, updateData }) {
         () => computeWeeklySummary(habits, logs, selectedDate, new Date(), { globalStartDate }),
         [habits, logs, selectedDate, globalStartDate]
     );
+
+    const currentWeeklySummary = useMemo(
+        () => computeWeeklySummary(habits, logs, new Date(), new Date(), { globalStartDate }),
+        [habits, logs, globalStartDate]
+    );
+
+    const currentEvalByHabitId = useMemo(() => {
+        const map = {};
+        currentWeeklySummary.evaluations.forEach(ev => { map[ev.habit.id] = ev; });
+        return map;
+    }, [currentWeeklySummary]);
 
     const evalByHabitId = useMemo(() => {
         const map = {};
@@ -680,6 +694,7 @@ export default function HabitTracker({ data, updateData }) {
                                                     habit={h}
                                                     evalInfo={evalByHabitId[h.id]}
                                                     dateStr={dateStr}
+                                                    isToday={isToday}
                                                     isDone={Boolean(evalByHabitId[h.id]?.isDoneOnTarget)}
                                                     isProcessing={processingHabits.has(h.id)}
                                                     onToggle={() => toggleHabit(h.id)}
@@ -707,6 +722,7 @@ export default function HabitTracker({ data, updateData }) {
                                                     habit={h}
                                                     evalInfo={evalByHabitId[h.id]}
                                                     dateStr={dateStr}
+                                                    isToday={isToday}
                                                     isDone={Boolean(evalByHabitId[h.id]?.isDoneOnTarget)}
                                                     isProcessing={processingHabits.has(h.id)}
                                                     onToggle={() => toggleHabit(h.id)}
@@ -758,7 +774,9 @@ export default function HabitTracker({ data, updateData }) {
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Consistance ({statRange}j)</span>
-                                <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">{stats.globalPercent}%</p>
+                                <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">
+                                    {stats.globalPercent === null ? '—' : `${stats.globalPercent}%`}
+                                </p>
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Jours Parfaits (100%)</span>
@@ -770,11 +788,11 @@ export default function HabitTracker({ data, updateData }) {
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
-                                    {weeklySummary.extendedCycleCount > 0 ? 'Cycles en cours' : 'Semaine en cours'}
+                                    {currentWeeklySummary.extendedCycleCount > 0 ? 'Cycles en cours' : 'Semaine en cours'}
                                 </span>
                                 <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">
-                                    {weeklySummary.percent}%
-                                    <span className="text-xs text-zinc-500 font-normal ml-2">{weeklySummary.totalSessionsDone}/{weeklySummary.totalSessionsTarget}</span>
+                                    {currentWeeklySummary.percent}%
+                                    <span className="text-xs text-zinc-500 font-normal ml-2">{currentWeeklySummary.totalSessionsDone}/{currentWeeklySummary.totalSessionsTarget}</span>
                                 </p>
                             </div>
                         </div>
@@ -784,7 +802,9 @@ export default function HabitTracker({ data, updateData }) {
                             <div className="lg:col-span-2 bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <div className="flex items-center justify-between mb-5">
                                     <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">Régularité quotidienne</span>
-                                    <span className="text-xs font-mono font-bold text-zinc-900 dark:text-white">Moyenne : {stats.globalPercent}%</span>
+                                    <span className="text-xs font-mono font-bold text-zinc-900 dark:text-white">
+                                        Moyenne : {stats.globalPercent === null ? '—' : `${stats.globalPercent}%`}
+                                    </span>
                                 </div>
                                 <div className="h-64 w-full flex items-end justify-between gap-1 md:gap-1.5">
                                     {stats.consistencyData.map((val, i) => (
@@ -831,9 +851,9 @@ export default function HabitTracker({ data, updateData }) {
                                         <div className="relative w-16 h-16 flex items-center justify-center">
                                             <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
                                                 <path className="text-zinc-200 dark:text-zinc-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="4" />
-                                                <path className="text-zinc-900 dark:text-white transition-all duration-1000 ease-in-out" strokeDasharray={`${cat.percent}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+                                                <path className="text-zinc-900 dark:text-white transition-all duration-1000 ease-in-out" strokeDasharray={`${cat.percent ?? 0}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
                                             </svg>
-                                            <span className="absolute text-sm font-mono font-bold dark:text-white">{cat.percent}%</span>
+                                            <span className="absolute text-sm font-mono font-bold dark:text-white">{cat.percent === null ? '—' : `${cat.percent}%`}</span>
                                         </div>
                                     </div>
                                 ))}
@@ -846,7 +866,7 @@ export default function HabitTracker({ data, updateData }) {
                                 <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500 block">Détail par habitude ({statRange} jours)</span>
                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                                     {stats.habitStats.map(hab => {
-                                        const ev = evalByHabitId[hab.id];
+                                        const ev = currentEvalByHabitId[hab.id];
                                         return (
                                             <div key={hab.id} className="p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-2.5">
                                                 <div className="flex items-center justify-between gap-2">
@@ -854,16 +874,22 @@ export default function HabitTracker({ data, updateData }) {
                                                         <DynamicIcon name={hab.icon} size={15} className="text-zinc-400 shrink-0" />
                                                         <span className="font-semibold text-sm text-zinc-900 dark:text-white truncate">{hab.name}</span>
                                                     </div>
-                                                    <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white shrink-0">{hab.percent}%</span>
+                                                    <span className="font-mono font-bold text-sm text-zinc-900 dark:text-white shrink-0">
+                                                        {hab.percent === null ? '—' : `${hab.percent}%`}
+                                                    </span>
                                                 </div>
                                                 <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-900 rounded-full overflow-hidden">
                                                     <div
-                                                        className={`h-full rounded-full ${hab.percent >= 80 ? 'bg-zinc-900 dark:bg-white' : hab.percent >= 50 ? 'bg-zinc-500' : 'bg-rose-500'}`}
-                                                        style={{ width: `${hab.percent}%` }}
+                                                        className={`h-full rounded-full ${hab.percent === null ? 'bg-zinc-300 dark:bg-zinc-800' : hab.percent >= 80 ? 'bg-zinc-900 dark:bg-white' : hab.percent >= 50 ? 'bg-zinc-500' : 'bg-rose-500'}`}
+                                                        style={{ width: `${hab.percent ?? 0}%` }}
                                                     />
                                                 </div>
                                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
-                                                    <span>{hab.doneSessions}/{hab.plannedSessions} séances • Série {hab.streak}j</span>
+                                                    <span>
+                                                        {hab.notStartedYet && hab.plannedSessions === 0
+                                                            ? `Démarre le ${new Date(`${hab.effectiveStart}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}`
+                                                            : `${hab.doneSessions}/${hab.plannedSessions} séances • Série ${hab.streak}j`}
+                                                    </span>
                                                     <div className="flex items-center gap-1.5">
                                                         {hab.cycleDays > 7 && (
                                                             <span className="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500">
@@ -875,7 +901,7 @@ export default function HabitTracker({ data, updateData }) {
                                                         </span>
                                                         {ev && ev.missedCount > 0 && (
                                                             <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-500">
-                                                                {ev.missedCount} raté(s)
+                                                                {ev.missedCount} raté(s) cycle
                                                             </span>
                                                         )}
                                                     </div>
@@ -1019,10 +1045,21 @@ export default function HabitTracker({ data, updateData }) {
     );
 }
 
-function HabitCard({ habit, evalInfo, dateStr, isDone, isProcessing, onToggle, colorClass, iconColor }) {
+function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcessing, onToggle, colorClass, iconColor }) {
     const isCatchup = Boolean(evalInfo?.isCatchupOnTarget);
     const dayInfo = evalInfo?.weekDays?.find(w => w.dateStr === dateStr);
     const isCompensated = !isDone && Boolean(dayInfo?.isCompensated);
+    const subtitleText = isDone
+        ? 'Complété'
+        : isCompensated
+            ? 'Reportée et rattrapée sur le cycle'
+            : dayInfo?.status === 'missed'
+                ? 'Séance manquée'
+                : dayInfo?.status === 'deferred'
+                    ? 'Manquée · à rattraper'
+                    : isCatchup
+                        ? (isToday ? 'Séance reportée à aujourd\'hui' : 'Séance de rattrapage')
+                        : (isToday ? 'À faire aujourd\'hui' : 'Prévu ce jour');
     return (
         <div
             onClick={() => !isProcessing && onToggle()}
@@ -1065,7 +1102,7 @@ function HabitCard({ habit, evalInfo, dateStr, isDone, isProcessing, onToggle, c
                         )}
                     </div>
                     <span className="text-[11px] font-mono text-zinc-500">
-                        {isDone ? 'Complété' : isCompensated ? 'Reportée et rattrapée sur le cycle' : isCatchup ? 'Séance reportée à aujourd\'hui' : 'À faire aujourd\'hui'}
+                        {subtitleText}
                         {evalInfo ? ` • ${evalInfo.doneCount}/${evalInfo.targetCount} (${evalInfo.cycleDays || 7}j)` : ''}
                     </span>
                 </div>

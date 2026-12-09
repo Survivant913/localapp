@@ -478,16 +478,27 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
     const d = new Date(`${todayISO}T12:00:00`);
 
     if (isHabitCatchup(habit)) {
-        let streak = 0;
         const curEval = evaluateHabitWeek(habit, logs, d, d, options);
-        streak += curEval.rawDoneCount ?? curEval.doneCount;
+        if (curEval.missedCount > 0) {
+            // Série brisée dans le cycle courant : compter uniquement les jours complétés depuis le dernier échec non compensé
+            let partial = 0;
+            for (let i = curEval.weekDays.length - 1; i >= 0; i--) {
+                const wd = curEval.weekDays[i];
+                if (wd.dateStr > todayISO) continue;
+                if (wd.isDone) partial++;
+                else if (wd.status === 'deferred' || wd.status === 'missed') break;
+            }
+            return partial;
+        }
+
+        let streak = curEval.rawDoneCount ?? curEval.doneCount;
 
         for (let c = 1; c <= 52; c++) {
             const prevRefISO = addDaysISO(curEval.cycleStart, -((c - 1) * cycleDays + 1));
             const prevRef = new Date(`${prevRefISO}T12:00:00`);
             const ev = evaluateHabitWeek(habit, logs, prevRef, d, options);
             if (ev.targetCount === 0 && (ev.rawDoneCount ?? 0) === 0) break;
-            if (ev.doneCount >= ev.targetCount || ev.missedCount === 0) {
+            if (ev.missedCount === 0) {
                 streak += ev.rawDoneCount ?? ev.doneCount;
             } else {
                 break;
