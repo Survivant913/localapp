@@ -866,16 +866,21 @@ export default function App() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'todo_lists' }, (payload) => {
               setData(prev => {
                   let currentLists = [...(prev.todoLists || [])];
+                  let currentTodos = [...(prev.todos || [])];
+                  let currentShares = [...(prev.todo_list_shares || [])];
                   if (payload.eventType === 'INSERT') {
                       if (!currentLists.some(l => String(l.id) === String(payload.new.id))) currentLists.push(payload.new);
                   } else if (payload.eventType === 'UPDATE') {
                       const idx = currentLists.findIndex(l => String(l.id) === String(payload.new.id));
                       if (idx !== -1) currentLists[idx] = payload.new;
                       else currentLists.push(payload.new);
-                  } else if (payload.eventType === 'DELETE') {
-                      currentLists = currentLists.filter(l => String(l.id) !== String(payload.old.id));
+                  } else if (payload.eventType === 'DELETE' && payload.old?.id !== undefined) {
+                      const delIdStr = String(payload.old.id);
+                      currentLists = currentLists.filter(l => String(l.id) !== delIdStr);
+                      currentTodos = currentTodos.filter(t => String(t.listId || t.list_id || 'default') !== delIdStr);
+                      currentShares = currentShares.filter(s => String(s.list_id) !== delIdStr);
                   }
-                  return { ...prev, todoLists: currentLists };
+                  return { ...prev, todoLists: currentLists, todos: currentTodos, todo_list_shares: currentShares };
               });
           })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'todos' }, (payload) => {
@@ -908,21 +913,61 @@ export default function App() {
                 });
             }
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'account_shares' }, (payload) => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'account_shares' }, async (payload) => {
             setData(prev => {
                 let currentShares = [...(prev.account_shares || [])];
                 if (payload.eventType === 'INSERT') {
                     if (!currentShares.some(s => String(s.id) === String(payload.new.id))) currentShares.push(payload.new);
-                } else if (payload.eventType === 'DELETE') {
+                } else if (payload.eventType === 'DELETE' && payload.old?.id !== undefined) {
                     currentShares = currentShares.filter(s => String(s.id) !== String(payload.old.id));
                 }
                 return { ...prev, account_shares: currentShares };
             });
+            // Resynchroniser les comptes et flux financiers accessibles pour exclure immédiatement tout compte révoqué
+            const [accRes, shareRes, txRes, recRes, schedRes] = await Promise.all([
+                supabase.from('accounts').select('*'),
+                supabase.from('account_shares').select('*'),
+                supabase.from('transactions').select('*').limit(10000),
+                supabase.from('recurring').select('*'),
+                supabase.from('scheduled').select('*'),
+            ]);
+            if (accRes.data && shareRes.data) {
+                setData(prev => {
+                    const validAccIds = new Set((accRes.data || []).map(a => String(a.id)));
+                    const mappedTx = (txRes.data || [])
+                        .filter(t => validAccIds.has(String(t.account_id)))
+                        .map(t => ({ ...t, accountId: t.account_id }));
+                    const mappedRec = (recRes.data || [])
+                        .filter(r => validAccIds.has(String(r.account_id)))
+                        .map(r => ({
+                            ...r,
+                            accountId: r.account_id,
+                            targetAccountId: r.target_account_id,
+                            nextDueDate: r.next_due_date,
+                            dayOfMonth: r.day_of_month,
+                            endDate: r.end_date,
+                        }));
+                    const mappedSched = (schedRes.data || [])
+                        .filter(s => validAccIds.has(String(s.account_id)))
+                        .map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
+                    return {
+                        ...prev,
+                        account_shares: shareRes.data,
+                        budget: {
+                            ...prev.budget,
+                            accounts: accRes.data,
+                            transactions: mappedTx.sort((a, b) => new Date(b.date) - new Date(a.date)),
+                            recurring: mappedRec,
+                            scheduled: mappedSched,
+                        },
+                    };
+                });
+            }
         })
         .subscribe();
     
     const ventureChannel = supabase.channel('app-ventures')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'venture_shares' }, async (payload) => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'venture_shares' }, async () => {
             const [venRes, shareRes] = await Promise.all([
                 supabase.from('ventures').select('*'),
                 supabase.from('venture_shares').select('*')
@@ -932,6 +977,14 @@ export default function App() {
             }
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'ventures' }, async (payload) => {
+            if (payload.eventType === 'DELETE' && payload.old?.id !== undefined) {
+                const delIdStr = String(payload.old.id);
+                setData(prev => ({
+                    ...prev,
+                    ventures: (prev.ventures || []).filter(v => String(v.id) !== delIdStr),
+                    venture_shares: (prev.venture_shares || []).filter(s => String(s.venture_id) !== delIdStr),
+                }));
+            }
             const { data: venData } = await supabase.from('ventures').select('*');
             if (venData) setData(prev => ({ ...prev, ventures: venData }));
         })

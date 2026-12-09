@@ -322,10 +322,28 @@ export default function ProjectsManager({ data, updateData }) {
                 s => String(s.project_id) === String(projectId) && s.user_email?.trim().toLowerCase() === currentEmail
             );
             if (!myShare) return;
-            const { error } = await supabase.from('project_shares').delete().eq('id', myShare.id);
-            if (error) throw error;
+            let delErr = null;
+            if (currentEmail) {
+                const { data: removed, error } = await supabase
+                    .from('project_shares')
+                    .delete()
+                    .eq('project_id', projectId)
+                    .ilike('user_email', currentEmail)
+                    .select('id');
+                delErr = error;
+                if (!error && (!removed || removed.length === 0)) {
+                    const fb = await supabase.from('project_shares').delete().eq('id', myShare.id);
+                    delErr = fb.error;
+                }
+            } else {
+                const { error } = await supabase.from('project_shares').delete().eq('id', myShare.id);
+                delErr = error;
+            }
+            if (delErr) throw delErr;
 
-            const nextShares = projectShares.filter(s => s.id !== myShare.id);
+            const nextShares = projectShares.filter(
+                s => !(String(s.project_id) === String(projectId) && s.user_email?.trim().toLowerCase() === currentEmail)
+            );
             const nextProjects = (data?.projects || []).filter(p => String(p.id) !== String(projectId));
             if (String(focusedProjectId) === String(projectId)) setFocusedProjectId(null);
             if (String(editingProjectId) === String(projectId)) resetForm();

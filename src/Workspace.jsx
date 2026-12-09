@@ -31,16 +31,17 @@ const MODULES = [
 // WORKSPACE MAIN
 // ==========================================
 
-const ShareModal = ({ venture, onClose }) => {
+const ShareModal = ({ venture, onClose, data, updateData }) => {
     const [email, setEmail] = useState('');
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
+    const myEmailLower = (data?.profile?.email || '').trim().toLowerCase();
 
     useEffect(() => {
         if (!venture) return;
         const fetchShares = async () => {
-            const { data } = await supabase.from('venture_shares').select('*').eq('venture_id', venture.id);
-            setShares(data || []);
+            const { data: shareRows } = await supabase.from('venture_shares').select('*').eq('venture_id', venture.id);
+            setShares(shareRows || []);
             setLoading(false);
         };
         fetchShares();
@@ -50,10 +51,29 @@ const ShareModal = ({ venture, onClose }) => {
         e.preventDefault();
         const cleanEmail = email.trim().toLowerCase();
         if (!cleanEmail) return;
+        if (myEmailLower && cleanEmail === myEmailLower) {
+            alert('Vous êtes déjà propriétaire de cet espace.');
+            return;
+        }
+        if (shares.some(s => s.user_email?.trim().toLowerCase() === cleanEmail)) {
+            alert('Cet utilisateur est déjà collaborateur.');
+            return;
+        }
         try {
-            const { data, error } = await supabase.from('venture_shares').insert([{ venture_id: venture.id, user_email: cleanEmail, role: 'editor' }]).select();
+            const { data: inserted, error } = await supabase
+                .from('venture_shares')
+                .insert([{ venture_id: venture.id, user_email: cleanEmail, role: 'editor' }])
+                .select();
             if (error) throw error;
-            if (data && data.length > 0) setShares(prev => (prev.some(s => s.id === data[0].id) ? prev : [...prev, data[0]]));
+            if (inserted && inserted.length > 0) {
+                setShares(prev => (prev.some(s => String(s.id) === String(inserted[0].id)) ? prev : [...prev, inserted[0]]));
+                updateData?.(prev => ({
+                    ...prev,
+                    venture_shares: (prev?.venture_shares || []).some(s => String(s.id) === String(inserted[0].id))
+                        ? prev.venture_shares
+                        : [...(prev?.venture_shares || []), inserted[0]],
+                }));
+            }
             setEmail('');
         } catch (err) {
             console.error("Share error details:", err);
@@ -65,7 +85,11 @@ const ShareModal = ({ venture, onClose }) => {
         try {
             const { error } = await supabase.from('venture_shares').delete().eq('id', id);
             if (error) throw error;
-            setShares(prev => prev.filter(s => s.id !== id));
+            setShares(prev => prev.filter(s => String(s.id) !== String(id)));
+            updateData?.(prev => ({
+                ...prev,
+                venture_shares: (prev?.venture_shares || []).filter(s => String(s.id) !== String(id)),
+            }));
         } catch (error) {
             console.error(error);
             alert("Erreur lors de la suppression du partage : " + (error.message || "Permission refusée."));
@@ -101,15 +125,15 @@ const ShareModal = ({ venture, onClose }) => {
 
 export default function Workspace({ data, updateData, workspaceFocus, setWorkspaceFocus, navigationId, setNavigationId }) {
     const rawVentures = data?.ventures || [];
-    const myEmail = data?.profile?.email?.toLowerCase();
+    const myEmail = (data?.profile?.email || '').trim().toLowerCase();
     const myId = data?.profile?.id;
     const myShares = new Set((data?.venture_shares || [])
-        .filter(s => s.user_email?.toLowerCase() === myEmail)
-        .map(s => s.venture_id));
+        .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
+        .map(s => String(s.venture_id)));
         
     const ventures = rawVentures
-        .filter(v => v.user_id === myId || myShares.has(v.id))
-        .map(v => ({ ...v, isShared: v.user_id !== myId }));
+        .filter(v => v && ((!v.user_id && !myId) || v.user_id === myId || myShares.has(String(v.id))))
+        .map(v => ({ ...v, isShared: Boolean(myId && v.user_id && v.user_id !== myId) }));
     const [activeVenture, setActiveVenture] = useState(null);
     const loading = false;
     const [newVentureTitle, setNewVentureTitle] = useState("");
@@ -181,10 +205,15 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
     const createVenture = async () => {
         if (!newVentureTitle.trim()) return;
         try { 
-            const { data, error } = await supabase.from('ventures').insert([{ title: newVentureTitle.trim(), status: 'Idea' }]).select(); 
+            const { data: created, error } = await supabase.from('ventures').insert([{ title: newVentureTitle.trim(), status: 'Idea' }]).select(); 
             if (error) throw error;
-            if (data && data.length > 0) {
-                // Rely on App.jsx realtime sync for new ventures, or just let it flow down
+            if (created && created.length > 0) {
+                updateData?.(prev => ({
+                    ...prev,
+                    ventures: (prev?.ventures || []).some(v => String(v.id) === String(created[0].id))
+                        ? prev.ventures
+                        : [...(prev?.ventures || []), created[0]],
+                }));
             }
             setNewVentureTitle(""); 
         } 
@@ -196,12 +225,38 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
         if (v.isShared) {
             if (!window.confirm("Quitter ce projet partagé ?")) return;
             try {
-                const { error } = await supabase.from('venture_shares')
-                    .delete()
-                    .eq('venture_id', v.id);
-                if (error) {
-                    alert("Erreur de suppression : " + error.message);
-                    console.error("Delete share error:", error);
+                let delErr = null;
+                if (myEmail) {
+                    const { data: removed, error } = await supabase
+                        .from('venture_shares')
+                        .delete()
+                        .eq('venture_id', v.id)
+                        .ilike('user_email', myEmail)
+                        .select('id');
+                    delErr = error;
+                    if (!error && (!removed || removed.length === 0)) {
+                        const fallback = await supabase.from('venture_shares').delete().eq('venture_id', v.id);
+                        delErr = fallback.error;
+                    }
+                } else {
+                    const { error } = await supabase.from('venture_shares').delete().eq('venture_id', v.id);
+                    delErr = error;
+                }
+                if (delErr) {
+                    alert("Erreur de suppression : " + delErr.message);
+                    console.error("Delete share error:", delErr);
+                    return;
+                }
+                updateData?.(prev => ({
+                    ...prev,
+                    venture_shares: (prev?.venture_shares || []).filter(
+                        s => !(String(s.venture_id) === String(v.id) && s.user_email?.trim().toLowerCase() === myEmail)
+                    ),
+                    ventures: (prev?.ventures || []).filter(ven => String(ven.id) !== String(v.id)),
+                }));
+                if (String(activeVenture?.id) === String(v.id)) {
+                    setActiveVenture(null);
+                    setWorkspaceFocus(false);
                 }
             } catch (err) {
                 alert("Erreur réseau : " + err.message);
@@ -209,13 +264,35 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
         } else {
             if (!window.confirm("Supprimer définitivement ce projet pour tout le monde ?")) return;
             try {
-                const { error } = await supabase.from('ventures').delete().eq('id', v.id);
+                const childTables = [
+                    'venture_shares',
+                    'venture_pages',
+                    'venture_strategies',
+                    'venture_financials',
+                    'venture_competitors',
+                    'venture_mindmaps',
+                    'venture_kanban',
+                    'venture_analytics',
+                    'venture_chats',
+                ];
+                await Promise.allSettled(
+                    childTables.map(tbl => supabase.from(tbl).delete().eq('venture_id', v.id))
+                );
+                const { error } = await supabase.from('ventures').delete().eq('id', v.id); 
                 if (error) throw error;
+                updateData?.(prev => ({
+                    ...prev,
+                    ventures: (prev?.ventures || []).filter(ven => String(ven.id) !== String(v.id)),
+                    venture_shares: (prev?.venture_shares || []).filter(s => String(s.venture_id) !== String(v.id)),
+                }));
+                if (String(activeVenture?.id) === String(v.id)) {
+                    setActiveVenture(null);
+                    setWorkspaceFocus(false);
+                }
             } catch (err) {
                 alert("Erreur lors de la suppression : " + err.message);
             }
         }
-        // App.jsx realtime will update ventures array automatically
     };
 
     // --- EXPORT PDF V4 : PREMIUM EDITION ---
@@ -573,7 +650,7 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                     </button>
                 </div>
             </header>
-            {showShareModal && <ShareModal venture={activeVenture} onClose={() => setShowShareModal(false)} />}
+            {showShareModal && <ShareModal venture={activeVenture} data={data} updateData={updateData} onClose={() => setShowShareModal(false)} />}
             <div className="flex-1 flex overflow-hidden"><nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">{MODULES.map(module => (<button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}><module.icon size={18}/></button>))}</nav><main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">{activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}{activeModuleId === 'analytics' && <WorkspaceAnalytics venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'chat' && <WorkspaceChat venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}</main></div>
         </div>
     );

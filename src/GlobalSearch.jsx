@@ -13,7 +13,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [prospectionBoards, setProspectionBoards] = useState([]);
     const [prospectionShares, setProspectionShares] = useState([]);
-    const [liveJournalState, setLiveJournalState] = useState(null); // { folders, pages, shares } rafraîchi à l'ouverture
+    const [liveCollab, setLiveCollab] = useState(null); // État collaboratif rafraîchi à l'ouverture
     const inputRef = useRef(null);
     const itemRefs = useRef([]);
 
@@ -28,33 +28,58 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         }
     }, [isOpen]);
 
-    // Chargement frais + synchro temps réel du Démarchage et du Carnet tant que la recherche est ouverte
+    // Chargement frais + synchro temps réel de tous les modules collaboratifs tant que Ctrl+K est ouvert
     useEffect(() => {
         if (!isOpen || !myId) {
-            setLiveJournalState(null);
+            setLiveCollab(null);
             return;
         }
         let cancelled = false;
 
         const fetchLiveModules = async () => {
             try {
-                const [boardsRes, sharesRes, jFoldersRes, jPagesRes, jSharesRes] = await Promise.all([
+                const [
+                    boardsRes,
+                    sharesRes,
+                    jFoldersRes,
+                    jPagesRes,
+                    jSharesRes,
+                    venturesRes,
+                    ventureSharesRes,
+                    projectsRes,
+                    projectSharesRes,
+                    todoListsRes,
+                    todoSharesRes,
+                    todosRes,
+                ] = await Promise.all([
                     supabase.from('prospection_boards').select('*').order('updated_at', { ascending: false }),
                     supabase.from('prospection_shares').select('*'),
                     supabase.from('journal_folders').select('*'),
                     supabase.from('journal_pages').select('*'),
                     supabase.from('journal_shares').select('*'),
+                    supabase.from('ventures').select('*'),
+                    supabase.from('venture_shares').select('*'),
+                    supabase.from('projects').select('*'),
+                    supabase.from('project_shares').select('*'),
+                    supabase.from('todo_lists').select('*'),
+                    supabase.from('todo_list_shares').select('*'),
+                    supabase.from('todos').select('*'),
                 ]);
                 if (cancelled) return;
                 if (boardsRes.data) setProspectionBoards(boardsRes.data);
                 if (sharesRes.data) setProspectionShares(sharesRes.data);
-                if (jFoldersRes.data && jPagesRes.data && jSharesRes.data) {
-                    setLiveJournalState({
-                        folders: jFoldersRes.data,
-                        pages: jPagesRes.data,
-                        shares: jSharesRes.data,
-                    });
-                }
+                setLiveCollab({
+                    journal_folders: jFoldersRes.data || null,
+                    journal_pages: jPagesRes.data || null,
+                    journal_shares: jSharesRes.data || null,
+                    ventures: venturesRes.data || null,
+                    venture_shares: ventureSharesRes.data || null,
+                    projects: projectsRes.data || null,
+                    project_shares: projectSharesRes.data || null,
+                    todoLists: todoListsRes.data || null,
+                    todo_list_shares: todoSharesRes.data || null,
+                    todos: todosRes.data || null,
+                });
             } catch (err) {
                 console.error('Erreur chargement live GlobalSearch:', err);
             }
@@ -62,24 +87,20 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         fetchLiveModules();
 
-        const ch = supabase
-            .channel(`global-search-live-${myId}`)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'prospection_boards' }, () => {
+        const liveTables = [
+            'prospection_boards', 'prospection_shares',
+            'journal_shares', 'journal_folders', 'journal_pages',
+            'venture_shares', 'ventures',
+            'project_shares', 'projects',
+            'todo_list_shares', 'todo_lists', 'todos',
+        ];
+        let ch = supabase.channel(`global-search-live-${myId}`);
+        liveTables.forEach(tbl => {
+            ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: tbl }, () => {
                 fetchLiveModules();
-            })
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'prospection_shares' }, () => {
-                fetchLiveModules();
-            })
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_shares' }, () => {
-                fetchLiveModules();
-            })
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_folders' }, () => {
-                fetchLiveModules();
-            })
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_pages' }, () => {
-                fetchLiveModules();
-            })
-            .subscribe();
+            });
+        });
+        ch.subscribe();
 
         return () => {
             cancelled = true;
@@ -119,20 +140,27 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
 
         // 2. Projets (avec vérification stricte propriétaire ou partagé)
-        const myEmail = data?.profile?.email?.trim().toLowerCase();
-        const myId = data?.profile?.id;
-        const journalFolders = liveJournalState ? liveJournalState.folders : (data?.journal_folders || []);
-        const journalPages = liveJournalState ? liveJournalState.pages : (data?.journal_pages || []);
-        const journalShares = liveJournalState ? liveJournalState.shares : (data?.journal_shares || []);
-        const myProjectShares = new Set((data?.project_shares || [])
+        const journalFolders = liveCollab?.journal_folders || data?.journal_folders || [];
+        const journalPages = liveCollab?.journal_pages || data?.journal_pages || [];
+        const journalShares = liveCollab?.journal_shares || data?.journal_shares || [];
+        const venturesList = liveCollab?.ventures || data?.ventures || [];
+        const ventureSharesList = liveCollab?.venture_shares || data?.venture_shares || [];
+        const projectsList = liveCollab?.projects || data?.projects || [];
+        const projectSharesList = liveCollab?.project_shares || data?.project_shares || [];
+        const todoListsSource = liveCollab?.todoLists || data?.todoLists || [];
+        const todoSharesSource = liveCollab?.todo_list_shares || data?.todo_list_shares || [];
+        const todosSource = liveCollab?.todos || data?.todos || [];
+
+        const myProjectShares = new Set(projectSharesList
             .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
             .map(s => String(s.project_id)));
 
-        (data.projects || []).forEach(p => {
+        projectsList.forEach(p => {
             if (p.user_id && myId && p.user_id !== myId && !myProjectShares.has(String(p.id))) return;
             if (p.title?.toLowerCase().includes(q) || p.description?.toLowerCase().includes(q)) {
                 res.push({
-                    id: 'projects', // Redirection vers le module projects
+                    id: 'projects',
+                    itemId: p.id,
                     title: p.title,
                     subtitle: p.user_id && myId && p.user_id !== myId ? 'Projet (Partagé)' : 'Projet',
                     type: 'project',
@@ -143,18 +171,19 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
 
         // 2b. Workspace Projets (Ventures)
-        const myShares = new Set((data?.venture_shares || [])
+        const myShares = new Set(ventureSharesList
             .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
-            .map(s => s.venture_id));
+            .map(s => String(s.venture_id)));
 
-        (data.ventures || []).forEach(v => {
-            if (v.user_id !== myId && !myShares.has(v.id)) return;
+        venturesList.forEach(v => {
+            if (!v) return;
+            if (v.user_id && myId && v.user_id !== myId && !myShares.has(String(v.id))) return;
             if (v.title?.toLowerCase().includes(q) || v.description?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'workspace',
                     itemId: v.id,
                     title: v.title,
-                    subtitle: 'Projet Workspace',
+                    subtitle: v.user_id && myId && v.user_id !== myId ? 'Workspace (Partagé)' : 'Projet Workspace',
                     type: 'venture',
                     icon: <Box size={16}/>,
                     score: 85
@@ -212,19 +241,19 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 4. Tâches (avec cloisonnement strict privé/partagé)
         const todoShares = new Set(
-            (data?.todo_list_shares || [])
+            todoSharesSource
                 .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
                 .map(s => String(s.list_id))
         );
         const accessibleListNames = new Map([['default', 'To-Do']]);
-        (data?.todoLists || []).forEach(l => {
+        todoListsSource.forEach(l => {
             if (!l || l.id === 'default') return;
             if (!l.user_id || !myId || l.user_id === myId || todoShares.has(String(l.id))) {
                 accessibleListNames.set(String(l.id), l.name || 'Liste');
             }
         });
 
-        (data.todos || []).forEach(t => {
+        todosSource.forEach(t => {
             if (!t) return;
             const lid = String(t.listId || t.list_id || 'default');
             if (lid === 'default' && t.user_id && myId && t.user_id !== myId) return;
@@ -363,7 +392,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // Tri par pertinence (score)
         return res.sort((a, b) => b.score - a.score).slice(0, 12);
-    }, [query, data, prospectionBoards, prospectionShares, liveJournalState, myId, myEmail]);
+    }, [query, data, prospectionBoards, prospectionShares, liveCollab, myId, myEmail]);
 
     const safeSelectedIndex = results.length === 0
         ? -1
@@ -372,7 +401,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     const handleSelect = useCallback((item) => {
         if (!item) return;
         const deepLinkTypes = new Set([
-            'venture', 'journal_folder', 'journal_page', 'note',
+            'venture', 'project', 'journal_folder', 'journal_page', 'note',
             'invoice', 'quote', 'prospection_board', 'prospection_company',
         ]);
         if (deepLinkTypes.has(item.type)) {

@@ -512,13 +512,28 @@ export default function TodoList({ data, updateData }) {
     const deleteList = (id) => {
         if (id === 'default' || id === '__all__') return;
         if (!window.confirm('Supprimer cette liste et toutes ses tâches ?')) return;
-        const newLists = todoListsFromData.filter(l => String(l.id) !== String(id));
-        const newTodos = todos.filter(t => String(t.listId || t.list_id || 'default') !== String(id));
+        const idStr = String(id);
+        const newLists = todoListsFromData.filter(l => String(l.id) !== idStr);
+        const newTodos = todos.filter(t => String(t.listId || t.list_id || 'default') !== idStr);
+        const newShares = todoListShares.filter(s => String(s.list_id) !== idStr);
+        if (editingTaskId) {
+            const editingTask = todos.find(t => String(t.id) === String(editingTaskId));
+            if (editingTask && String(editingTask.listId || editingTask.list_id || 'default') === idStr) {
+                cancelEditing();
+            }
+        }
+        if (movingTask && String(movingTask.listId || movingTask.list_id || 'default') === idStr) {
+            setMovingTask(null);
+        }
         updateData(
-            { ...data, todoLists: newLists, todos: newTodos },
-            { table: 'todo_lists', id, action: 'delete' }
+            { ...data, todoLists: newLists, todos: newTodos, todo_list_shares: newShares },
+            [
+                { table: 'todos', filter: { column: 'list_id', value: id }, action: 'delete' },
+                { table: 'todo_list_shares', filter: { column: 'list_id', value: id }, action: 'delete' },
+                { table: 'todo_lists', id, action: 'delete' },
+            ]
         );
-        if (String(activeListId) === String(id)) setActiveListId('default');
+        if (String(activeListId) === idStr) setActiveListId('default');
     };
 
     // Partage
@@ -1236,8 +1251,21 @@ export default function TodoList({ data, updateData }) {
                                                 s => String(s.list_id) === String(activeListId) && s.user_email?.trim().toLowerCase() === currentEmail
                                             );
                                             if (myShare && window.confirm('Voulez-vous vraiment quitter cette liste ?')) {
-                                                const newShares = todoListShares.filter(s => s.id !== myShare.id);
-                                                updateData({ ...data, todo_list_shares: newShares }, { table: 'todo_list_shares', id: myShare.id, action: 'delete' });
+                                                const leftListStr = String(activeListId);
+                                                const newShares = todoListShares.filter(
+                                                    s => !(String(s.list_id) === leftListStr && s.user_email?.trim().toLowerCase() === currentEmail)
+                                                );
+                                                const newLists = todoListsFromData.filter(
+                                                    l => !(String(l.id) === leftListStr && l.user_id && currentUserId && l.user_id !== currentUserId)
+                                                );
+                                                const newTodos = todos.filter(t => String(t.listId || t.list_id || 'default') !== leftListStr);
+                                                updateData(
+                                                    { ...data, todo_list_shares: newShares, todoLists: newLists, todos: newTodos },
+                                                    [
+                                                        { table: 'todo_list_shares', id: myShare.id, action: 'delete' },
+                                                        { table: 'todo_list_shares', action: 'broadcast' },
+                                                    ]
+                                                );
                                                 setShowShareModal(false);
                                                 setActiveListId('default');
                                             }

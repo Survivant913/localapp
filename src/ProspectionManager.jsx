@@ -103,6 +103,14 @@ export default function ProspectionManager({ currentUser }) {
             .channel(`prospection_board_${activeBoardId}`)
             .on('broadcast', { event: 'board_patch' }, ({ payload }) => {
                 if (!payload || payload.senderId === clientIdRef.current) return;
+                if (payload.deleted) {
+                    setBoards(prev => prev.filter(b => b.id !== payload.boardId));
+                    setShares(prev => prev.filter(s => String(s.board_id) !== String(payload.boardId)));
+                    setActiveBoardId(cur => (cur === payload.boardId ? null : cur));
+                    setDrawerCompanyId(null);
+                    setEmailCompanyId(null);
+                    return;
+                }
                 setBoards(prev => prev.map(b => b.id === payload.boardId ? { ...b, data: payload.data, title: payload.title ?? b.title } : b));
             })
             .subscribe();
@@ -145,9 +153,28 @@ export default function ProspectionManager({ currentUser }) {
 
     const deleteBoard = async (board) => {
         if (!window.confirm(`Supprimer définitivement la carte "${board.title}" et toutes ses entreprises ?`)) return;
+        const { error: shareErr } = await supabase.from('prospection_shares').delete().eq('board_id', board.id);
+        if (shareErr) console.error('Erreur nettoyage partages démarchage:', shareErr);
+        const { error } = await supabase.from('prospection_boards').delete().eq('id', board.id);
+        if (error) {
+            alert(`Suppression impossible : ${error.message}`);
+            fetchBoardsAndShares();
+            return;
+        }
         setBoards(prev => prev.filter(b => b.id !== board.id));
-        if (activeBoardId === board.id) setActiveBoardId(null);
-        await supabase.from('prospection_boards').delete().eq('id', board.id);
+        setShares(prev => prev.filter(s => String(s.board_id) !== String(board.id)));
+        if (activeBoardId === board.id) {
+            setActiveBoardId(null);
+            setDrawerCompanyId(null);
+            setEmailCompanyId(null);
+        }
+        if (channelRef.current) {
+            channelRef.current.send({
+                type: 'broadcast',
+                event: 'board_patch',
+                payload: { boardId: board.id, deleted: true, senderId: clientIdRef.current },
+            }).catch(() => { });
+        }
     };
 
     const updateBoardData = async (boardId, nextData) => {
@@ -209,18 +236,52 @@ export default function ProspectionManager({ currentUser }) {
     };
 
     const removeShare = async (shareId) => {
+        const { error } = await supabase.from('prospection_shares').delete().eq('id', shareId);
+        if (error) {
+            alert(`Impossible de retirer l'accès : ${error.message}`);
+            fetchBoardsAndShares();
+            return;
+        }
         setShares(prev => prev.filter(s => s.id !== shareId));
-        await supabase.from('prospection_shares').delete().eq('id', shareId);
     };
 
     const leaveBoard = async (boardId) => {
-        const myShare = shares.find(s => s.board_id === boardId && s.user_email.toLowerCase() === currentUser?.email?.toLowerCase());
+        const myEmail = currentUser?.email?.trim().toLowerCase();
+        const myShare = shares.find(s => String(s.board_id) === String(boardId) && s.user_email?.trim().toLowerCase() === myEmail);
         if (!myShare) return;
         if (!window.confirm('Quitter cette carte partagée ?')) return;
-        setShares(prev => prev.filter(s => s.id !== myShare.id));
-        setBoards(prev => prev.filter(b => b.id !== boardId));
-        if (activeBoardId === boardId) setActiveBoardId(null);
-        await supabase.from('prospection_shares').delete().eq('id', myShare.id);
+
+        let delError = null;
+        if (myEmail) {
+            const { data: removed, error } = await supabase
+                .from('prospection_shares')
+                .delete()
+                .eq('board_id', boardId)
+                .ilike('user_email', myEmail)
+                .select('id');
+            delError = error;
+            if (!error && (!removed || removed.length === 0)) {
+                const fb = await supabase.from('prospection_shares').delete().eq('id', myShare.id);
+                delError = fb.error;
+            }
+        } else {
+            const { error } = await supabase.from('prospection_shares').delete().eq('id', myShare.id);
+            delError = error;
+        }
+        if (delError) {
+            alert(`Impossible de quitter la carte : ${delError.message}`);
+            return;
+        }
+
+        setShares(prev => prev.filter(
+            s => !(String(s.board_id) === String(boardId) && s.user_email?.trim().toLowerCase() === myEmail)
+        ));
+        setBoards(prev => prev.filter(b => String(b.id) !== String(boardId)));
+        if (String(activeBoardId) === String(boardId)) {
+            setActiveBoardId(null);
+            setDrawerCompanyId(null);
+            setEmailCompanyId(null);
+        }
     };
 
     const myEmailLower = (currentUser?.email || '').trim().toLowerCase();
