@@ -7,13 +7,13 @@ import {
 import CalendarView from './CalendarView';
 import {
     normalizeBudgetConfig,
-    calculateNextOccurrence,
     getTodayISO,
     toISODate,
     addDaysISO,
     calculateAccountBalance,
     calculateTotalBalance,
     getSimulatedFutureFlows,
+    executeFutureBudgetOperation,
 } from './utils/budgetEngine';
 import BudgetDashboardTab from './components/budget/BudgetDashboardTab';
 import BudgetTransactionsTab from './components/budget/BudgetTransactionsTab';
@@ -802,57 +802,9 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     };
 
     const handleValidateFutureItem = (item) => {
-        const todayISO = `${getTodayISO()}T12:00:00.000Z`;
-        const baseId = Date.now();
-        const amt = Number(item.amount) || 0;
-        let createdTx = [];
-
-        if (item.source === 'PLANIFIÉ') {
-            const sched = scheduledList.find(s => String(s.id) === String(item.id));
-            if (!sched || sched.status !== 'pending') return;
-            const dbReqs = [];
-            if (sched.type === 'transfer' && (sched.targetAccountId || sched.target_account_id)) {
-                const srcId = sched.accountId || sched.account_id;
-                const dstId = sched.targetAccountId || sched.target_account_id;
-                const srcName = accounts.find(a => String(a.id) === String(srcId))?.name || 'Source';
-                const dstName = accounts.find(a => String(a.id) === String(dstId))?.name || 'Cible';
-                const t1 = { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement vers ${dstName} : ${sched.description}`, accountId: srcId, category: sched.category || 'autre' };
-                const t2 = { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu de ${srcName} : ${sched.description}`, accountId: dstId, category: sched.category || 'autre' };
-                createdTx.push(t1, t2);
-                dbReqs.push({ table: 'transactions', data: [{ ...t1, account_id: t1.accountId }, { ...t2, account_id: t2.accountId }], action: 'insert' });
-            } else {
-                const t = { id: baseId, amount: amt, date: todayISO, archived: false, type: sched.type, description: sched.description, accountId: sched.accountId || sched.account_id, category: sched.category || 'autre' };
-                createdTx.push(t);
-                dbReqs.push({ table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' });
-            }
-            dbReqs.push({ table: 'scheduled', id: sched.id, data: { status: 'executed', account_id: sched.accountId || sched.account_id }, action: 'update' });
-            const nextScheduled = scheduledList.map(s => String(s.id) === String(sched.id) ? { ...s, status: 'executed' } : s);
-            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], scheduled: nextScheduled } }, dbReqs);
-        } else {
-            const rec = recurringList.find(r => String(r.id) === String(item.id));
-            if (!rec) return;
-            const dbReqs = [];
-            if (rec.type === 'transfer' && (rec.targetAccountId || rec.target_account_id)) {
-                const srcId = rec.accountId || rec.account_id;
-                const dstId = rec.targetAccountId || rec.target_account_id;
-                const t1 = { id: baseId, amount: amt, date: todayISO, archived: false, type: 'expense', description: `Virement (Rec.) : ${rec.description}`, accountId: srcId, category: rec.category || 'autre' };
-                const t2 = { id: baseId + 1, amount: amt, date: todayISO, archived: false, type: 'income', description: `Virement reçu (Rec.) : ${rec.description}`, accountId: dstId, category: rec.category || 'autre' };
-                createdTx.push(t1, t2);
-                dbReqs.push({ table: 'transactions', data: [{ ...t1, account_id: t1.accountId }, { ...t2, account_id: t2.accountId }], action: 'insert' });
-            } else {
-                const t = { id: baseId, amount: amt, date: todayISO, archived: false, type: rec.type, description: rec.description, accountId: rec.accountId || rec.account_id, category: rec.category || 'autre' };
-                createdTx.push(t);
-                dbReqs.push({ table: 'transactions', data: { ...t, account_id: t.accountId }, action: 'insert' });
-            }
-            const meta = budgetConfig.recurringMeta?.[rec.id] || {};
-            const periodicity = meta.periodicity || { type: 'months', interval: 1, dayOfMonth: rec.dayOfMonth || rec.day_of_month || 1 };
-            const curNext = toISODate(rec.nextDueDate || rec.next_due_date || getTodayISO());
-            const baseDate = item.date && item.date > curNext ? item.date : curNext;
-            const nextDateISO = calculateNextOccurrence(baseDate, periodicity);
-            const nextDueFull = `${nextDateISO}T12:00:00.000Z`;
-            dbReqs.push({ table: 'recurring', id: rec.id, data: { next_due_date: nextDueFull, account_id: rec.accountId || rec.account_id }, action: 'update' });
-            const nextRecurring = recurringList.map(r => String(r.id) === String(rec.id) ? { ...r, nextDueDate: nextDueFull, next_due_date: nextDueFull } : r);
-            updateData({ ...data, budget: { ...budgetData, transactions: [...createdTx, ...transactionsList], recurring: nextRecurring } }, dbReqs);
+        const res = executeFutureBudgetOperation({ item, data });
+        if (res) {
+            updateData(res.nextData, res.dbReqs);
         }
     };
 

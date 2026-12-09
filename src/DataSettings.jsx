@@ -5,6 +5,11 @@ import {
   Palette, LayoutDashboard
 } from 'lucide-react';
 import BudgetSettingsSection from './components/budget/BudgetSettingsSection';
+import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
+import {
+  normalizeDashboardLayout,
+  applyDashboardLayoutToSettings,
+} from './utils/dashboardLayout';
 
 export default function DataSettings({ data, loadExternalData, toggleTheme, darkMode }) {
     // --- ETATS LOCAUX ---
@@ -33,15 +38,10 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     const [showTodo, setShowTodo] = useState(data.settings?.showTodo ?? true);
     const [showGlobalSearch, setShowGlobalSearch] = useState(data.settings?.showGlobalSearch ?? true);
 
-    // VISIBILITÉ DASHBOARD
-    const [dcSolde, setDcSolde] = useState(data.settings?.dcSolde ?? true);
-    const [dcOperations, setDcOperations] = useState(data.settings?.dcOperations ?? true);
-    const [dcTimeline, setDcTimeline] = useState(data.settings?.dcTimeline ?? true);
-    const [dcRoutines, setDcRoutines] = useState(data.settings?.dcRoutines ?? true);
-    const [dcNotes, setDcNotes] = useState(data.settings?.dcNotes ?? true);
-    const [dcProjets, setDcProjets] = useState(data.settings?.dcProjets ?? true);
-    const [dcPriorites, setDcPriorites] = useState(data.settings?.dcPriorites ?? true);
-    const [dcAgenda, setDcAgenda] = useState(data.settings?.dcAgenda ?? true);
+    // CONFIGURATION GRILLE DASHBOARD (ordre, largeur, densité, visibilité)
+    const [dashboardLayout, setDashboardLayout] = useState(() =>
+        normalizeDashboardLayout({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) })
+    );
 
     // On utilise des noms de variables génériques pour le formulaire
     const [companyData, setCompanyData] = useState({
@@ -82,16 +82,10 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             setShowJournal(data.settings.showJournal ?? true);
             setShowTodo(data.settings.showTodo ?? true);
             setShowGlobalSearch(data.settings.showGlobalSearch ?? true);
-            
-            setDcSolde(data.settings.dcSolde ?? true);
-            setDcOperations(data.settings.dcOperations ?? true);
-            setDcTimeline(data.settings.dcTimeline ?? true);
-            setDcRoutines(data.settings.dcRoutines ?? true);
-            setDcNotes(data.settings.dcNotes ?? true);
-            setDcProjets(data.settings.dcProjets ?? true);
-            setDcPriorites(data.settings.dcPriorites ?? true);
-            setDcAgenda(data.settings.dcAgenda ?? true);
         }
+        setDashboardLayout(
+            normalizeDashboardLayout({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) })
+        );
         
         if (data.profile) {
             // Ici, on est "intelligent" : on cherche la donnée peu importe comment elle est nommée
@@ -127,41 +121,37 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
 
     // --- SAUVEGARDE (Écriture Polyglotte) ---
     const handleSaveProfile = () => {
+        const mergedBaseSettings = {
+            ...(data?.profile?.settings || {}),
+            ...(data?.settings || {}),
+            accentColor: 'mono',
+            grayShade,
+            showClients,
+            showGoals,
+            showProjects,
+            showHabits,
+            showDashboard,
+            showWorkspace,
+            showChat,
+            notifications_enabled: notificationsEnabled,
+            showPlanning,
+            showBudget,
+            showProspection,
+            showNotesSide,
+            showJournal,
+            showTodo,
+            showGlobalSearch,
+        };
+        const syncedSettings = applyDashboardLayoutToSettings(mergedBaseSettings, dashboardLayout);
+
         // SÉCURITÉ : On s'assure que les objets existent avec || {} pour éviter les crashs si data est incomplet
         const newSettings = {
             ...data,
             customLabels: { ...(data.customLabels || {}), appName, userName: companyData.user_name },
-            settings: { 
-                ...(data.settings || {}), 
-                accentColor: 'mono',
-                grayShade,
-                showClients,
-                showGoals,
-                showProjects,
-                showHabits,
-                showDashboard,
-                showWorkspace,
-                showChat,
-                notifications_enabled: notificationsEnabled,
-                showPlanning,
-
-                showBudget,
-                showProspection,
-                showNotesSide,
-                showJournal,
-                showTodo,
-                showGlobalSearch,
-                dcSolde,
-                dcOperations,
-                dcTimeline,
-                dcRoutines,
-                dcNotes,
-                dcProjets,
-                dcPriorites,
-                dcAgenda
-            },
+            settings: syncedSettings,
             profile: { 
                 ...(data.profile || {}), 
+                settings: syncedSettings,
                 // 1. Format Base de Données (Snake Case) - Pour App.jsx et Supabase
                 company_name: companyData.company_name,
                 email_contact: companyData.email,
@@ -290,36 +280,14 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
 
             {/* --- SECTION DASHBOARD CONFIG --- */}
             <div className="bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden mt-8">
-                <div className="p-5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b]">
+                <div className="p-5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-bold text-base text-zinc-900 dark:text-white flex items-center gap-2">
-                        <LayoutDashboard size={18}/> Configuration du Dashboard
+                        <LayoutDashboard size={18}/> Personnalisation avancée de la grille Dashboard
                     </h3>
+                    <span className="text-[10px] font-mono text-zinc-500 uppercase">Cliquez sur Sauvegarder en haut pour enregistrer</span>
                 </div>
-                <div className="p-8">
-                    <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">Choisissez les modules que vous souhaitez afficher sur votre tableau de bord principal.</p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {[
-                            { label: "Trésorerie Globale", desc: "Solde et graphique d'évolution", state: dcSolde, setter: setDcSolde },
-                            { label: "Opérations à venir", desc: "Transactions programmées", state: dcOperations, setter: setDcOperations },
-                            { label: "Timeline (Calendrier)", desc: "Vue chronologique des événements", state: dcTimeline, setter: setDcTimeline },
-                            { label: "Routines du jour", desc: "Habitudes quotidiennes", state: dcRoutines, setter: setDcRoutines },
-                            { label: "Notes Épinglées", desc: "Vos mémos importants", state: dcNotes, setter: setDcNotes },
-                            { label: "Projets Actifs", desc: "Suivi des projets en cours", state: dcProjets, setter: setDcProjets },
-                            { label: "Agenda", desc: "Vos prochains rendez-vous", state: dcAgenda, setter: setDcAgenda },
-                            { label: "Priorités", desc: "Tâches urgentes", state: dcPriorites, setter: setDcPriorites }
-                        ].map((mod, i) => (
-                            <label key={i} className="flex items-center justify-between p-4 bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 rounded-xl cursor-pointer hover:border-indigo-500/30 transition-all">
-                                <div>
-                                    <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{mod.label}</p>
-                                    <p className="text-xs text-slate-500">{mod.desc}</p>
-                                </div>
-                                <div className="relative inline-flex items-center">
-                                    <input type="checkbox" checked={mod.state} onChange={(e) => mod.setter(e.target.checked)} className="sr-only peer" />
-                                    <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-zinc-900 dark:peer-checked:bg-white"></div>
-                                </div>
-                            </label>
-                        ))}
-                    </div>
+                <div className="p-6 md:p-8">
+                    <DashboardGridCustomizer layout={dashboardLayout} onChange={setDashboardLayout} />
                 </div>
             </div>
 

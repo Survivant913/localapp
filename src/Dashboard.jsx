@@ -7,12 +7,14 @@ import {
     LayoutDashboard, Wallet, TrendingUp, TrendingDown, 
     CheckSquare, StickyNote, Plus, FolderKanban, 
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
-    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users,
-    Pin, Copy, Link as LinkIcon, Square
+    Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
+    Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users,
+    Pin, Copy, Link as LinkIcon, Square, CalendarClock, LayoutGrid, Settings2, GripVertical
 } from 'lucide-react'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
 import DashboardQuickModals from './DashboardQuickModals';
+import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
 import {
     getHabitImportance,
     computeWeeklySummary,
@@ -27,7 +29,16 @@ import {
     getTodayISO,
     addDaysISO,
     toISODate,
+    executeFutureBudgetOperation,
+    rescheduleFutureBudgetOperation,
 } from './utils/budgetEngine';
+import {
+    COL_SPAN_CLASSES,
+    SPAN_LABELS,
+    WIDGET_DEF_MAP,
+    normalizeDashboardLayout,
+    applyDashboardLayoutToSettings,
+} from './utils/dashboardLayout';
 
 // --- COMPOSANT ROUTINE FOCUS MODAL ---
 const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' }) => {
@@ -435,20 +446,61 @@ export default function Dashboard({ data, updateData, setView }) {
     const [focusedProjectId, setFocusedProjectId] = useState(null);
     const [copiedDashNoteId, setCopiedDashNoteId] = useState(null);
     const [quickModal, setQuickModal] = useState(null); // 'finance' | 'todo' | 'note' | null
-    
-    const dc = data.settings || {};
-    const showSolde = dc.dcSolde ?? true;
-    const showOperations = dc.dcOperations ?? true;
-    const showTimeline = dc.dcTimeline ?? true;
-    const showRoutines = dc.dcRoutines ?? true;
-    const showNotes = dc.dcNotes ?? true;
-    const showProjets = dc.dcProjets ?? true;
-    const showPriorites = dc.dcPriorites ?? true;
-    const showAgenda = dc.dcAgenda ?? true;
+    const [reschedulingOpUid, setReschedulingOpUid] = useState(null);
+    const [reschedulingOpDate, setReschedulingOpDate] = useState('');
+    const [dashFeedback, setDashFeedback] = useState('');
+    const [actionTodoTab, setActionTodoTab] = useState('all'); // 'all' | 'due' | 'high'
+    const [isGridEditMode, setIsGridEditMode] = useState(false);
+    const [isGridModalOpen, setIsGridModalOpen] = useState(false);
+    const [draggedWidgetId, setDraggedWidgetId] = useState(null);
+    const [dragOverWidgetId, setDragOverWidgetId] = useState(null);
 
-    const isPrivacyMode = data.settings?.privacyMode || false;
+    const mergedSettings = { ...(data?.profile?.settings || {}), ...(data?.settings || {}) };
+    const dashboardLayout = normalizeDashboardLayout(mergedSettings);
+
+    useEffect(() => {
+        const onKey = (e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            if (isGridModalOpen) {
+                e.preventDefault();
+                setIsGridModalOpen(false);
+                return;
+            }
+            if (reschedulingOpUid) {
+                e.preventDefault();
+                setReschedulingOpUid(null);
+                return;
+            }
+            if (isGridEditMode && !quickModal && !focusedProjectId) {
+                setIsGridEditMode(false);
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [isGridModalOpen, reschedulingOpUid, isGridEditMode, quickModal, focusedProjectId]);
+
+    const saveDashboardLayout = (nextLayout) => {
+        const nextSettings = applyDashboardLayoutToSettings(mergedSettings, nextLayout);
+        updateData({
+            ...data,
+            settings: nextSettings,
+            profile: { ...(data?.profile || {}), settings: nextSettings },
+        });
+    };
+
+    const showFeedback = (msg) => {
+        setDashFeedback(msg);
+        setTimeout(() => setDashFeedback(prev => (prev === msg ? '' : prev)), 2500);
+    };
+
+    const isPrivacyMode = mergedSettings.privacyMode || false;
     const togglePrivacyMode = () => {
-        updateData({ ...data, settings: { ...data.settings, privacyMode: !isPrivacyMode } });
+        const nextSettings = { ...mergedSettings, privacyMode: !isPrivacyMode };
+        updateData({
+            ...data,
+            settings: nextSettings,
+            profile: { ...(data?.profile || {}), settings: nextSettings },
+        });
     };
 
     // SÉCURISATION DES DONNÉES
@@ -605,25 +657,93 @@ export default function Dashboard({ data, updateData, setView }) {
     // On extrait le solde final simulé à J+30
     const forecast30Days = premiumData.future[premiumData.future.length - 1] || currentBalance;
 
-    const getUpcomingEvents = () => {
+    const upcomingEventsAll = (() => {
         try {
-            const today = new Date(); today.setHours(0,0,0,0);
-            let events = [];
+            const events = [];
+            const accNameMap = new Map(accounts.map(a => [String(a.id), a.name]));
             scheduled.forEach(s => {
-                if(s.status === 'pending') {
-                    if (!isRelevantItem(s)) return;
-                    events.push({ type: 'scheduled', date: new Date(s.date), data: s, id: `s-${s.id}` });
-                }
+                if (s.status !== 'pending') return;
+                if (!isRelevantItem(s)) return;
+                const dISO = toISODate(s.date);
+                const srcId = String(s.accountId || s.account_id || '');
+                const dstId = String(s.targetAccountId || s.target_account_id || '');
+                events.push({
+                    uid: `s-${s.id}`,
+                    id: s.id,
+                    source: 'PLANIFIÉ',
+                    dateISO: dISO,
+                    isOverdue: dISO < todayEngineISO,
+                    isToday: dISO === todayEngineISO,
+                    amount: Number(s.amount || 0),
+                    description: s.description || 'Opération planifiée',
+                    type: s.type,
+                    accountLabel: s.type === 'transfer' && dstId
+                        ? `${accNameMap.get(srcId) || 'Source'} → ${accNameMap.get(dstId) || 'Cible'}`
+                        : (accNameMap.get(srcId) || ''),
+                    data: s,
+                });
             });
             recurring.forEach(r => {
+                const meta = budgetConfig.recurringMeta?.[r.id] || {};
+                if (meta.paused) return;
                 if (!isRelevantItem(r)) return;
-                let nextDate = r.nextDueDate ? new Date(r.nextDueDate) : new Date();
-                events.push({ type: 'recurring', date: nextDate, data: r, id: `r-${r.id}` });
+                const dISO = toISODate(r.nextDueDate || r.next_due_date || todayEngineISO);
+                const endISO = (r.endDate || r.end_date) ? toISODate(r.endDate || r.end_date) : null;
+                if (endISO && dISO > endISO) return;
+                const srcId = String(r.accountId || r.account_id || '');
+                const dstId = String(r.targetAccountId || r.target_account_id || '');
+                events.push({
+                    uid: `r-${r.id}`,
+                    id: r.id,
+                    source: 'RÉCURRENT',
+                    dateISO: dISO,
+                    isOverdue: dISO < todayEngineISO,
+                    isToday: dISO === todayEngineISO,
+                    amount: Number(r.amount || 0),
+                    description: r.description || 'Opération récurrente',
+                    type: r.type,
+                    accountLabel: r.type === 'transfer' && dstId
+                        ? `${accNameMap.get(srcId) || 'Source'} → ${accNameMap.get(dstId) || 'Cible'}`
+                        : (accNameMap.get(srcId) || ''),
+                    data: r,
+                });
             });
-            return events.filter(e => !isNaN(e.date.getTime()) && e.date >= today).sort((a, b) => a.date - b.date).slice(0, 3);
-        } catch (e) { return []; }
+            return events.sort((a, b) => a.dateISO.localeCompare(b.dateISO));
+        } catch (e) {
+            return [];
+        }
+    })();
+
+    const handleValidateUpcomingOp = (op, e) => {
+        if (e) e.stopPropagation();
+        const res = executeFutureBudgetOperation({
+            item: { id: op.id, source: op.source, amount: op.amount, date: op.dateISO },
+            data,
+            targetDateISO: todayEngineISO,
+        });
+        if (!res) {
+            showFeedback('Impossible de valider cette opération (compte indisponible ou déjà traitée).');
+            return;
+        }
+        updateData(res.nextData, res.dbReqs);
+        showFeedback(`Opération validée : ${op.description}`);
     };
-    const upcomingList = getUpcomingEvents();
+
+    const handlePostponeUpcomingOp = (op, newDateISO, e) => {
+        if (e) e.stopPropagation();
+        const res = rescheduleFutureBudgetOperation({
+            item: { id: op.id, source: op.source },
+            data,
+            newDateISO,
+        });
+        if (!res) {
+            showFeedback('Impossible de décaler cette opération.');
+            return;
+        }
+        setReschedulingOpUid(null);
+        updateData(res.nextData, res.dbReqs);
+        showFeedback(`Échéance décalée au ${newDateISO.split('-').reverse().join('/')}`);
+    };
 
     const getNextCalendarEvents = () => {
         try {
@@ -654,14 +774,76 @@ export default function Dashboard({ data, updateData, setView }) {
         return { text: `J-${diffDays}`, color: 'text-zinc-300 bg-zinc-900 border border-zinc-800' };
     };
 
+    const currentUserId = data.profile?.id;
+    const currentEmail = (data.profile?.email || '').trim().toLowerCase();
+
+    const accessibleTodoListMap = (() => {
+        const shares = Array.isArray(data.todo_list_shares) ? data.todo_list_shares : [];
+        const myShareIds = new Set(
+            shares
+                .filter(s => s.user_email?.trim().toLowerCase() === currentEmail)
+                .map(s => String(s.list_id))
+        );
+        const map = new Map();
+        map.set('default', { id: 'default', name: 'To-Do', isShared: false });
+        (Array.isArray(data.todoLists) ? data.todoLists : []).forEach(l => {
+            if (!l || l.id === 'default') return;
+            const isOwn = !l.user_id || !currentUserId || l.user_id === currentUserId;
+            const isInvited = myShareIds.has(String(l.id));
+            if (isOwn || isInvited) {
+                const isShared = !isOwn || shares.some(s => String(s.list_id) === String(l.id));
+                map.set(String(l.id), { id: l.id, name: l.name || 'Liste', isShared });
+            }
+        });
+        return map;
+    })();
+
     const toggleTodo = (id) => {
         const target = todos.find(t => t.id === id);
         if (!target) return;
-        const newTodos = todos.map(t => t.id === id ? { ...t, completed: !t.completed, status: !t.completed ? 'done' : 'todo' } : t);
+        const lid = String(target.listId || target.list_id || 'default');
+        const nextCompleted = !target.completed;
+        const nextStatus = nextCompleted ? 'done' : 'todo';
+        const newTodos = todos.map(t => t.id === id ? { ...t, completed: nextCompleted, status: nextStatus } : t);
         updateData(
             { ...data, todos: newTodos },
-            { table: 'todos', id, data: { completed: !target.completed, status: !target.completed ? 'done' : 'todo', list_id: target.listId || target.list_id }, action: 'update' }
+            { table: 'todos', id, data: { completed: nextCompleted, status: nextStatus }, action: 'update', expected_list_id: lid }
         );
+    };
+
+    const postponeTodo = (todo, days, e) => {
+        if (e) e.stopPropagation();
+        if (!todo) return;
+        const lid = String(todo.listId || todo.list_id || 'default');
+        if (lid === 'default' && todo.user_id && currentUserId && todo.user_id !== currentUserId) return;
+        if (!accessibleTodoListMap.has(lid)) {
+            showFeedback("Cette liste partagée n'est plus accessible.");
+            return;
+        }
+        const targetISO = addDaysISO(todayEngineISO, days);
+        const patch = {};
+        if (todo.deadline) {
+            patch.deadline = targetISO;
+            if (todo.scheduled_date && String(todo.scheduled_date).slice(0, 10) <= todayEngineISO) {
+                const timeSuffix = String(todo.scheduled_date).includes('T')
+                    ? `T${String(todo.scheduled_date).split('T')[1]}`
+                    : '';
+                patch.scheduled_date = `${targetISO}${timeSuffix}`;
+            }
+        } else if (todo.scheduled_date) {
+            const timeSuffix = String(todo.scheduled_date).includes('T')
+                ? `T${String(todo.scheduled_date).split('T')[1]}`
+                : '';
+            patch.scheduled_date = `${targetISO}${timeSuffix}`;
+        } else {
+            patch.deadline = targetISO;
+        }
+        const newTodos = todos.map(t => (t.id === todo.id ? { ...t, ...patch } : t));
+        updateData(
+            { ...data, todos: newTodos },
+            { table: 'todos', id: todo.id, action: 'update', data: patch, expected_list_id: lid }
+        );
+        showFeedback(`Tâche reportée au ${targetISO.split('-').reverse().join('/')}`);
     };
 
     const updateHabit = (updatedHabit) => {
@@ -680,8 +862,6 @@ export default function Dashboard({ data, updateData, setView }) {
         return currentBalance - totalSafetyBase;
     })();
 
-    const currentUserId = data.profile?.id;
-    const currentEmail = (data.profile?.email || '').trim().toLowerCase();
     const projectShares = Array.isArray(data.project_shares) ? data.project_shares : [];
     const myProjectShareIds = new Set(
         projectShares
@@ -824,11 +1004,920 @@ export default function Dashboard({ data, updateData, setView }) {
         );
     };
 
-    const urgentTodos = todos.filter(t => !t.completed && (t.priority === 'high' || t.priority === 'warm')).slice(0, 5);
-    const todayDate = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const tomorrowISO = addDaysISO(todayEngineISO, 1);
+    const enrichedTodos = todos
+        .filter(t => {
+            if (!t || t.completed) return false;
+            const lid = String(t.listId || t.list_id || 'default');
+            if (lid === 'default' && t.user_id && currentUserId && t.user_id !== currentUserId) return false;
+            return accessibleTodoListMap.has(lid);
+        })
+        .map(t => {
+            const lid = String(t.listId || t.list_id || 'default');
+            const listMeta = accessibleTodoListMap.get(lid) || { id: 'default', name: 'To-Do', isShared: false };
+            const deadlineISO = t.deadline ? toISODate(t.deadline) : null;
+            const schedISO = t.scheduled_date ? toISODate(t.scheduled_date) : null;
+            const effectiveDueISO = deadlineISO || schedISO;
+            const isOverdue = Boolean(effectiveDueISO && effectiveDueISO < todayEngineISO);
+            const isDueToday = Boolean(effectiveDueISO && effectiveDueISO === todayEngineISO);
+            const isHigh = t.priority === 'high' || t.priority === 'warm';
+            let overdueDays = 0;
+            if (isOverdue && effectiveDueISO) {
+                const a = new Date(`${todayEngineISO}T00:00:00`);
+                const b = new Date(`${effectiveDueISO}T00:00:00`);
+                overdueDays = Math.max(1, Math.round((a - b) / 86400000));
+            }
+            return { ...t, lid, listMeta, deadlineISO, schedISO, effectiveDueISO, isOverdue, isDueToday, isHigh, overdueDays };
+        })
+        .filter(t => t.isOverdue || t.isDueToday || t.isHigh)
+        .sort((a, b) => {
+            if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+            if (a.isOverdue && b.isOverdue && a.effectiveDueISO !== b.effectiveDueISO) {
+                return a.effectiveDueISO.localeCompare(b.effectiveDueISO);
+            }
+            if (a.isDueToday !== b.isDueToday) return a.isDueToday ? -1 : 1;
+            const rank = { high: 3, warm: 3, medium: 2, low: 1 };
+            const rDiff = (rank[b.priority] || 2) - (rank[a.priority] || 2);
+            if (rDiff !== 0) return rDiff;
+            if ((a.status === 'doing') !== (b.status === 'doing')) return a.status === 'doing' ? -1 : 1;
+            return Number(b.id) - Number(a.id);
+        });
 
-    const isLeftColumnVisible = (showRoutines && habits.length > 0) || (showNotes && hasNotesContent) || (showProjets && activeProjects.length > 0);
-    const isRightColumnVisible = showAgenda || (showPriorites && urgentTodos.length > 0);
+    const overdueTodoCount = enrichedTodos.filter(t => t.isOverdue).length;
+    const dueTodoList = enrichedTodos.filter(t => t.isOverdue || t.isDueToday);
+    const highTodoList = enrichedTodos.filter(t => t.isHigh);
+    const filteredActionTodos = actionTodoTab === 'due'
+        ? dueTodoList
+        : actionTodoTab === 'high'
+            ? highTodoList
+            : enrichedTodos;
+
+    const todayDate = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const visibleGridWidgets = dashboardLayout.filter(w => w.visible);
+    const hiddenGridWidgets = dashboardLayout.filter(w => !w.visible);
+
+    const moveGridWidget = (widgetId, dir) => {
+        const idx = dashboardLayout.findIndex(w => w.id === widgetId);
+        if (idx === -1) return;
+        let target = idx + dir;
+        while (target >= 0 && target < dashboardLayout.length && !dashboardLayout[target].visible) {
+            target += dir;
+        }
+        if (target < 0 || target >= dashboardLayout.length) return;
+        const copy = [...dashboardLayout];
+        [copy[idx], copy[target]] = [copy[target], copy[idx]];
+        saveDashboardLayout(copy);
+    };
+
+    const dropGridWidget = (targetId) => {
+        if (!draggedWidgetId || draggedWidgetId === targetId) {
+            setDraggedWidgetId(null);
+            setDragOverWidgetId(null);
+            return;
+        }
+        const fromIdx = dashboardLayout.findIndex(w => w.id === draggedWidgetId);
+        const toIdx = dashboardLayout.findIndex(w => w.id === targetId);
+        if (fromIdx === -1 || toIdx === -1) return;
+        const copy = [...dashboardLayout];
+        const [moved] = copy.splice(fromIdx, 1);
+        copy.splice(toIdx, 0, moved);
+        saveDashboardLayout(copy);
+        setDraggedWidgetId(null);
+        setDragOverWidgetId(null);
+    };
+
+    const updateGridWidgetProp = (widgetId, patch) => {
+        saveDashboardLayout(dashboardLayout.map(w => (w.id === widgetId ? { ...w, ...patch } : w)));
+    };
+
+    const renderWidgetBody = (w) => {
+        const pad = w.density === 'compact' ? 'p-4 md:p-5' : 'p-6';
+        switch (w.id) {
+            case 'solde': {
+                const chartH = w.density === 'compact' ? 56 : w.density === 'expanded' ? 110 : 80;
+                const chartHeightCls = w.density === 'compact' ? 'h-14' : w.density === 'expanded' ? 'h-28' : 'h-20';
+                const diff30d = forecast30Days - currentBalance;
+                return (
+                    <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 relative overflow-hidden flex flex-col group h-full transition-all hover:border-zinc-400 dark:hover:border-zinc-700`}>
+                        <div className={`relative z-10 flex justify-between items-start ${w.density === 'compact' ? 'mb-4' : 'mb-7'}`}>
+                            <div className="p-3 bg-zinc-100 dark:bg-[#09090b] rounded-xl text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Wallet size={20}/></div>
+                            <button onClick={togglePrivacyMode} className="p-2 text-zinc-400 dark:text-zinc-600 hover:text-zinc-900 dark:hover:text-white transition-all" title={isPrivacyMode ? 'Afficher les montants' : 'Masquer les montants'}>
+                                {isPrivacyMode ? <EyeOff size={18}/> : <Eye size={18}/>}
+                            </button>
+                        </div>
+                        <div className="relative z-10 mb-5">
+                            <h3 className={`${w.density === 'compact' ? 'text-3xl' : 'text-4xl md:text-5xl'} font-bold font-mono text-zinc-900 dark:text-white tracking-tight mb-2`}>{renderAmount(currentBalance)}</h3>
+                            <p className="text-[11px] font-mono text-zinc-500 uppercase tracking-widest">TRÉSORERIE {dashboardFilter === 'total' ? 'GLOBALE' : 'COMPTE'}</p>
+                            {!isPrivacyMode && (
+                                <div className="mt-3 flex flex-wrap items-center gap-2">
+                                    <div className="inline-flex items-center gap-2 px-3 py-1 bg-zinc-100 dark:bg-[#09090b] rounded-lg border border-zinc-200 dark:border-zinc-800">
+                                        <span className="text-[10px] font-mono text-zinc-500 uppercase">Fin de mois :</span>
+                                        <span className={`text-xs font-mono font-bold ${balanceDiff >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{renderAmount(projectedBalance)}</span>
+                                    </div>
+                                    {w.density === 'expanded' && (
+                                        <div className="inline-flex items-center gap-2 px-3 py-1 bg-zinc-100 dark:bg-[#09090b] rounded-lg border border-zinc-200 dark:border-zinc-800">
+                                            <span className="text-[10px] font-mono text-zinc-500 uppercase">+30J :</span>
+                                            <span className={`text-xs font-mono font-bold ${diff30d >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{renderAmount(diff30d, true)}</span>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                        <div className="w-full mt-auto bg-zinc-50 dark:bg-[#09090b] rounded-xl p-4 border border-zinc-200 dark:border-zinc-800 relative group/chart">
+                            <div className="flex justify-between items-center mb-3">
+                                <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-500">Passé (30J)</span>
+                                <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-900 dark:text-white bg-zinc-200 dark:bg-zinc-800 px-2 py-0.5 rounded">Aujourd&apos;hui</span>
+                                <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-500 text-right">Prévu (+30J)</span>
+                            </div>
+                            <div className={`${chartHeightCls} w-full`}>
+                                <PremiumChart data={premiumData} height={chartH} />
+                            </div>
+                            {!isPrivacyMode && (
+                                <div className="absolute -top-3 right-4 opacity-0 group-hover/chart:opacity-100 transition-opacity duration-200 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold px-3 py-1.5 rounded-lg shadow-xl pointer-events-none z-20">
+                                    Projection 30J : <span className={forecast30Days >= currentBalance ? 'text-emerald-400 dark:text-emerald-600' : 'text-rose-400 dark:text-rose-600'}>{renderAmount(forecast30Days)}</span>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                );
+            }
+
+            case 'operations': {
+                const maxOps = w.density === 'compact' ? 3 : w.density === 'expanded' ? 8 : 5;
+                const shownOps = upcomingEventsAll.slice(0, maxOps);
+                const overdueOpsCount = upcomingEventsAll.filter(o => o.isOverdue).length;
+                const upcomingNet30d = upcomingEventsAll
+                    .filter(o => o.dateISO <= addDaysISO(todayEngineISO, 30))
+                    .reduce((sum, o) => sum + getFinancialImpact(o.data), 0);
+
+                return (
+                    <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col h-full transition-all hover:border-zinc-400 dark:hover:border-zinc-700`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+                            <div className="flex items-center gap-2.5">
+                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><Calendar size={18}/></div>
+                                <div>
+                                    <div className="flex items-center gap-2">
+                                        <h3 className="text-base font-bold text-zinc-900 dark:text-white uppercase tracking-wider">Opérations à venir</h3>
+                                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                            {upcomingEventsAll.length}
+                                        </span>
+                                        {overdueOpsCount > 0 && (
+                                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border border-rose-500/30 bg-rose-500/10 text-rose-500">
+                                                {overdueOpsCount} retard
+                                            </span>
+                                        )}
+                                    </div>
+                                    {w.density === 'expanded' && !isPrivacyMode && upcomingEventsAll.length > 0 && (
+                                        <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                                            Impact net 30J : <span className={upcomingNet30d >= 0 ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>{renderAmount(upcomingNet30d, true)}</span>
+                                        </p>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setQuickModal('finance')}
+                                    className="p-1.5 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
+                                    title="Ajouter une opération"
+                                >
+                                    <Plus size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setView('budget')}
+                                    className="px-2.5 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
+                                >
+                                    Budget
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="flex-1 flex flex-col gap-2.5">
+                            {shownOps.length === 0 ? (
+                                <div className="flex-1 flex flex-col items-center justify-center text-zinc-500 py-8 font-mono text-xs gap-2">
+                                    <span className="opacity-60 tracking-widest uppercase">Tranquillité totale</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setQuickModal('finance')}
+                                        className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-bold text-zinc-700 dark:text-zinc-300 hover:border-zinc-400"
+                                    >
+                                        + Planifier une opération
+                                    </button>
+                                </div>
+                            ) : (
+                                shownOps.map((op) => {
+                                    const impact = getFinancialImpact(op.data);
+                                    const isNeutral = impact === 0;
+                                    const isPositive = impact > 0;
+                                    const baseShiftISO = op.dateISO < todayEngineISO ? todayEngineISO : op.dateISO;
+                                    const formattedDate = op.dateISO.split('-').reverse().join('/');
+                                    const isPickingDate = reschedulingOpUid === op.uid;
+
+                                    return (
+                                        <div key={op.uid} className="group/op flex flex-col gap-2 p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all">
+                                            <div className="flex items-center justify-between gap-3">
+                                                <div className="flex items-center gap-3 min-w-0 flex-1">
+                                                    <div className="p-2 bg-white dark:bg-[#141416] rounded-lg text-zinc-500 dark:text-zinc-400 shrink-0 border border-zinc-200 dark:border-zinc-800">
+                                                        {op.type === 'transfer' ? <ArrowRightLeft size={15}/> : op.source === 'PLANIFIÉ' ? <Calendar size={15}/> : <TrendingUp size={15}/>}
+                                                    </div>
+                                                    <div className="min-w-0 flex-1">
+                                                        <p className="font-semibold text-zinc-900 dark:text-white text-sm truncate">{op.description}</p>
+                                                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-500 mt-0.5">
+                                                            {op.isOverdue ? (
+                                                                <span className="px-1.5 py-0.2 rounded border border-rose-500/30 bg-rose-500/10 text-rose-500 font-bold uppercase">Retard · {formattedDate}</span>
+                                                            ) : op.isToday ? (
+                                                                <span className="px-1.5 py-0.2 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-500 font-bold uppercase">Aujourd&apos;hui</span>
+                                                            ) : (
+                                                                <span>{formattedDate}</span>
+                                                            )}
+                                                            <span>• {op.source === 'RÉCURRENT' ? 'RÉC.' : 'PLAN.'}</span>
+                                                            {op.accountLabel && <span className="truncate max-w-[140px] text-zinc-400">• {op.accountLabel}</span>}
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div className="flex items-center gap-2 shrink-0">
+                                                    <span className={`font-mono font-bold text-sm ${isNeutral ? 'text-zinc-400' : isPositive ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                                        {isNeutral ? 'TRANS.' : renderAmount(impact, true)}
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            {/* Actions rapides : Valider / Décaler +1j / +7j / Date */}
+                                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80">
+                                                <div className="flex items-center gap-1 font-mono text-[10px]">
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => handleValidateUpcomingOp(op, e)}
+                                                        className="px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500 hover:text-white font-bold flex items-center gap-1 transition-colors"
+                                                        title={op.source === 'RÉCURRENT' ? 'Valider et passer à la prochaine échéance' : 'Valider et convertir en transaction'}
+                                                    >
+                                                        <Check size={11} /> Valider
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => handlePostponeUpcomingOp(op, addDaysISO(baseShiftISO, 1), e)}
+                                                        className="px-2 py-1 rounded-md bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 font-bold transition-colors"
+                                                        title="Décaler d'un jour"
+                                                    >
+                                                        +1j
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => handlePostponeUpcomingOp(op, addDaysISO(baseShiftISO, 7), e)}
+                                                        className="px-2 py-1 rounded-md bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 font-bold transition-colors"
+                                                        title="Décaler d'une semaine"
+                                                    >
+                                                        +7j
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (isPickingDate) {
+                                                                setReschedulingOpUid(null);
+                                                            } else {
+                                                                setReschedulingOpUid(op.uid);
+                                                                setReschedulingOpDate(op.dateISO);
+                                                            }
+                                                        }}
+                                                        className={`px-2 py-1 rounded-md border flex items-center gap-1 transition-colors ${isPickingDate ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                                        title="Choisir une autre date"
+                                                    >
+                                                        <CalendarClock size={11} /> Date
+                                                    </button>
+                                                </div>
+
+                                                {isPickingDate && (
+                                                    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                                        <input
+                                                            type="date"
+                                                            value={reschedulingOpDate}
+                                                            onChange={(e) => setReschedulingOpDate(e.target.value)}
+                                                            className="px-2 py-1 rounded-md bg-white dark:bg-[#111113] border border-zinc-300 dark:border-zinc-700 text-[11px] font-mono text-zinc-900 dark:text-white outline-none"
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => handlePostponeUpcomingOp(op, reschedulingOpDate, e)}
+                                                            className="px-2 py-1 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold"
+                                                        >
+                                                            OK
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    </div>
+                );
+            }
+
+            case 'timeline':
+                return (
+                    <DashboardCalendar
+                        data={data}
+                        filter={dashboardFilter}
+                        updateData={updateData}
+                        setView={setView}
+                        isPrivacyMode={isPrivacyMode}
+                    />
+                );
+
+            case 'routines':
+                return (
+                    <div className={`bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 ${pad} relative overflow-hidden h-full`}>
+                        <div className="flex justify-between items-center mb-5 relative z-10">
+                            <h3 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-widest">
+                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Activity size={16} strokeWidth={2.5}/></div>
+                                Routines
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setView('habits')}
+                                className="px-2.5 py-1 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
+                            >
+                                Tracker
+                            </button>
+                        </div>
+                        <div className="relative z-10">
+                            {habits.length === 0 ? (
+                                <p className="text-xs font-mono text-zinc-500 py-4 text-center">Aucune habitude configurée pour le moment.</p>
+                            ) : (
+                                <HabitStrip
+                                    habits={habits}
+                                    updateHabit={updateHabit}
+                                    setView={setView}
+                                    globalStartDate={data.settings?.habitTrackerStartDate}
+                                />
+                            )}
+                        </div>
+                    </div>
+                );
+
+            case 'notes': {
+                const maxNotes = w.density === 'compact' ? 2 : w.density === 'expanded' ? 6 : 4;
+                const notesToRender = (pinnedNotes.length > 0 ? ownNotes.filter(n => n.isPinned) : ownNotes).slice(0, maxNotes);
+                const notesGridCls = w.span <= 4
+                    ? 'grid-cols-1'
+                    : w.span >= 12
+                        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                        : 'grid-cols-1 sm:grid-cols-2';
+                return (
+                    <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-4 h-full flex flex-col`}>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5">
+                                <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
+                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><StickyNote size={18}/></div>
+                                    {pinnedNotes.length > 0 ? 'Notes Épinglées' : 'Bloc-notes'}
+                                </h3>
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                    {pinnedNotes.length > 0 ? `${pinnedNotes.length} épinglée${pinnedNotes.length > 1 ? 's' : ''}` : `${ownNotes.length} note${ownNotes.length > 1 ? 's' : ''}`}
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setQuickModal('note')}
+                                    className="p-1.5 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
+                                    title="Nouvelle note"
+                                >
+                                    <Plus size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setView('notes')}
+                                    className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
+                                >
+                                    Ouvrir
+                                </button>
+                            </div>
+                        </div>
+
+                        {!hasNotesContent ? (
+                            <p className="text-xs font-mono text-zinc-500 py-6 text-center">Aucune note épinglée ou brouillon actif.</p>
+                        ) : (
+                            <>
+                                {notesToRender.length > 0 && (
+                                    <div className={`grid ${notesGridCls} gap-3.5`}>
+                                        {notesToRender.map(n => {
+                                            const accent = DASH_NOTE_COLORS[n.color] || DASH_NOTE_COLORS['bg-gray-100'];
+                                            const linkedProj = visibleProjects.find(p => String(p.id) === String(n.linkedProjectId));
+                                            const lines = (n.content || '').split('\n');
+                                            const checklistRows = lines
+                                                .map((line, idx) => {
+                                                    const m = line.match(/^(\s*(?:[-*]\s+)?)\[( |x|X)\]\s+(.*)$/);
+                                                    return m ? { idx, checked: m[2].toLowerCase() === 'x', text: m[3] } : null;
+                                                })
+                                                .filter(Boolean);
+
+                                            return (
+                                                <div
+                                                    key={n.id}
+                                                    onClick={() => openNoteInModule(n.id)}
+                                                    className={`p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 border-l-4 ${accent.leftBorder} hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer group flex flex-col justify-between gap-3`}
+                                                >
+                                                    <div>
+                                                        <div className="flex items-start justify-between gap-2 mb-2">
+                                                            <div className="flex items-center gap-2 min-w-0">
+                                                                <span className={`w-2 h-2 rounded-full ${accent.dot} shrink-0`} />
+                                                                <h4 className="font-bold text-sm text-zinc-900 dark:text-white truncate">{n.title || 'Note sans titre'}</h4>
+                                                            </div>
+                                                            <div className="flex items-center gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => copyDashNote(n, e)}
+                                                                    className="p-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                                    title="Copier le contenu"
+                                                                >
+                                                                    {copiedDashNoteId === n.id ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => toggleDashNotePin(n, e)}
+                                                                    className={`p-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] ${n.isPinned ? 'text-zinc-900 dark:text-white' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'}`}
+                                                                    title={n.isPinned ? 'Détacher' : 'Épingler'}
+                                                                >
+                                                                    <Pin size={12} className={n.isPinned ? 'fill-current' : ''} />
+                                                                </button>
+                                                            </div>
+                                                        </div>
+
+                                                        {checklistRows.length > 0 ? (
+                                                            <div className="space-y-1">
+                                                                {checklistRows.slice(0, 4).map(row => (
+                                                                    <div
+                                                                        key={row.idx}
+                                                                        onClick={(e) => togglePinnedNoteChecklist(n, row.idx, e)}
+                                                                        className="flex items-start gap-2 text-xs hover:bg-zinc-200/50 dark:hover:bg-zinc-900 px-1 -mx-1 py-0.5 rounded"
+                                                                    >
+                                                                        {row.checked ? <CheckSquare size={13} className="text-emerald-500 shrink-0 mt-0.5" /> : <Square size={13} className="text-zinc-400 shrink-0 mt-0.5" />}
+                                                                        <span className={`truncate ${row.checked ? 'line-through text-zinc-400' : 'text-zinc-700 dark:text-zinc-300'}`}>{row.text}</span>
+                                                                    </div>
+                                                                ))}
+                                                                {checklistRows.length > 4 && (
+                                                                    <p className="text-[10px] font-mono text-zinc-400">+ {checklistRows.length - 4} autre(s)</p>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-3 whitespace-pre-wrap">
+                                                                {n.content || 'Note sans texte.'}
+                                                            </p>
+                                                        )}
+                                                    </div>
+
+                                                    {linkedProj && (
+                                                        <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80 flex items-center gap-1.5 text-[10px] font-mono text-zinc-500">
+                                                            <LinkIcon size={10} className="shrink-0" />
+                                                            <span className="truncate">{linkedProj.title}</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+
+                                {Boolean((data.mainNote || '').trim()) && (
+                                    <div
+                                        onClick={() => setView('notes')}
+                                        className="px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer flex items-center justify-between gap-3 transition-colors mt-auto"
+                                    >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 shrink-0">
+                                                Brouillon
+                                            </span>
+                                            <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate">
+                                                {(data.mainNote || '').replace(/\s+/g, ' ').trim()}
+                                            </p>
+                                        </div>
+                                        <ArrowRight size={13} className="text-zinc-400 shrink-0" />
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </div>
+                );
+            }
+
+            case 'projets': {
+                const maxProj = w.density === 'compact' ? 2 : w.density === 'expanded' ? 6 : 4;
+                const projectsToRender = allActiveProjects.slice(0, maxProj);
+                const projGridCls = w.span >= 12 ? 'grid grid-cols-1 md:grid-cols-2 gap-3' : 'space-y-3';
+                return (
+                    <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 h-full flex flex-col`}>
+                        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+                            <div className="flex items-center gap-2.5">
+                                <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
+                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><FolderKanban size={18}/></div>
+                                    Projets Actifs
+                                </h3>
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                    {allActiveProjects.length} en cours
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button onClick={() => setView('projects')} className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider">
+                                    Tous les projets
+                                </button>
+                                {allActiveProjects.length > 0 && (
+                                    <button onClick={handleAutoFocus} className="px-3.5 py-1.5 bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] rounded-lg text-[10px] font-mono font-bold uppercase tracking-widest active:scale-95 transition-all">
+                                        FOCUS
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {projectsToRender.length === 0 ? (
+                            <p className="text-xs font-mono text-zinc-500 py-6 text-center">Aucun projet actif pour le moment.</p>
+                        ) : (
+                            <div className={projGridCls}>
+                                {projectsToRender.map(p => {
+                                    const isOwner = !p.user_id || !currentUserId || p.user_id === currentUserId;
+                                    const sharesCount = projectShares.filter(s => String(s.project_id) === String(p.id)).length;
+                                    const cost = parseFloat(p.cost || 0);
+                                    const hasAccAccess = p.linkedAccountId
+                                        ? accounts.some(a => String(a.id) === String(p.linkedAccountId))
+                                        : isOwner;
+
+                                    let budgetAvailable = 0;
+                                    if (hasAccAccess) {
+                                        budgetAvailable = p.linkedAccountId ? getAccountBalanceForProject(p.linkedAccountId) : Math.max(0, availableForProjectsGlobal);
+                                    }
+                                    const fundingPercentage = cost > 0 && hasAccAccess ? Math.min(100, (Math.max(0, budgetAvailable) / cost) * 100) : 0;
+                                    const isFunded = hasAccAccess && budgetAvailable >= cost;
+                                    const safeProgress = Math.min(100, Math.max(0, p.progress || 0));
+                                    const safeFunding = Math.min(100, Math.max(0, fundingPercentage));
+                                    const globalScore = cost > 0 && hasAccAccess ? (safeProgress + safeFunding) / 2 : safeProgress;
+                                    const nextAction = getNextProjectAction(p);
+
+                                    let deadlineTag = null;
+                                    if (p.deadline) {
+                                        const d = new Date(`${p.deadline}T00:00:00`);
+                                        const todayZero = new Date();
+                                        todayZero.setHours(0, 0, 0, 0);
+                                        if (!Number.isNaN(d.getTime())) {
+                                            const diff = Math.round((d - todayZero) / 86400000);
+                                            if (diff < 0) deadlineTag = { text: `RETARD ${Math.abs(diff)}J`, cls: 'text-rose-500 border-rose-500/30 bg-rose-500/10' };
+                                            else if (diff === 0) deadlineTag = { text: "AUJOURD'HUI", cls: 'text-rose-500 border-rose-500/30 bg-rose-500/10' };
+                                            else if (diff <= 7) deadlineTag = { text: `J-${diff}`, cls: 'text-amber-500 border-amber-500/30 bg-amber-500/10' };
+                                        }
+                                    }
+
+                                    let totalSteps = 0;
+                                    let doneSteps = 0;
+                                    (p.objectives || []).forEach(o => {
+                                        if (o.subObjectives && o.subObjectives.length > 0) {
+                                            totalSteps += o.subObjectives.length;
+                                            doneSteps += o.subObjectives.filter(s => s.completed).length;
+                                        } else {
+                                            totalSteps += 1;
+                                            if (o.completed) doneSteps += 1;
+                                        }
+                                    });
+
+                                    return (
+                                        <div key={p.id} className="bg-zinc-50 dark:bg-[#09090b] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer group" onClick={() => setView('projects')}>
+                                            <div className="flex items-start justify-between gap-3 mb-3.5">
+                                                <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                                                    <div className="relative w-12 h-12 shrink-0">
+                                                        <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
+                                                            <path className="text-zinc-200 dark:text-zinc-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
+                                                            <path className={`transition-all duration-700 ${globalScore >= 100 ? 'text-emerald-500' : 'text-zinc-900 dark:text-white'}`} strokeDasharray={`${globalScore}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                                                        </svg>
+                                                        <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono font-bold dark:text-white">{Math.round(globalScore)}%</span>
+                                                    </div>
+
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <h4 className="font-bold text-zinc-900 dark:text-white text-sm truncate">{p.title}</h4>
+                                                            {!isOwner ? (
+                                                                <span className="text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 flex items-center gap-1">
+                                                                    <Users size={9} /> Invité
+                                                                </span>
+                                                            ) : sharesCount > 0 && (
+                                                                <span className="text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500 flex items-center gap-1">
+                                                                    <Users size={9} /> Partagé ({sharesCount})
+                                                                </span>
+                                                            )}
+                                                            {deadlineTag && (
+                                                                <span className={`text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border ${deadlineTag.cls}`}>
+                                                                    {deadlineTag.text}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <p className="text-xs text-zinc-500 truncate mt-0.5">{p.description || 'Aucun descriptif'}</p>
+                                                    </div>
+                                                </div>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => { e.stopPropagation(); setFocusedProjectId(p.id); }}
+                                                    className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-400 hover:text-zinc-900 dark:hover:text-white opacity-70 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                                                    title="Mode Focus sur ce projet"
+                                                >
+                                                    <Maximize2 size={13} />
+                                                </button>
+                                            </div>
+
+                                            {nextAction && (
+                                                <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 flex items-center gap-2 text-xs">
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => completeNextProjectStep(p, nextAction, e)}
+                                                        className="w-4 h-4 rounded border border-zinc-400 dark:border-zinc-600 hover:border-emerald-500 flex items-center justify-center shrink-0"
+                                                        title="Valider cette prochaine étape"
+                                                    />
+                                                    <span className="text-[9px] font-mono uppercase text-zinc-400 shrink-0">Suivant :</span>
+                                                    <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">{nextAction.item.title}</span>
+                                                </div>
+                                            )}
+
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div className="space-y-1">
+                                                    <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
+                                                        <span className="flex items-center gap-1"><List size={10}/> Étapes ({doneSteps}/{totalSteps})</span>
+                                                        <span className="dark:text-white font-bold">{Math.round(safeProgress)}%</span>
+                                                    </div>
+                                                    <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
+                                                        <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-500" style={{ width: `${safeProgress}%` }} />
+                                                    </div>
+                                                </div>
+                                                {cost > 0 && hasAccAccess && (
+                                                    <div className="space-y-1">
+                                                        <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
+                                                            <span className="flex items-center gap-1"><Euro size={10}/> Budget</span>
+                                                            <span className={isFunded ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
+                                                                {isPrivacyMode ? '•••' : `${Math.round(safeFunding)}%`}
+                                                            </span>
+                                                        </div>
+                                                        <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
+                                                            <div className={`h-full rounded-full transition-all duration-500 ${isFunded ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${isPrivacyMode ? 0 : safeFunding}%` }} />
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+                );
+            }
+
+            case 'agenda': {
+                const maxEvts = w.density === 'compact' ? 2 : w.density === 'expanded' ? 6 : 4;
+                const shownEvts = nextCalendarEvents.slice(0, maxEvts);
+                return (
+                    <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 relative overflow-hidden group transition-all h-full flex flex-col cursor-pointer`} onClick={() => setView('planning')}>
+                        <div className="flex justify-between items-center mb-5 relative z-10">
+                            <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-wider">
+                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Clock size={18} strokeWidth={2}/></div>
+                                Agenda
+                            </h3>
+                            <button onClick={(e) => { e.stopPropagation(); setView('planning'); }} className="p-2 hover:bg-zinc-100 dark:bg-[#09090b] text-zinc-500 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all border border-zinc-200 dark:border-zinc-800">
+                                <ArrowRight size={16} />
+                            </button>
+                        </div>
+
+                        <div className="space-y-4 relative z-10 flex-1">
+                            {shownEvts.length === 0 ? (
+                                <div className="flex flex-col items-center justify-center py-10 opacity-40">
+                                    <div className="p-4 bg-zinc-100 dark:bg-zinc-900 rounded-full mb-3"><Clock size={28} /></div>
+                                    <p className="text-xs font-mono uppercase tracking-widest text-center">Calendrier vierge</p>
+                                </div>
+                            ) : (
+                                <div className="flex flex-col">
+                                    {(() => {
+                                        const evt = shownEvts[0];
+                                        const d = new Date(evt.start_time);
+                                        const dayLabel = getDayCounterLabel(evt.start_time);
+                                        return (
+                                            <div key={`${evt.type}-${evt.id}`} className="mb-4 relative overflow-hidden rounded-xl p-4 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 group/next transition-all hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer">
+                                                <div className="flex justify-between items-start mb-3 relative z-10">
+                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold uppercase tracking-wider">
+                                                        <span className="w-1.5 h-1.5 bg-current rounded-full"></span> Prochainement
+                                                    </span>
+                                                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded uppercase tracking-wider ${dayLabel.color}`}>{dayLabel.text}</span>
+                                                </div>
+
+                                                <div className="flex gap-4 items-center relative z-10">
+                                                    <div className="flex flex-col items-center justify-center w-14 h-14 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl shrink-0">
+                                                        <span className="text-[10px] font-mono uppercase leading-none opacity-75">{d.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '')}</span>
+                                                        <span className="text-xl font-bold font-mono leading-none mt-1">{d.getDate()}</span>
+                                                    </div>
+                                                    <div className="min-w-0 flex-1">
+                                                        <p className="text-base font-bold text-zinc-900 dark:text-white truncate tracking-tight">{evt.title}</p>
+                                                        <p className="text-[11px] font-mono uppercase mt-1 flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
+                                                            <Clock size={12} strokeWidth={2.5} />
+                                                            {evt.is_all_day ? 'Toute la journée' : d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                                                            {evt.is_todo && <CheckCircle2 size={12} className="text-zinc-400 ml-1"/>}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
+
+                                    {shownEvts.length > 1 && (
+                                        <div className="relative pl-5 space-y-2.5">
+                                            <div className="absolute left-[1.05rem] top-2 bottom-4 w-px bg-zinc-200 dark:bg-zinc-800"></div>
+                                            {shownEvts.slice(1).map((evt) => {
+                                                const d = new Date(evt.start_time);
+                                                const dayLabel = getDayCounterLabel(evt.start_time);
+                                                return (
+                                                    <div key={`${evt.type}-${evt.id}`} className="relative flex items-center gap-3 cursor-pointer group/item">
+                                                        <div className="absolute -left-[1.35rem] w-2.5 h-2.5 rounded-full bg-white dark:bg-[#111113] border-2 border-zinc-300 dark:border-zinc-700 group-hover/item:border-white transition-all"></div>
+                                                        <div className="flex flex-col items-center justify-center w-11 h-11 bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-300 rounded-lg border border-zinc-200 dark:border-zinc-800 shrink-0">
+                                                            <span className="text-[9px] font-mono uppercase leading-none text-zinc-500">{d.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '')}</span>
+                                                            <span className="text-base font-bold font-mono leading-none mt-0.5">{d.getDate()}</span>
+                                                        </div>
+                                                        <div className="min-w-0 flex-1 bg-zinc-50 dark:bg-[#09090b] p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 group-hover/item:border-zinc-400 dark:group-hover/item:border-zinc-600 transition-all">
+                                                            <div className="flex items-center justify-between gap-2 mb-0.5">
+                                                                <p className="text-sm font-semibold text-zinc-900 dark:text-white truncate">{evt.title}</p>
+                                                                <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase shrink-0 ${dayLabel.color}`}>{dayLabel.text}</span>
+                                                            </div>
+                                                            <p className="text-[10px] font-mono uppercase text-zinc-500 flex items-center gap-1">
+                                                                {evt.is_all_day ? 'Journée' : d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                                                                {evt.is_todo && <CheckCircle2 size={10} className="text-zinc-400"/>}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                );
+            }
+
+            case 'priorites': {
+                const maxTodos = w.density === 'compact' ? 4 : w.density === 'expanded' ? 10 : 6;
+                const displayedTodos = filteredActionTodos.slice(0, maxTodos);
+                return (
+                    <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col h-full transition-all`}>
+                        <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+                            <div className="flex items-center gap-2">
+                                <h3 className="text-xs font-bold text-zinc-900 dark:text-white flex items-center gap-2 uppercase tracking-[0.2em]">
+                                    <Target size={15} className="text-zinc-400" />
+                                    Action Requise
+                                </h3>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                    {enrichedTodos.length}
+                                </span>
+                                {overdueTodoCount > 0 && (
+                                    <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border border-rose-500/30 bg-rose-500/10 text-rose-500">
+                                        {overdueTodoCount} retard
+                                    </span>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setQuickModal('todo')}
+                                className="p-1.5 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
+                                title="Nouvelle tâche rapide"
+                            >
+                                <Plus size={14} />
+                            </button>
+                        </div>
+
+                        {/* Onglets Tout / Échéance / Prioritaires */}
+                        <div className="grid grid-cols-3 gap-1 bg-zinc-100 dark:bg-[#09090b] p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 font-mono text-[10px] mb-3">
+                            {[
+                                { id: 'all', label: `Tout (${enrichedTodos.length})` },
+                                { id: 'due', label: `Échéance (${dueTodoList.length})` },
+                                { id: 'high', label: `Urgent (${highTodoList.length})` },
+                            ].map(tab => (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    onClick={() => setActionTodoTab(tab.id)}
+                                    className={`py-1 px-1.5 rounded font-bold transition-colors truncate ${
+                                        actionTodoTab === tab.id
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    {tab.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        <div className="flex flex-col gap-2 flex-1">
+                            {displayedTodos.length === 0 ? (
+                                <div className="flex-1 flex flex-col items-center justify-center py-6 text-center gap-2">
+                                    <p className="text-xs font-mono text-zinc-500">
+                                        {actionTodoTab === 'due'
+                                            ? 'Aucune tâche en retard ni due aujourd’hui.'
+                                            : actionTodoTab === 'high'
+                                                ? 'Aucune tâche prioritaire en attente.'
+                                                : 'Rien d’urgent — tout est sous contrôle.'}
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => setQuickModal('todo')}
+                                        className="px-3 py-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:border-zinc-400"
+                                    >
+                                        + Ajouter une tâche
+                                    </button>
+                                </div>
+                            ) : (
+                                displayedTodos.map(t => (
+                                    <div
+                                        key={t.id}
+                                        className="group/task flex flex-col gap-2 p-3 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer"
+                                        onClick={() => toggleTodo(t.id)}
+                                    >
+                                        <div className="flex items-start gap-3">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); toggleTodo(t.id); }}
+                                                className="shrink-0 w-5 h-5 mt-0.5 rounded-full border border-zinc-300 dark:border-zinc-700 flex items-center justify-center group-hover/task:border-emerald-500 transition-all text-transparent group-hover/task:text-emerald-500"
+                                                title="Marquer comme terminée"
+                                            >
+                                                <Check size={11} strokeWidth={3} />
+                                            </button>
+                                            <div className="flex-1 min-w-0">
+                                                <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200 leading-snug line-clamp-2 block group-hover/task:text-zinc-900 dark:group-hover/task:text-white transition-colors">
+                                                    {t.text}
+                                                </span>
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[9px]">
+                                                    <span className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-500 flex items-center gap-1">
+                                                        {t.listMeta.isShared && <Users size={9} />}
+                                                        <span className="truncate max-w-[100px]">{t.listMeta.name}</span>
+                                                    </span>
+                                                    {t.isOverdue ? (
+                                                        <span className="px-1.5 py-0.5 rounded border border-rose-500/30 bg-rose-500/10 text-rose-500 font-bold uppercase">
+                                                            Retard {t.overdueDays}j
+                                                        </span>
+                                                    ) : t.isDueToday ? (
+                                                        <span className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 font-bold uppercase">
+                                                            Aujourd&apos;hui
+                                                        </span>
+                                                    ) : t.effectiveDueISO ? (
+                                                        <span className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                                            {t.effectiveDueISO.slice(5).split('-').reverse().join('/')}
+                                                        </span>
+                                                    ) : null}
+                                                    {t.isHigh && (
+                                                        <span className="px-1.5 py-0.5 rounded border border-rose-500/30 bg-rose-500/10 text-rose-500 font-bold uppercase">
+                                                            Prioritaire
+                                                        </span>
+                                                    )}
+                                                    {t.status === 'doing' && (
+                                                        <span className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 font-bold uppercase">
+                                                            En cours
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="flex items-center justify-end gap-1.5 pl-8 font-mono text-[10px]">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => postponeTodo(t, 1, e)}
+                                                className="px-2 py-0.5 rounded bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:border-zinc-400 transition-colors"
+                                                title={`Reporter au ${tomorrowISO.split('-').reverse().join('/')}`}
+                                            >
+                                                Demain
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={(e) => postponeTodo(t, 7, e)}
+                                                className="px-2 py-0.5 rounded bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:border-zinc-400 transition-colors"
+                                                title="Reporter à +7 jours"
+                                            >
+                                                +7j
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => setView('todo')}
+                            className="mt-4 flex items-center justify-center gap-2 w-full py-2.5 bg-zinc-50 dark:bg-[#09090b] hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-300 text-[10px] font-mono font-bold uppercase tracking-[0.2em] rounded-xl transition-all border border-zinc-200 dark:border-zinc-800"
+                        >
+                            Voir toutes les tâches
+                        </button>
+                    </div>
+                );
+            }
+
+            default:
+                return null;
+        }
+    };
 
     return (
         <div className="space-y-6 fade-in p-6 pb-24 md:pb-20 w-full transition-all duration-300">
@@ -855,15 +1944,86 @@ export default function Dashboard({ data, updateData, setView }) {
                 isPrivacyMode={isPrivacyMode}
             />
 
+            {isGridModalOpen && createPortal(
+                <div
+                    className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 fade-in"
+                    onClick={() => setIsGridModalOpen(false)}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-white dark:bg-[#111113] w-full max-w-4xl max-h-[90vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden"
+                    >
+                        <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white">
+                                    <LayoutGrid size={18} />
+                                </div>
+                                <div>
+                                    <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
+                                        Personnalisation de la grille Dashboard
+                                    </h3>
+                                    <p className="text-[11px] font-mono text-zinc-500">
+                                        Réorganisez l&apos;ordre, la largeur, la densité ou appliquez un préréglage
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIsGridModalOpen(false)}
+                                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+
+                        <div className="p-6 overflow-y-auto custom-scrollbar flex-1">
+                            <DashboardGridCustomizer layout={dashboardLayout} onChange={saveDashboardLayout} />
+                        </div>
+
+                        <div className="px-6 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex justify-end">
+                            <button
+                                type="button"
+                                onClick={() => setIsGridModalOpen(false)}
+                                className="px-5 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold uppercase"
+                            >
+                                Terminer
+                            </button>
+                        </div>
+                    </div>
+                </div>,
+                document.body
+            )}
+
             {/* HEADER */}
             <div className="flex flex-col lg:flex-row gap-6">
                 <div className="flex-1 bg-white dark:bg-[#111113] p-4 md:px-6 md:py-4 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col justify-center relative overflow-hidden">
                     <div className="grid grid-cols-1 md:grid-cols-3 items-center gap-3 relative z-10 w-full">
-                        <div className="flex justify-start">
+                        <div className="flex flex-wrap items-center justify-start gap-2">
                             <select value={dashboardFilter} onChange={(e) => setDashboardFilter(e.target.value)} className="px-3 py-1.5 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono font-semibold outline-none text-zinc-800 dark:text-zinc-200">
                                 <option value="total">GLOBAL</option>
                                 {accounts.filter(acc => !(data.profile?.settings?.hidden_accounts || []).includes(String(acc.id))).map(acc => <option key={acc.id} value={acc.id}>{acc.name}</option>)}
                             </select>
+                            <button
+                                type="button"
+                                onClick={() => setIsGridEditMode(p => !p)}
+                                className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono font-semibold flex items-center gap-1.5 transition-all ${
+                                    isGridEditMode
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                        : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400'
+                                }`}
+                                title="Réorganiser directement les blocs sur la grille"
+                            >
+                                <LayoutGrid size={14} />
+                                <span className="hidden sm:inline">{isGridEditMode ? 'Fin édition' : 'Éditer grille'}</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsGridModalOpen(true)}
+                                className="p-1.5 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white rounded-lg hover:border-zinc-400 transition-all"
+                                title="Préréglages et configuration avancée de la grille"
+                            >
+                                <Settings2 size={15} />
+                            </button>
                         </div>
                         <div className="text-center">
                             <p className="text-zinc-500 dark:text-zinc-400 text-xs font-mono uppercase tracking-[0.2em]">{todayDate}</p>
@@ -895,527 +2055,169 @@ export default function Dashboard({ data, updateData, setView }) {
                 </div>
             </div>
 
-            {/* METRICS ROW */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {showSolde && (
-                <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 relative overflow-hidden flex flex-col group h-full transition-all hover:border-zinc-400 dark:hover:border-zinc-700">
-                    <div className="relative z-10 flex justify-between items-start mb-8">
-                        <div className="p-3 bg-zinc-100 dark:bg-[#09090b] rounded-xl text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Wallet size={22}/></div>
-                        <button onClick={togglePrivacyMode} className="p-2 text-zinc-400 dark:text-zinc-600 hover:text-zinc-900 dark:hover:text-white transition-all">
-                            {isPrivacyMode ? <EyeOff size={20}/> : <Eye size={20}/>}
-                        </button>
-                    </div>
-                    <div className="relative z-10 mb-6">
-                        <h3 className="text-4xl md:text-5xl font-bold font-mono text-zinc-900 dark:text-white tracking-tight mb-2">{renderAmount(currentBalance)}</h3>
-                        <p className="text-[11px] font-mono text-zinc-500 uppercase tracking-widest text-center md:text-left">TRÉSORERIE {dashboardFilter === 'total' ? 'GLOBALE' : 'COMPTE'}</p>
-                        
-                        {!isPrivacyMode && (
-                            <div className="mt-4 inline-flex items-center gap-2 px-3 py-1 bg-zinc-100 dark:bg-[#09090b] rounded-lg border border-zinc-200 dark:border-zinc-800">
-                                <span className="text-[10px] font-mono text-zinc-500 uppercase">Fin de mois :</span>
-                                <span className={`text-xs font-mono font-bold ${balanceDiff >= 0 ? "text-emerald-500" : "text-rose-500"}`}>{renderAmount(projectedBalance)}</span>
-                            </div>
-                        )}
-                    </div>
-                    
-                    {/* LE NOUVEAU GRAPHIQUE PREMIUM */}
-                    <div className="w-full mt-auto bg-zinc-50 dark:bg-[#09090b] rounded-xl p-4 border border-zinc-200 dark:border-zinc-800 relative group/chart">
-                        <div className="flex justify-between items-center mb-3">
-                            <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-500">Passé (30J)</span>
-                            <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-900 dark:text-white bg-zinc-200 dark:bg-zinc-800 px-2 py-0.5 rounded">Aujourd'hui</span>
-                            <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-500 text-right">Prévu (+30J)</span>
-                        </div>
-                        <div className="h-20 w-full">
-                            <PremiumChart data={premiumData} height={80} />
-                        </div>
-                        {!isPrivacyMode && (
-                            <div className="absolute -top-3 right-4 opacity-0 group-hover/chart:opacity-100 transition-opacity duration-200 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold px-3 py-1.5 rounded-lg shadow-xl pointer-events-none z-20">
-                                Projection 30J : <span className={forecast30Days >= currentBalance ? 'text-emerald-400 dark:text-emerald-600' : 'text-rose-400 dark:text-rose-600'}>{renderAmount(forecast30Days)}</span>
-                            </div>
-                        )}
-                    </div>
+            {dashFeedback && (
+                <div className="px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-mono font-bold flex items-center gap-2">
+                    <CheckCircle2 size={14} /> {dashFeedback}
                 </div>
-                )}
-
-                {showOperations && (
-                <div className="lg:col-span-2 bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col group transition-all hover:border-zinc-400 dark:hover:border-zinc-700">
-                    <div className="flex items-center gap-3 mb-6">
-                        <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><Calendar size={18}/></div>
-                        <h3 className="text-base font-bold text-zinc-900 dark:text-white uppercase tracking-wider">Opérations à venir</h3>
-                    </div>
-                    <div className="flex-1 flex flex-col gap-3">
-                        {upcomingList.length === 0 ? (
-                            <div className="flex-1 flex items-center justify-center text-zinc-500 py-4 font-mono text-xs opacity-50 tracking-widest uppercase text-center">Tranquillité totale</div>
-                        ) : (
-                            upcomingList.map((e, idx) => {
-                                const impact = getFinancialImpact(e.data);
-                                const isNeutral = impact === 0;
-                                const isPositive = impact > 0;
-                                return (
-                                    <div key={idx} className="flex items-center justify-between p-4 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all duration-200">
-                                        <div className="flex items-center gap-4 overflow-hidden">
-                                            <div className="p-2.5 bg-white dark:bg-[#141416] rounded-lg text-zinc-500 dark:text-zinc-400 shrink-0 border border-zinc-200 dark:border-zinc-800">
-                                                {e.data.type === 'transfer' ? <ArrowRightLeft size={16}/> : e.type === 'scheduled' ? <Calendar size={16}/> : <TrendingUp size={16}/>}
-                                            </div>
-                                            <div className="min-w-0">
-                                                <p className="font-semibold text-zinc-900 dark:text-white text-sm truncate">{e.data.description}</p>
-                                                <div className="flex items-center gap-2 text-[10px] font-mono text-zinc-500 uppercase mt-0.5">
-                                                    <span>{e.date.toLocaleDateString()}</span>
-                                                    {e.type === 'recurring' && <span className="text-zinc-300">• RÉCURRENCE</span>}
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <span className={`font-mono font-bold text-sm shrink-0 pl-4 ${isNeutral ? 'text-zinc-400' : isPositive ? 'text-emerald-500' : 'text-rose-500'}`}>
-                                            {isNeutral ? 'TRANS.' : renderAmount(impact, true)}
-                                        </span>
-                                    </div>
-                                );
-                            })
-                        )}
-                    </div>
-                </div>
-                )}
-            </div>
-
-            {showTimeline && (
-                <DashboardCalendar
-                    data={data}
-                    filter={dashboardFilter}
-                    updateData={updateData}
-                    setView={setView}
-                    isPrivacyMode={isPrivacyMode}
-                />
             )}
 
-            {/* MAIN CONTENT */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {isLeftColumnVisible && (
-                <div className={`space-y-6 ${isRightColumnVisible ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
-                    
-                    {/* --- ZONE HABITUDES --- */}
-                    {showRoutines && habits.length > 0 && (
-                        <div className="bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 relative overflow-hidden">
-                            <div className="flex justify-between items-center mb-5 relative z-10">
-                                <h3 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-widest">
-                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Activity size={16} strokeWidth={2.5}/></div>
-                                    Routines
-                                </h3>
-                            </div>
-                            
-                            <div className="relative z-10">
-                                <HabitStrip
-                                    habits={habits}
-                                    updateHabit={updateHabit}
-                                    setView={setView}
-                                    globalStartDate={data.settings?.habitTrackerStartDate}
-                                />
-                            </div>
+            {/* BARRE D'ÉDITION EN DIRECT DE LA GRILLE */}
+            {isGridEditMode && (
+                <div className="p-4 rounded-2xl bg-white dark:bg-[#111113] border border-zinc-300 dark:border-zinc-700 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-mono font-bold text-zinc-900 dark:text-white uppercase tracking-wider">
+                            <GripVertical size={15} className="text-zinc-400" />
+                            Mode Édition de Grille — Glissez les widgets ou ajustez largeur &amp; densité
                         </div>
-                    )}
-
-                    {/* --- ZONE NOTES ÉPINGLÉES / BLOC-NOTES --- */}
-                    {showNotes && hasNotesContent && (
-                    <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-2.5">
-                                <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
-                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><StickyNote size={18}/></div>
-                                    {pinnedNotes.length > 0 ? 'Notes Épinglées' : 'Bloc-notes'}
-                                </h3>
-                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                                    {pinnedNotes.length > 0 ? `${pinnedNotes.length} épinglée${pinnedNotes.length > 1 ? 's' : ''}` : `${ownNotes.length} note${ownNotes.length > 1 ? 's' : ''}`}
-                                </span>
-                            </div>
+                        <div className="flex items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => setView('notes')}
-                                className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
+                                onClick={() => setIsGridModalOpen(true)}
+                                className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono font-bold uppercase text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 flex items-center gap-1.5"
                             >
-                                Ouvrir Bloc-notes
+                                <Sparkles size={12} /> Préréglages &amp; Vue liste
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsGridEditMode(false)}
+                                className="px-3.5 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold uppercase"
+                            >
+                                Terminer
                             </button>
                         </div>
-
-                        {dashboardNotes.length > 0 && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                                {dashboardNotes.map(n => {
-                                    const accent = DASH_NOTE_COLORS[n.color] || DASH_NOTE_COLORS['bg-gray-100'];
-                                    const linkedProj = visibleProjects.find(p => String(p.id) === String(n.linkedProjectId));
-                                    const lines = (n.content || '').split('\n');
-                                    const checklistRows = lines
-                                        .map((line, idx) => {
-                                            const m = line.match(/^(\s*(?:[-*]\s+)?)\[( |x|X)\]\s+(.*)$/);
-                                            return m ? { idx, checked: m[2].toLowerCase() === 'x', text: m[3] } : null;
-                                        })
-                                        .filter(Boolean);
-
-                                    return (
-                                        <div
-                                            key={n.id}
-                                            onClick={() => openNoteInModule(n.id)}
-                                            className={`p-4 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 border-l-4 ${accent.leftBorder} hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer group flex flex-col justify-between gap-3`}
-                                        >
-                                            <div>
-                                                <div className="flex items-start justify-between gap-2 mb-2">
-                                                    <div className="flex items-center gap-2 min-w-0">
-                                                        <span className={`w-2 h-2 rounded-full ${accent.dot} shrink-0`} />
-                                                        <h4 className="font-bold text-sm text-zinc-900 dark:text-white truncate">{n.title || 'Note sans titre'}</h4>
-                                                    </div>
-                                                    <div className="flex items-center gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                                        <button
-                                                            type="button"
-                                                            onClick={(e) => copyDashNote(n, e)}
-                                                            className="p-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-                                                            title="Copier le contenu"
-                                                        >
-                                                            {copiedDashNoteId === n.id ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={(e) => toggleDashNotePin(n, e)}
-                                                            className={`p-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] ${n.isPinned ? 'text-zinc-900 dark:text-white' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'}`}
-                                                            title={n.isPinned ? 'Détacher' : 'Épingler'}
-                                                        >
-                                                            <Pin size={12} className={n.isPinned ? 'fill-current' : ''} />
-                                                        </button>
-                                                    </div>
-                                                </div>
-
-                                                {checklistRows.length > 0 ? (
-                                                    <div className="space-y-1">
-                                                        {checklistRows.slice(0, 4).map(row => (
-                                                            <div
-                                                                key={row.idx}
-                                                                onClick={(e) => togglePinnedNoteChecklist(n, row.idx, e)}
-                                                                className="flex items-start gap-2 text-xs hover:bg-zinc-200/50 dark:hover:bg-zinc-900 px-1 -mx-1 py-0.5 rounded"
-                                                            >
-                                                                {row.checked ? <CheckSquare size={13} className="text-emerald-500 shrink-0 mt-0.5" /> : <Square size={13} className="text-zinc-400 shrink-0 mt-0.5" />}
-                                                                <span className={`truncate ${row.checked ? 'line-through text-zinc-400' : 'text-zinc-700 dark:text-zinc-300'}`}>{row.text}</span>
-                                                            </div>
-                                                        ))}
-                                                        {checklistRows.length > 4 && (
-                                                            <p className="text-[10px] font-mono text-zinc-400">+ {checklistRows.length - 4} autre(s)</p>
-                                                        )}
-                                                    </div>
-                                                ) : (
-                                                    <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-3 whitespace-pre-wrap">
-                                                        {n.content || 'Note sans texte.'}
-                                                    </p>
-                                                )}
-                                            </div>
-
-                                            {linkedProj && (
-                                                <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80 flex items-center gap-1.5 text-[10px] font-mono text-zinc-500">
-                                                    <LinkIcon size={10} className="shrink-0" />
-                                                    <span className="truncate">{linkedProj.title}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )}
-
-                        {Boolean((data.mainNote || '').trim()) && (
-                            <div
-                                onClick={() => setView('notes')}
-                                className="px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer flex items-center justify-between gap-3 transition-colors"
-                            >
-                                <div className="flex items-center gap-2 min-w-0">
-                                    <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 shrink-0">
-                                        Brouillon
-                                    </span>
-                                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate">
-                                        {(data.mainNote || '').replace(/\s+/g, ' ').trim()}
-                                    </p>
-                                </div>
-                                <ArrowRight size={13} className="text-zinc-400 shrink-0" />
-                            </div>
-                        )}
                     </div>
-                    )}
 
-                    {/* --- ZONE PROJETS ACTIFS --- */}
-                    {showProjets && activeProjects.length > 0 && (
-                    <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
-                            <div className="flex items-center gap-2.5">
-                                <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
-                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><FolderKanban size={18}/></div>
-                                    Projets Actifs
-                                </h3>
-                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                                    {allActiveProjects.length} en cours
-                                </span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <button onClick={() => setView('projects')} className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider">
-                                    Tous les projets
+                    {hiddenGridWidgets.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-200 dark:border-zinc-800 font-mono text-[10px]">
+                            <span className="text-zinc-500 uppercase mr-1">Masqués :</span>
+                            {hiddenGridWidgets.map(hw => (
+                                <button
+                                    key={hw.id}
+                                    type="button"
+                                    onClick={() => updateGridWidgetProp(hw.id, { visible: true })}
+                                    className="px-2.5 py-1 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090b] text-zinc-600 dark:text-zinc-300 hover:border-zinc-500 hover:text-zinc-900 dark:hover:text-white flex items-center gap-1"
+                                >
+                                    <Plus size={11} /> {WIDGET_DEF_MAP[hw.id]?.label}
                                 </button>
-                                <button onClick={handleAutoFocus} className="px-3.5 py-1.5 bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] rounded-lg text-[10px] font-mono font-bold uppercase tracking-widest active:scale-95 transition-all">
-                                    FOCUS
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="space-y-3">
-                            {activeProjects.map(p => {
-                                const isOwner = !p.user_id || !currentUserId || p.user_id === currentUserId;
-                                const sharesCount = projectShares.filter(s => String(s.project_id) === String(p.id)).length;
-                                const cost = parseFloat(p.cost || 0);
-                                const hasAccAccess = p.linkedAccountId
-                                    ? accounts.some(a => String(a.id) === String(p.linkedAccountId))
-                                    : isOwner;
-
-                                let budgetAvailable = 0;
-                                if (hasAccAccess) {
-                                    budgetAvailable = p.linkedAccountId ? getAccountBalanceForProject(p.linkedAccountId) : Math.max(0, availableForProjectsGlobal);
-                                }
-                                const fundingPercentage = cost > 0 && hasAccAccess ? Math.min(100, (Math.max(0, budgetAvailable) / cost) * 100) : 0;
-                                const isFunded = hasAccAccess && budgetAvailable >= cost;
-                                const safeProgress = Math.min(100, Math.max(0, p.progress || 0));
-                                const safeFunding = Math.min(100, Math.max(0, fundingPercentage));
-                                const globalScore = cost > 0 && hasAccAccess ? (safeProgress + safeFunding) / 2 : safeProgress;
-                                const nextAction = getNextProjectAction(p);
-
-                                let deadlineTag = null;
-                                if (p.deadline) {
-                                    const d = new Date(`${p.deadline}T00:00:00`);
-                                    const todayZero = new Date();
-                                    todayZero.setHours(0, 0, 0, 0);
-                                    if (!Number.isNaN(d.getTime())) {
-                                        const diff = Math.round((d - todayZero) / 86400000);
-                                        if (diff < 0) deadlineTag = { text: `RETARD ${Math.abs(diff)}J`, cls: 'text-rose-500 border-rose-500/30 bg-rose-500/10' };
-                                        else if (diff === 0) deadlineTag = { text: "AUJOURD'HUI", cls: 'text-rose-500 border-rose-500/30 bg-rose-500/10' };
-                                        else if (diff <= 7) deadlineTag = { text: `J-${diff}`, cls: 'text-amber-500 border-amber-500/30 bg-amber-500/10' };
-                                    }
-                                }
-
-                                let totalSteps = 0;
-                                let doneSteps = 0;
-                                (p.objectives || []).forEach(o => {
-                                    if (o.subObjectives && o.subObjectives.length > 0) {
-                                        totalSteps += o.subObjectives.length;
-                                        doneSteps += o.subObjectives.filter(s => s.completed).length;
-                                    } else {
-                                        totalSteps += 1;
-                                        if (o.completed) doneSteps += 1;
-                                    }
-                                });
-
-                                return (
-                                    <div key={p.id} className="bg-zinc-50 dark:bg-[#09090b] p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer group" onClick={() => setView('projects')}>
-                                        <div className="flex items-start justify-between gap-3 mb-3.5">
-                                            <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                                                <div className="relative w-12 h-12 shrink-0">
-                                                    <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
-                                                        <path className="text-zinc-200 dark:text-zinc-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
-                                                        <path className={`transition-all duration-700 ${globalScore >= 100 ? 'text-emerald-500' : 'text-zinc-900 dark:text-white'}`} strokeDasharray={`${globalScore}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                                                    </svg>
-                                                    <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono font-bold dark:text-white">{Math.round(globalScore)}%</span>
-                                                </div>
-
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex flex-wrap items-center gap-1.5">
-                                                        <h4 className="font-bold text-zinc-900 dark:text-white text-sm truncate">{p.title}</h4>
-                                                        {!isOwner ? (
-                                                            <span className="text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 flex items-center gap-1">
-                                                                <Users size={9} /> Invité
-                                                            </span>
-                                                        ) : sharesCount > 0 && (
-                                                            <span className="text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500 flex items-center gap-1">
-                                                                <Users size={9} /> Partagé ({sharesCount})
-                                                            </span>
-                                                        )}
-                                                        {deadlineTag && (
-                                                            <span className={`text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border ${deadlineTag.cls}`}>
-                                                                {deadlineTag.text}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <p className="text-xs text-zinc-500 truncate mt-0.5">{p.description || 'Aucun descriptif'}</p>
-                                                </div>
-                                            </div>
-
-                                            <button
-                                                type="button"
-                                                onClick={(e) => { e.stopPropagation(); setFocusedProjectId(p.id); }}
-                                                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-400 hover:text-zinc-900 dark:hover:text-white opacity-70 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                                                title="Mode Focus sur ce projet"
-                                            >
-                                                <Maximize2 size={13} />
-                                            </button>
-                                        </div>
-
-                                        {nextAction && (
-                                            <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 flex items-center gap-2 text-xs">
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => completeNextProjectStep(p, nextAction, e)}
-                                                    className="w-4 h-4 rounded border border-zinc-400 dark:border-zinc-600 hover:border-emerald-500 flex items-center justify-center shrink-0"
-                                                    title="Valider cette prochaine étape"
-                                                />
-                                                <span className="text-[9px] font-mono uppercase text-zinc-400 shrink-0">Suivant :</span>
-                                                <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">{nextAction.item.title}</span>
-                                            </div>
-                                        )}
-
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                            <div className="space-y-1">
-                                                <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                    <span className="flex items-center gap-1"><List size={10}/> Étapes ({doneSteps}/{totalSteps})</span>
-                                                    <span className="dark:text-white font-bold">{Math.round(safeProgress)}%</span>
-                                                </div>
-                                                <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                    <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-500" style={{ width: `${safeProgress}%` }} />
-                                                </div>
-                                            </div>
-                                            {cost > 0 && hasAccAccess && (
-                                                <div className="space-y-1">
-                                                    <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                        <span className="flex items-center gap-1"><Euro size={10}/> Budget</span>
-                                                        <span className={isFunded ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
-                                                            {isPrivacyMode ? '•••' : `${Math.round(safeFunding)}%`}
-                                                        </span>
-                                                    </div>
-                                                    <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                        <div className={`h-full rounded-full transition-all duration-500 ${isFunded ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${isPrivacyMode ? 0 : safeFunding}%` }} />
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                    )}
-                </div>
-                )}
-
-                {/* COLONNE DROITE */}
-                {isRightColumnVisible && (
-                <div className={`space-y-6 ${isLeftColumnVisible ? 'lg:col-span-4' : 'lg:col-span-12'}`}>
-                    {showAgenda && (
-                    <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 relative overflow-hidden group transition-all" onClick={() => setView('planning')}>
-                        <div className="flex justify-between items-center mb-6 relative z-10">
-                            <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-wider">
-                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Clock size={18} strokeWidth={2}/></div>
-                                Agenda
-                            </h3>
-                            <button onClick={(e) => { e.stopPropagation(); setView('planning'); }} className="p-2 hover:bg-zinc-100 dark:bg-[#09090b] text-zinc-500 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all border border-zinc-200 dark:border-zinc-800">
-                                <ArrowRight size={16} />
-                            </button>
-                        </div>
-
-                        <div className="space-y-5 relative z-10">
-                            {nextCalendarEvents.length === 0 ? (
-                                <div className="flex flex-col items-center justify-center py-10 opacity-40">
-                                    <div className="p-4 bg-zinc-100 dark:bg-zinc-900 rounded-full mb-3"><Clock size={28} /></div>
-                                    <p className="text-xs font-mono uppercase tracking-widest text-center">Calendrier vierge</p>
-                                </div>
-                            ) : (
-                                <div className="flex flex-col">
-                                    {/* PREMIER EVENEMENT (PROCHAIN) */}
-                                    {nextCalendarEvents.length > 0 && (() => {
-                                        const evt = nextCalendarEvents[0];
-                                        const d = new Date(evt.start_time);
-                                        const dayLabel = getDayCounterLabel(evt.start_time);
-                                        return (
-                                            <div key={`${evt.type}-${evt.id}`} className="mb-5 relative overflow-hidden rounded-xl p-4 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 group/next transition-all hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer">
-                                                <div className="flex justify-between items-start mb-3.5 relative z-10">
-                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold uppercase tracking-wider">
-                                                        <span className="w-1.5 h-1.5 bg-current rounded-full"></span> Prochainement
-                                                    </span>
-                                                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded uppercase tracking-wider ${dayLabel.color}`}>{dayLabel.text}</span>
-                                                </div>
-
-                                                <div className="flex gap-4 items-center relative z-10">
-                                                    <div className="flex flex-col items-center justify-center w-14 h-14 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-xl shrink-0">
-                                                        <span className="text-[10px] font-mono uppercase leading-none opacity-75">{d.toLocaleDateString('fr-FR', {weekday: 'short'}).replace('.', '')}</span>
-                                                        <span className="text-xl font-bold font-mono leading-none mt-1">{d.getDate()}</span>
-                                                    </div>
-                                                    <div className="min-w-0 flex-1">
-                                                        <p className="text-base font-bold text-zinc-900 dark:text-white truncate tracking-tight">{evt.title}</p>
-                                                        <p className="text-[11px] font-mono uppercase mt-1 flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
-                                                            <Clock size={12} strokeWidth={2.5} />
-                                                            {evt.is_all_day ? "Toute la journée" : d.toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'})}
-                                                            {evt.is_todo && <CheckCircle2 size={12} className="text-zinc-400 ml-1"/>}
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        );
-                                    })()}
-
-                                    {/* AUTRES EVENEMENTS */}
-                                    {nextCalendarEvents.length > 1 && (
-                                        <div className="relative pl-5 space-y-3">
-                                            <div className="absolute left-[1.05rem] top-2 bottom-4 w-px bg-zinc-200 dark:bg-zinc-800"></div>
-                                            {nextCalendarEvents.slice(1).map((evt, index) => {
-                                                const d = new Date(evt.start_time);
-                                                const dayLabel = getDayCounterLabel(evt.start_time);
-                                                return (
-                                                    <div key={`${evt.type}-${evt.id}`} className="relative flex items-center gap-3 cursor-pointer group/item">
-                                                        <div className="absolute -left-[1.35rem] w-2.5 h-2.5 rounded-full bg-white dark:bg-[#111113] border-2 border-zinc-300 dark:border-zinc-700 group-hover/item:border-white transition-all"></div>
-                                                        
-                                                        <div className="flex flex-col items-center justify-center w-11 h-11 bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-300 rounded-lg border border-zinc-200 dark:border-zinc-800 shrink-0">
-                                                            <span className="text-[9px] font-mono uppercase leading-none text-zinc-500">{d.toLocaleDateString('fr-FR', {weekday: 'short'}).replace('.', '')}</span>
-                                                            <span className="text-base font-bold font-mono leading-none mt-0.5">{d.getDate()}</span>
-                                                        </div>
-                                                        <div className="min-w-0 flex-1 bg-zinc-50 dark:bg-[#09090b] p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 group-hover/item:border-zinc-400 dark:group-hover/item:border-zinc-600 transition-all">
-                                                            <div className="flex items-center justify-between gap-2 mb-0.5">
-                                                                <p className="text-sm font-semibold text-zinc-900 dark:text-white truncate">{evt.title}</p>
-                                                                <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase shrink-0 ${dayLabel.color}`}>{dayLabel.text}</span>
-                                                            </div>
-                                                            <p className="text-[10px] font-mono uppercase text-zinc-500 flex items-center gap-1">
-                                                                {evt.is_all_day ? "Journée" : d.toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'})}
-                                                                {evt.is_todo && <CheckCircle2 size={10} className="text-zinc-400"/>}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                    )}
-
-                    {showPriorites && urgentTodos.length > 0 && (
-                    <div className="bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col group transition-all">
-                        <div className="flex justify-between items-center mb-5">
-                            <h3 className="text-xs font-bold text-zinc-900 dark:text-white flex items-center gap-2 uppercase tracking-[0.2em]">
-                                <Target size={15} className="text-zinc-400" />
-                                Action Requise
-                            </h3>
-                            <span className="text-[10px] font-mono text-zinc-500 tracking-wider">{urgentTodos.length} TÂCHE{urgentTodos.length > 1 ? 'S' : ''}</span>
-                        </div>
-                        <div className="flex flex-col gap-2">
-                            {urgentTodos.map(t => (
-                                <div key={t.id} className="group/task flex items-start gap-3.5 p-3 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 transition-all cursor-pointer" onClick={() => toggleTodo(t.id)}>
-                                    <button className="shrink-0 w-5 h-5 mt-0.5 rounded-full border border-zinc-300 dark:border-zinc-700 flex items-center justify-center group-hover/task:border-zinc-900 dark:group-hover/task:border-white transition-all text-transparent group-hover/task:text-zinc-900 dark:group-hover/task:text-white">
-                                        <Check size={11} strokeWidth={3} />
-                                    </button>
-                                    <div className="flex-1 min-w-0">
-                                        <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300 leading-snug truncate block group-hover/task:text-zinc-900 dark:group-hover/task:text-white transition-colors">{t.text}</span>
-                                        {t.priority === 'high' && (
-                                            <div className="mt-1.5 flex items-center">
-                                                <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-400 border border-zinc-700 px-1.5 py-0.2 rounded">Prioritaire</span>
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
                             ))}
                         </div>
-                        <button onClick={() => setView('todo')} className="mt-5 flex items-center justify-center gap-2 w-full py-3 bg-zinc-50 dark:bg-[#09090b] hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-300 text-[10px] font-mono font-bold uppercase tracking-[0.2em] rounded-xl transition-all border border-zinc-200 dark:border-zinc-800">
-                            Voir toutes les tâches
-                        </button>
-                    </div>
                     )}
                 </div>
-                )}
-            </div>
+            )}
+
+            {/* GRILLE PERSONNALISABLE 12 COLONNES */}
+            {visibleGridWidgets.length === 0 ? (
+                <div className="p-12 rounded-2xl bg-white dark:bg-[#111113] border border-dashed border-zinc-300 dark:border-zinc-800 text-center space-y-3">
+                    <p className="text-sm font-mono text-zinc-500">Aucun widget affiché sur le Tableau de bord.</p>
+                    <button
+                        type="button"
+                        onClick={() => setIsGridModalOpen(true)}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold uppercase"
+                    >
+                        Configurer la grille
+                    </button>
+                </div>
+            ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6 items-stretch">
+                    {visibleGridWidgets.map((w, vIdx) => {
+                        const def = WIDGET_DEF_MAP[w.id];
+                        if (!def) return null;
+                        const spanCls = COL_SPAN_CLASSES[w.span] || COL_SPAN_CLASSES[def.defaultSpan];
+                        const isDragging = draggedWidgetId === w.id;
+                        const isDropOver = dragOverWidgetId === w.id && draggedWidgetId !== w.id;
+
+                        return (
+                            <div
+                                key={w.id}
+                                draggable={isGridEditMode}
+                                onDragStart={isGridEditMode ? (e) => {
+                                    setDraggedWidgetId(w.id);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                } : undefined}
+                                onDragOver={isGridEditMode ? (e) => {
+                                    e.preventDefault();
+                                    if (dragOverWidgetId !== w.id) setDragOverWidgetId(w.id);
+                                } : undefined}
+                                onDrop={isGridEditMode ? (e) => {
+                                    e.preventDefault();
+                                    dropGridWidget(w.id);
+                                } : undefined}
+                                onDragEnd={isGridEditMode ? () => {
+                                    setDraggedWidgetId(null);
+                                    setDragOverWidgetId(null);
+                                } : undefined}
+                                className={`${spanCls} relative flex flex-col transition-all ${
+                                    isDragging ? 'opacity-50 scale-[0.99]' : ''
+                                } ${isDropOver ? 'ring-2 ring-zinc-900 dark:ring-white rounded-2xl' : ''}`}
+                            >
+                                {isGridEditMode && (
+                                    <div className="mb-2 px-3 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-950 text-white border border-zinc-700 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <GripVertical size={14} className="text-zinc-400 cursor-grab shrink-0" />
+                                            <span className="font-bold uppercase tracking-wider truncate">{def.label}</span>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                disabled={vIdx === 0}
+                                                onClick={() => moveGridWidget(w.id, -1)}
+                                                className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 disabled:opacity-30"
+                                                title="Déplacer avant"
+                                            >
+                                                <ChevronUp size={12} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={vIdx === visibleGridWidgets.length - 1}
+                                                onClick={() => moveGridWidget(w.id, 1)}
+                                                className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 disabled:opacity-30"
+                                                title="Déplacer après"
+                                            >
+                                                <ChevronDown size={12} />
+                                            </button>
+                                            <div className="flex items-center bg-zinc-800 rounded p-0.5 gap-0.5">
+                                                {def.allowedSpans.map(sp => (
+                                                    <button
+                                                        key={sp}
+                                                        type="button"
+                                                        onClick={() => updateGridWidgetProp(w.id, { span: sp })}
+                                                        className={`px-1.5 py-0.5 rounded font-bold ${w.span === sp ? 'bg-white text-[#09090b]' : 'text-zinc-400 hover:text-white'}`}
+                                                    >
+                                                        {SPAN_LABELS[sp]}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const order = ['compact', 'standard', 'expanded'];
+                                                    const next = order[(order.indexOf(w.density) + 1) % order.length];
+                                                    updateGridWidgetProp(w.id, { density: next });
+                                                }}
+                                                className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 uppercase"
+                                                title="Changer la densité"
+                                            >
+                                                {w.density === 'compact' ? 'Compact' : w.density === 'expanded' ? 'Étendu' : 'Std'}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => updateGridWidgetProp(w.id, { visible: false })}
+                                                className="p-1 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500 hover:text-white"
+                                                title="Masquer ce widget"
+                                            >
+                                                <EyeOff size={12} />
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                                <div className="flex-1">
+                                    {renderWidgetBody(w)}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
         </div>
     );
 }
