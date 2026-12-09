@@ -83,7 +83,8 @@ export function getRootFolder(folderId, folders = []) {
 
 /**
  * Vérifie qu'un dossier ou document appartient à une arborescence complète jusqu'à un Carnet racine
- * existant (`!parent_id`) ET que l'utilisateur en est propriétaire ou invité via `journal_shares`.
+ * existant (`!parent_id`) ET que ce Carnet racine accorde l'accès (propriétaire ou partage `journal_shares`).
+ * Empêche un invité retiré (ou ayant quitté) de conserver l'accès via un sous-dossier qu'il aurait créé.
  */
 export function hasJournalAccess(item, foldersList = [], sharesList = [], ownerId = null, cleanEmail = '') {
     if (!item || !Array.isArray(foldersList) || foldersList.length === 0) return false;
@@ -104,19 +105,14 @@ export function hasJournalAccess(item, foldersList = [], sharesList = [], ownerI
     );
 
     const visited = new Set();
-    let hasPermission = false;
 
     while (curr) {
         const currIdStr = String(curr.id);
         if (visited.has(currIdStr)) return false;
         visited.add(currIdStr);
 
-        if ((ownerId && curr.user_id === ownerId) || sharedFolderIds.has(currIdStr)) {
-            hasPermission = true;
-        }
-
         if (curr.parent_id === null || curr.parent_id === undefined || curr.parent_id === '') {
-            return hasPermission;
+            return Boolean((ownerId && curr.user_id === ownerId) || sharedFolderIds.has(currIdStr));
         }
 
         curr = folderMap.get(String(curr.parent_id));

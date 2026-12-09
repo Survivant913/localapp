@@ -13,6 +13,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [prospectionBoards, setProspectionBoards] = useState([]);
     const [prospectionShares, setProspectionShares] = useState([]);
+    const [liveJournalState, setLiveJournalState] = useState(null); // { folders, pages, shares } rafraîchi à l'ouverture
     const inputRef = useRef(null);
     const itemRefs = useRef([]);
 
@@ -27,34 +28,56 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         }
     }, [isOpen]);
 
-    // Chargement frais + synchro temps réel du Démarchage tant que la recherche est ouverte
+    // Chargement frais + synchro temps réel du Démarchage et du Carnet tant que la recherche est ouverte
     useEffect(() => {
-        if (!isOpen || !myId) return;
+        if (!isOpen || !myId) {
+            setLiveJournalState(null);
+            return;
+        }
         let cancelled = false;
 
-        const fetchProspection = async () => {
+        const fetchLiveModules = async () => {
             try {
-                const [boardsRes, sharesRes] = await Promise.all([
+                const [boardsRes, sharesRes, jFoldersRes, jPagesRes, jSharesRes] = await Promise.all([
                     supabase.from('prospection_boards').select('*').order('updated_at', { ascending: false }),
                     supabase.from('prospection_shares').select('*'),
+                    supabase.from('journal_folders').select('*'),
+                    supabase.from('journal_pages').select('*'),
+                    supabase.from('journal_shares').select('*'),
                 ]);
                 if (cancelled) return;
                 if (boardsRes.data) setProspectionBoards(boardsRes.data);
                 if (sharesRes.data) setProspectionShares(sharesRes.data);
+                if (jFoldersRes.data && jPagesRes.data && jSharesRes.data) {
+                    setLiveJournalState({
+                        folders: jFoldersRes.data,
+                        pages: jPagesRes.data,
+                        shares: jSharesRes.data,
+                    });
+                }
             } catch (err) {
-                console.error('Erreur chargement Démarchage GlobalSearch:', err);
+                console.error('Erreur chargement live GlobalSearch:', err);
             }
         };
 
-        fetchProspection();
+        fetchLiveModules();
 
         const ch = supabase
-            .channel(`global-search-prospection-${myId}`)
+            .channel(`global-search-live-${myId}`)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'prospection_boards' }, () => {
-                fetchProspection();
+                fetchLiveModules();
             })
             .on('postgres_changes', { event: '*', schema: 'public', table: 'prospection_shares' }, () => {
-                fetchProspection();
+                fetchLiveModules();
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_shares' }, () => {
+                fetchLiveModules();
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_folders' }, () => {
+                fetchLiveModules();
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'journal_pages' }, () => {
+                fetchLiveModules();
             })
             .subscribe();
 
@@ -98,8 +121,9 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         // 2. Projets (avec vérification stricte propriétaire ou partagé)
         const myEmail = data?.profile?.email?.trim().toLowerCase();
         const myId = data?.profile?.id;
-        const journalFolders = data?.journal_folders || [];
-        const journalShares = data?.journal_shares || [];
+        const journalFolders = liveJournalState ? liveJournalState.folders : (data?.journal_folders || []);
+        const journalPages = liveJournalState ? liveJournalState.pages : (data?.journal_pages || []);
+        const journalShares = liveJournalState ? liveJournalState.shares : (data?.journal_shares || []);
         const myProjectShares = new Set((data?.project_shares || [])
             .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
             .map(s => String(s.project_id)));
@@ -171,7 +195,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
 
         // 3c. Carnet (Pages - exclut les documents dont le carnet parent est supprimé ou orphelin)
-        (data.journal_pages || []).forEach(p => {
+        journalPages.forEach(p => {
             if (!checkJournalItemAccess(p, journalFolders, journalShares, myId, myEmail)) return;
             if (p.title?.toLowerCase().includes(q) || p.content?.toLowerCase().includes(q)) {
                 res.push({
@@ -339,7 +363,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // Tri par pertinence (score)
         return res.sort((a, b) => b.score - a.score).slice(0, 12);
-    }, [query, data, prospectionBoards, prospectionShares, myId, myEmail]);
+    }, [query, data, prospectionBoards, prospectionShares, liveJournalState, myId, myEmail]);
 
     const safeSelectedIndex = results.length === 0
         ? -1

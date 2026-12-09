@@ -556,6 +556,16 @@ export default function App() {
                     journal_shares: (prev.journal_shares || []).filter(s => !delFolderSet.has(String(s.folder_id))),
                     journal_favorites: (prev.journal_favorites || []).filter(fav => !delPageSet.has(String(fav.page_id))),
                 }));
+            } else if (payload?.kind === 'share_removed' && (payload?.removedShareId || (payload?.folderId && payload?.removedEmail))) {
+                const targetEmailLower = String(payload.removedEmail || '').trim().toLowerCase();
+                setData(prev => ({
+                    ...prev,
+                    journal_shares: (prev.journal_shares || []).filter(
+                        s =>
+                            String(s.id) !== String(payload.removedShareId) &&
+                            !(targetEmailLower && String(s.folder_id) === String(payload.folderId) && s.user_email?.trim().toLowerCase() === targetEmailLower)
+                    ),
+                }));
             }
             resyncJournalState();
         })

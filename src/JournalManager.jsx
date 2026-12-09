@@ -726,8 +726,20 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                 await onJournalSync?.({ kind: 'page_deleted', pageId: id, deletedPageIds: [id] });
                 await resyncJournal?.();
             } else if (isLeavingShare) {
-                const { error } = await supabase.from('journal_shares').delete().eq('id', shareToRemove.id);
+                const { data: deletedShares, error } = await supabase
+                    .from('journal_shares')
+                    .delete()
+                    .eq('folder_id', id)
+                    .ilike('user_email', cleanEmail)
+                    .select('id');
                 if (error) throw error;
+                if (!deletedShares || deletedShares.length === 0) {
+                    const { error: fallbackErr } = await supabase
+                        .from('journal_shares')
+                        .delete()
+                        .eq('id', shareToRemove.id);
+                    if (fallbackErr) throw fallbackErr;
+                }
                 const ids = getDescendantFolderIds(id, allFolders);
                 const idSet = new Set(ids.map(String));
                 if (dirtyPageRef.current && idSet.has(String(dirtyPageRef.current.folderId))) {
@@ -738,14 +750,18 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                 setAllPages(prev => prev.filter(p => !idSet.has(String(p.folder_id))));
                 patchGlobalJournal(prev => ({
                     ...prev,
-                    journal_shares: (prev.journal_shares || []).filter(s => String(s.id) !== String(shareToRemove.id)),
+                    journal_shares: (prev.journal_shares || []).filter(
+                        s =>
+                            String(s.id) !== String(shareToRemove.id) &&
+                            !(String(s.folder_id) === String(id) && s.user_email?.trim().toLowerCase() === cleanEmail)
+                    ),
                 }));
                 if (String(activeNotebookId) === String(id) || (currentFolderId && idSet.has(String(currentFolderId)))) {
                     setActiveNotebookId(null);
                     setCurrentFolderId(null);
                     setActivePageId(null);
                 }
-                await onJournalSync?.({ kind: 'share_left', folderId: id });
+                await onJournalSync?.({ kind: 'share_left', folderId: id, removedShareId: shareToRemove.id, removedEmail: cleanEmail });
                 await resyncJournal?.();
             } else {
                 // Annuler immédiatement toute sauvegarde différée en cours dans ce dossier ou ses sous-dossiers
@@ -885,10 +901,18 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                 .insert([{ folder_id: shareModalFolder.id, user_email: email }])
                 .select();
             if (error) throw error;
-            if (created && created.length > 0) setFolderShares(prev => [...prev, created[0]]);
+            if (created && created.length > 0) {
+                setFolderShares(prev => [...prev, created[0]]);
+                patchGlobalJournal(prev => ({
+                    ...prev,
+                    journal_shares: (prev.journal_shares || []).some(s => String(s.id) === String(created[0].id))
+                        ? prev.journal_shares
+                        : [...(prev.journal_shares || []), created[0]],
+                }));
+            }
             setShareEmailInput('');
-            onJournalSync?.({ kind: 'share_added', folderId: shareModalFolder.id });
-            resyncJournal?.();
+            await onJournalSync?.({ kind: 'share_added', folderId: shareModalFolder.id });
+            await resyncJournal?.();
         } catch (err) {
             console.error('Erreur partage:', err);
             alert('Erreur lors du partage : ' + (err.message || 'Vérifiez vos permissions.'));
@@ -899,12 +923,22 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
 
     const removeShare = async (shareId) => {
         setIsSharing(true);
+        const removedShareObj = folderShares.find(s => String(s.id) === String(shareId));
         try {
             const { error } = await supabase.from('journal_shares').delete().eq('id', shareId);
             if (error) throw error;
-            setFolderShares(prev => prev.filter(s => s.id !== shareId));
-            onJournalSync?.({ kind: 'share_removed', folderId: shareModalFolder?.id });
-            resyncJournal?.();
+            setFolderShares(prev => prev.filter(s => String(s.id) !== String(shareId)));
+            patchGlobalJournal(prev => ({
+                ...prev,
+                journal_shares: (prev.journal_shares || []).filter(s => String(s.id) !== String(shareId)),
+            }));
+            await onJournalSync?.({
+                kind: 'share_removed',
+                folderId: shareModalFolder?.id,
+                removedShareId: shareId,
+                removedEmail: removedShareObj?.user_email,
+            });
+            await resyncJournal?.();
         } catch (err) {
             console.error('Erreur suppression partage:', err);
             alert('Retrait impossible.');
