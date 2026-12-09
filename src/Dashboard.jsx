@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
+import DashboardQuickModals from './DashboardQuickModals';
 import {
     getHabitImportance,
     computeWeeklySummary,
@@ -433,6 +434,7 @@ export default function Dashboard({ data, updateData, setView }) {
     const [dashboardFilter, setDashboardFilter] = useState('total');
     const [focusedProjectId, setFocusedProjectId] = useState(null);
     const [copiedDashNoteId, setCopiedDashNoteId] = useState(null);
+    const [quickModal, setQuickModal] = useState(null); // 'finance' | 'todo' | 'note' | null
     
     const dc = data.settings || {};
     const showSolde = dc.dcSolde ?? true;
@@ -843,6 +845,16 @@ export default function Dashboard({ data, updateData, setView }) {
                 />
             )}
 
+            <DashboardQuickModals
+                activeModal={quickModal}
+                onClose={() => setQuickModal(null)}
+                data={data}
+                updateData={updateData}
+                setView={setView}
+                defaultAccountId={dashboardFilter !== 'total' ? dashboardFilter : undefined}
+                isPrivacyMode={isPrivacyMode}
+            />
+
             {/* HEADER */}
             <div className="flex flex-col lg:flex-row gap-6">
                 <div className="flex-1 bg-white dark:bg-[#111113] p-4 md:px-6 md:py-4 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col justify-center relative overflow-hidden">
@@ -857,9 +869,27 @@ export default function Dashboard({ data, updateData, setView }) {
                             <p className="text-zinc-500 dark:text-zinc-400 text-xs font-mono uppercase tracking-[0.2em]">{todayDate}</p>
                         </div>
                         <div className="flex justify-end gap-2">
-                            <button onClick={() => setView('budget')} className="p-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg hover:opacity-90 active:scale-95 transition-all"><Plus size={16}/></button>
-                            <button onClick={() => setView('todo')} className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"><CheckSquare size={16}/></button>
-                            <button onClick={() => setView('notes')} className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"><StickyNote size={16}/></button>
+                            <button
+                                onClick={() => setQuickModal('finance')}
+                                className="p-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg hover:opacity-90 active:scale-95 transition-all"
+                                title="Nouvelle opération financière (Dépense, Revenu, Virement, Planifiée)"
+                            >
+                                <Plus size={16}/>
+                            </button>
+                            <button
+                                onClick={() => setQuickModal('todo')}
+                                className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
+                                title="Focus Tâches & To-Do rapide"
+                            >
+                                <CheckSquare size={16}/>
+                            </button>
+                            <button
+                                onClick={() => setQuickModal('note')}
+                                className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
+                                title="Focus Bloc-notes & Brouillon rapide"
+                            >
+                                <StickyNote size={16}/>
+                            </button>
                         </div>
                     </div>
                 </div>
