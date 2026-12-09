@@ -36,12 +36,12 @@ const TODO_STATUSES = [
 ];
 
 const NOTE_COLORS = [
-    { id: 'bg-gray-100', label: 'Neutre', dot: 'bg-zinc-400', leftBorder: 'border-l-zinc-400 dark:border-l-zinc-500' },
-    { id: 'bg-yellow-100', label: 'Ambre', dot: 'bg-amber-500', leftBorder: 'border-l-amber-500' },
-    { id: 'bg-blue-100', label: 'Bleu', dot: 'bg-sky-500', leftBorder: 'border-l-sky-500' },
-    { id: 'bg-green-100', label: 'Émeraude', dot: 'bg-emerald-500', leftBorder: 'border-l-emerald-500' },
-    { id: 'bg-red-100', label: 'Rubis', dot: 'bg-rose-500', leftBorder: 'border-l-rose-500' },
-    { id: 'bg-purple-100', label: 'Violet', dot: 'bg-violet-500', leftBorder: 'border-l-violet-500' },
+    { id: 'bg-gray-100', label: 'Neutre', dot: 'bg-zinc-400' },
+    { id: 'bg-yellow-100', label: 'Ambre', dot: 'bg-amber-500' },
+    { id: 'bg-blue-100', label: 'Bleu', dot: 'bg-sky-500' },
+    { id: 'bg-green-100', label: 'Émeraude', dot: 'bg-emerald-500' },
+    { id: 'bg-red-100', label: 'Rubis', dot: 'bg-rose-500' },
+    { id: 'bg-purple-100', label: 'Violet', dot: 'bg-violet-500' },
 ];
 
 const toLocalISO = (d = new Date()) => {
@@ -185,13 +185,19 @@ function FinanceFocusModal({
             setError('Ajoutez un libellé ou une description.');
             return;
         }
-        if (!srcAccountId) {
-            setError('Sélectionnez un compte.');
+        if (!srcAccountId || !accounts.some(a => String(a.id) === String(srcAccountId))) {
+            setError('Sélectionnez un compte valide.');
             return;
         }
-        if (opType === 'transfer' && String(srcAccountId) === String(dstAccountId)) {
-            setError('Choisissez deux comptes différents pour un virement.');
-            return;
+        if (opType === 'transfer') {
+            if (accounts.length < 2) {
+                setError('Ajoutez au moins deux comptes dans Budget pour effectuer un virement.');
+                return;
+            }
+            if (!dstAccountId || !accounts.some(a => String(a.id) === String(dstAccountId)) || String(srcAccountId) === String(dstAccountId)) {
+                setError('Choisissez deux comptes différents pour un virement.');
+                return;
+            }
         }
 
         const latest = latestDataRef.current;
@@ -299,8 +305,14 @@ function FinanceFocusModal({
                 },
             });
         } else {
+            const rawDay = String(recurDay ?? '').trim();
+            const parsedDay = Number(rawDay);
+            if (!rawDay || !Number.isInteger(parsedDay) || parsedDay < 1 || parsedDay > 31) {
+                setError('Indiquez un jour du mois valide entre 1 et 31.');
+                return;
+            }
             const today = new Date();
-            const targetDay = Math.min(31, Math.max(1, parseInt(recurDay, 10) || 1));
+            const targetDay = parsedDay;
             let targetYear = today.getFullYear();
             let targetMonth = today.getMonth();
             if (targetDay < today.getDate()) {
@@ -311,7 +323,13 @@ function FinanceFocusModal({
                 }
             }
             const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
-            const nextDueISO = new Date(targetYear, targetMonth, Math.min(targetDay, maxDay), 12, 0, 0).toISOString();
+            const nextDueObj = new Date(targetYear, targetMonth, Math.min(targetDay, maxDay), 12, 0, 0);
+            const nextDueLocalISO = toLocalISO(nextDueObj);
+            if (recurEndDate && recurEndDate < nextDueLocalISO) {
+                setError(`La date de fin doit être postérieure à la première échéance (${nextDueLocalISO.split('-').reverse().join('/')}).`);
+                return;
+            }
+            const nextDueISO = nextDueObj.toISOString();
 
             const newRec = {
                 id: Date.now(),
@@ -539,7 +557,14 @@ function FinanceFocusModal({
                                 <button
                                     key={acc.id}
                                     type="button"
-                                    onClick={() => setSrcAccountId(String(acc.id))}
+                                    onClick={() => {
+                                        const nextSrc = String(acc.id);
+                                        setSrcAccountId(nextSrc);
+                                        if (String(dstAccountId) === nextSrc) {
+                                            const fallbackDst = accounts.find(a => String(a.id) !== nextSrc);
+                                            if (fallbackDst) setDstAccountId(String(fallbackDst.id));
+                                        }
+                                    }}
                                     className={`px-3 py-2 rounded-lg border text-xs font-mono font-bold transition-colors ${String(srcAccountId) === String(acc.id) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
                                 >
                                     {acc.name}
@@ -552,19 +577,25 @@ function FinanceFocusModal({
                                 <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1">
                                     <ArrowRightLeft size={11} /> Compte destinataire
                                 </label>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {accounts.map(acc => (
-                                        <button
-                                            key={acc.id}
-                                            type="button"
-                                            disabled={String(acc.id) === String(srcAccountId)}
-                                            onClick={() => setDstAccountId(String(acc.id))}
-                                            className={`px-3 py-2 rounded-lg border text-xs font-mono font-bold transition-colors disabled:opacity-35 ${String(dstAccountId) === String(acc.id) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
-                                        >
-                                            {acc.name}
-                                        </button>
-                                    ))}
-                                </div>
+                                {accounts.length < 2 ? (
+                                    <p className="text-[11px] font-mono text-amber-500">
+                                        Ajoutez un second compte dans Budget pour effectuer un virement.
+                                    </p>
+                                ) : (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {accounts.map(acc => (
+                                            <button
+                                                key={acc.id}
+                                                type="button"
+                                                disabled={String(acc.id) === String(srcAccountId)}
+                                                onClick={() => setDstAccountId(String(acc.id))}
+                                                className={`px-3 py-2 rounded-lg border text-xs font-mono font-bold transition-colors disabled:opacity-35 ${String(dstAccountId) === String(acc.id) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                            >
+                                                {acc.name}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         )}
                     </div>
@@ -755,12 +786,28 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
         return () => document.removeEventListener('mousedown', onDocClick);
     }, []);
 
+    useEffect(() => {
+        if (!listMenuOpen) return;
+        const onEsc = (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setListMenuOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onEsc, true);
+        return () => window.removeEventListener('keydown', onEsc, true);
+    }, [listMenuOpen]);
+
+    const effectiveListId = accessibleLists.some(l => String(l.id) === String(listId))
+        ? String(listId)
+        : 'default';
+
     const activeListTodos = useMemo(() => {
         return todos
             .filter(t => {
                 if (!t || t.completed) return false;
                 const tid = String(t.listId || t.list_id || 'default');
-                if (tid !== String(listId)) return false;
+                if (tid !== effectiveListId) return false;
                 if (tid === 'default' && t.user_id && currentUserId && t.user_id !== currentUserId) return false;
                 return true;
             })
@@ -769,7 +816,7 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
                 return (rank[b.priority] || 2) - (rank[a.priority] || 2);
             })
             .slice(0, 8);
-    }, [todos, listId, currentUserId]);
+    }, [todos, effectiveListId, currentUserId]);
 
     const saveTodo = (keepOpen = false) => {
         setError('');
@@ -780,9 +827,14 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
             return;
         }
         const targetList = accessibleLists.find(l => String(l.id) === String(listId));
+        if (String(listId) !== 'default' && !targetList) {
+            setListId('default');
+            setError('La liste partagée sélectionnée n’est plus accessible (bascule vers To-Do Privé). Vérifiez et validez.');
+            return;
+        }
         const finalListId = targetList ? targetList.id : 'default';
 
-        const newTodo = {
+        const dbTodo = {
             id: Date.now(),
             text: clean,
             completed: status === 'done',
@@ -793,11 +845,12 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
             status,
             user_id: currentUserId,
         };
+        const clientTodo = { ...dbTodo, listId: finalListId };
 
         const latest = latestDataRef.current;
-        const nextData = { ...latest, todos: [...(latest?.todos || []), newTodo] };
+        const nextData = { ...latest, todos: [...(latest?.todos || []), clientTodo] };
         latestDataRef.current = nextData;
-        updateData(nextData, { table: 'todos', action: 'insert', data: newTodo });
+        updateData(nextData, { table: 'todos', action: 'insert', data: dbTodo });
 
         if (keepOpen) {
             setText('');
@@ -829,7 +882,7 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
         });
     };
 
-    const selectedListObj = accessibleLists.find(l => String(l.id) === String(listId)) || accessibleLists[0];
+    const selectedListObj = accessibleLists.find(l => String(l.id) === effectiveListId) || accessibleLists[0];
 
     return (
         <div
@@ -918,7 +971,7 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
                                         key={l.id}
                                         type="button"
                                         onClick={() => { setListId(String(l.id)); setListMenuOpen(false); }}
-                                        className={`w-full text-left px-2.5 py-1.5 rounded flex items-center justify-between gap-2 ${String(listId) === String(l.id) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900'}`}
+                                        className={`w-full text-left px-2.5 py-1.5 rounded flex items-center justify-between gap-2 ${effectiveListId === String(l.id) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-bold' : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900'}`}
                                     >
                                         <span className="truncate">{l.name}</span>
                                         {l.isShared && <span className="text-[9px] uppercase opacity-70 shrink-0">Partagé</span>}
@@ -1073,7 +1126,7 @@ function TodoFocusModal({ onClose, data, updateData, setView }) {
                                             <span className="text-xs text-zinc-800 dark:text-zinc-200 truncate">{t.text}</span>
                                         </div>
                                         <div className="flex items-center gap-1.5 shrink-0 font-mono text-[9px]">
-                                            {t.deadline && <span className="text-zinc-400">{t.deadline.slice(5).split('-').reverse().join('/')}</span>}
+                                            {t.deadline && <span className="text-zinc-400">{String(t.deadline).slice(0, 10).split('-').reverse().join('/')}</span>}
                                             <span className={`px-1.5 py-0.5 rounded border font-bold uppercase ${pMeta.cls}`}>
                                                 {pMeta.label}
                                             </span>
@@ -1164,8 +1217,14 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
         dirtyMainRef.current = false;
         const text = mainTextRef.current;
         const latest = latestDataRef.current;
-        const nextSettings = { ...(latest?.settings || {}), mainNote: text };
-        const nextData = { ...latest, mainNote: text, settings: nextSettings };
+        const baseSettings = { ...(latest?.profile?.settings || {}), ...(latest?.settings || {}) };
+        const nextSettings = { ...baseSettings, mainNote: text };
+        const nextData = {
+            ...latest,
+            mainNote: text,
+            settings: nextSettings,
+            profile: { ...(latest?.profile || {}), settings: nextSettings },
+        };
         latestDataRef.current = nextData;
         updateData(nextData);
 
@@ -1194,6 +1253,18 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
             flushMain(true);
         };
     }, []);
+
+    useEffect(() => {
+        if (!projectMenuOpen) return;
+        const onEsc = (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setProjectMenuOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onEsc, true);
+        return () => window.removeEventListener('keydown', onEsc, true);
+    }, [projectMenuOpen]);
 
     const handleMainChange = (val) => {
         setMainNote(val);
@@ -1225,11 +1296,18 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
         });
     };
 
+    const selectedProject = accessibleProjects.find(p => String(p.id) === String(linkedProjectId));
+
     const saveStructuredNote = (keepOpen = false) => {
         setError('');
         setFeedback('');
         if (!title.trim() && !content.trim()) {
             setError('Renseignez un titre ou du contenu.');
+            return;
+        }
+        if (linkedProjectId && !selectedProject) {
+            setLinkedProjectId('');
+            setError('Le projet partagé sélectionné n’est plus accessible (lien retiré). Vérifiez et enregistrez.');
             return;
         }
 
@@ -1240,7 +1318,7 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
             content,
             color,
             isPinned,
-            linkedProjectId: linkedProjectId || null,
+            linkedProjectId: selectedProject ? selectedProject.id : null,
             created_at: new Date().toISOString(),
         };
 
@@ -1261,6 +1339,7 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
     };
 
     const convertMainToNote = () => {
+        flushMain(false);
         const raw = mainNote.trim();
         if (!raw) return;
         const lines = raw.split('\n');
@@ -1286,8 +1365,6 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
         setFeedback('Brouillon converti en note.');
     };
 
-    const selectedProject = accessibleProjects.find(p => String(p.id) === String(linkedProjectId));
-
     return (
         <div
             onClick={(e) => e.stopPropagation()}
@@ -1311,14 +1388,14 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
-                        onClick={() => { flushMain(false); onClose(); setView('notes'); }}
+                        onClick={() => { flushMain(true); onClose(); setView('notes'); }}
                         className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono font-bold uppercase text-zinc-500 hover:text-zinc-900 dark:hover:text-white flex items-center gap-1"
                     >
                         Bloc-notes <ArrowUpRight size={12} />
                     </button>
                     <button
                         type="button"
-                        onClick={() => { flushMain(false); onClose(); }}
+                        onClick={() => { flushMain(true); onClose(); }}
                         className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
                     >
                         <X size={16} />
@@ -1330,7 +1407,7 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
                 <div className="grid grid-cols-2 gap-1 bg-zinc-100 dark:bg-[#09090b] p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 font-mono text-[11px]">
                     <button
                         type="button"
-                        onClick={() => setSubMode('note')}
+                        onClick={() => { flushMain(false); setSubMode('note'); requestAnimationFrame(() => titleRef.current?.focus()); }}
                         className={`py-1.5 rounded font-bold transition-colors ${subMode === 'note' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
                     >
                         Nouvelle Note
@@ -1592,7 +1669,7 @@ function NoteFocusModal({ onClose, data, updateData, setView }) {
                 <div className="px-6 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex justify-end">
                     <button
                         type="button"
-                        onClick={() => { flushMain(false); onClose(); }}
+                        onClick={() => { flushMain(true); onClose(); }}
                         className="px-5 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold uppercase"
                     >
                         Fermer
@@ -1618,7 +1695,7 @@ export default function DashboardQuickModals({
     useEffect(() => {
         if (!activeModal) return;
         const onKey = (e) => {
-            if (e.key === 'Escape') onClose();
+            if (e.key === 'Escape' && !e.defaultPrevented) onClose();
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
