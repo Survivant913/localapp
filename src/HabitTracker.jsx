@@ -5,13 +5,19 @@ import * as Icons from 'lucide-react';
 import {
     Plus, Trash2, Check, BarChart2,
     Settings, Target, ChevronLeft, ChevronRight, Zap, Loader2, List, CheckCircle2,
-    Edit2, RotateCcw, RefreshCw, AlertTriangle
+    Edit2, RotateCcw, RefreshCw, AlertTriangle, Calendar
 } from 'lucide-react';
 import {
     toLocalISO,
+    addDaysISO,
+    normalizeWeekStartDay,
     getHabitDays,
     getHabitImportance,
     isHabitCatchup,
+    getHabitCycleDays,
+    getHabitExplicitStartDate,
+    getHabitEffectiveStartDate,
+    getWeekdayOrderLabels,
     getHabitDoneSet,
     evaluateHabitWeek,
     computeWeeklySummary,
@@ -42,9 +48,24 @@ const Badge = ({ color, text }) => (
 const getLocalYYYYMMDD = (dateObj) => toLocalISO(dateObj);
 
 export default function HabitTracker({ data, updateData }) {
+    const weekStartDay = normalizeWeekStartDay(data?.settings?.habitWeekStartDay);
+    const globalStartDate = data?.settings?.habitTrackerStartDate || '';
+
     const syncAppHabits = (nextHabits) => {
         if (data && updateData) {
             updateData({ ...data, habits: nextHabits });
+        }
+    };
+
+    const updateTrackerSettings = (patch) => {
+        const nextSettings = { ...(data?.settings || {}), ...patch };
+        if (data && updateData) {
+            updateData({ ...data, settings: nextSettings });
+        }
+        if (data?.profile?.id) {
+            supabase.from('profiles').update({ settings: nextSettings }).eq('id', data.profile.id).then(({ error }) => {
+                if (error) console.error('Erreur sauvegarde réglages tracker:', error);
+            });
         }
     };
     const [activeTab, setActiveTab] = useState('daily');
@@ -198,11 +219,19 @@ export default function HabitTracker({ data, updateData }) {
     };
 
     // --- LOGIQUE AMÉLIORÉE : AJOUT / MODIFICATION ---
-    const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup) => {
+    const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup, cycleDays = 7, startDate = '') => {
+        const cleanCycle = [7, 10, 14].includes(Number(cycleDays)) ? Number(cycleDays) : 7;
+        const cleanStart = toLocalISO(startDate) || toLocalISO(new Date());
         const payload = {
             name,
             category_id: (categoryId === "" || categoryId === "null") ? null : categoryId,
-            days_of_week: { days: daysOfWeek, importance: importance || 1, catchup: Boolean(catchup) },
+            days_of_week: {
+                days: daysOfWeek,
+                importance: importance || 1,
+                catchup: Boolean(catchup),
+                cycleDays: cleanCycle,
+                startDate: cleanStart,
+            },
             icon: icon || null
         };
 
@@ -266,6 +295,7 @@ export default function HabitTracker({ data, updateData }) {
     const stats = useMemo(() => {
         const today = new Date();
         today.setHours(12, 0, 0, 0);
+        const engineOpts = { weekStartDay, globalStartDate };
 
         const dates = [];
         for (let i = statRange - 1; i >= 0; i--) {
@@ -278,21 +308,20 @@ export default function HabitTracker({ data, updateData }) {
         }
 
         const logSetByHabit = {};
+        const effectiveStartByHabit = {};
         const compensatedByHabit = {};
         habits.forEach(h => {
             logSetByHabit[h.id] = getHabitDoneSet(h, logs);
+            effectiveStartByHabit[h.id] = getHabitEffectiveStartDate(h, logs, globalStartDate);
             compensatedByHabit[h.id] = new Set();
             if (isHabitCatchup(h)) {
-                const seenWeekKeys = new Set();
+                const seenCycleKeys = new Set();
                 dates.forEach(d => {
                     const dt = new Date(`${d.str}T12:00:00`);
-                    const jsDay = dt.getDay();
-                    const mon = new Date(dt);
-                    mon.setDate(dt.getDate() + (jsDay === 0 ? -6 : 1 - jsDay));
-                    const weekKey = getLocalYYYYMMDD(mon);
-                    if (!seenWeekKeys.has(weekKey)) {
-                        seenWeekKeys.add(weekKey);
-                        const ev = evaluateHabitWeek(h, logs, dt, today);
+                    const ev = evaluateHabitWeek(h, logs, dt, today, engineOpts);
+                    const key = `${ev.cycleKey || d.str}:${ev.cycleDays || 7}`;
+                    if (!seenCycleKeys.has(key)) {
+                        seenCycleKeys.add(key);
                         ev.weekDays.forEach(wd => {
                             if (wd.isCompensated) compensatedByHabit[h.id].add(wd.dateStr);
                         });
@@ -313,11 +342,13 @@ export default function HabitTracker({ data, updateData }) {
 
             catHabits.forEach(h => {
                 const hLogs = logSetByHabit[h.id] || new Set();
+                const effectiveStart = effectiveStartByHabit[h.id];
                 const scheduledDays = getHabitDays(h);
                 const imp = getHabitImportance(h);
                 dates.forEach(d => {
                     const isDone = hLogs.has(d.str);
-                    const isScheduled = scheduledDays.includes(d.dayIndex);
+                    const isActiveDay = !effectiveStart || d.str >= effectiveStart;
+                    const isScheduled = isActiveDay && scheduledDays.includes(d.dayIndex);
                     const isCompensated = compensatedByHabit[h.id]?.has(d.str);
                     if (isDone) {
                         totalDone += imp;
@@ -337,6 +368,7 @@ export default function HabitTracker({ data, updateData }) {
 
         const habitStats = habits.map(h => {
             const hLogs = logSetByHabit[h.id] || new Set();
+            const effectiveStart = effectiveStartByHabit[h.id];
             const scheduledDays = getHabitDays(h);
             const imp = getHabitImportance(h);
             let totalPossible = 0;
@@ -346,7 +378,8 @@ export default function HabitTracker({ data, updateData }) {
 
             dates.forEach(d => {
                 const isDone = hLogs.has(d.str);
-                const isScheduled = scheduledDays.includes(d.dayIndex);
+                const isActiveDay = !effectiveStart || d.str >= effectiveStart;
+                const isScheduled = isActiveDay && scheduledDays.includes(d.dayIndex);
                 const isCompensated = compensatedByHabit[h.id]?.has(d.str);
                 if (isDone) {
                     doneSessions++;
@@ -360,7 +393,7 @@ export default function HabitTracker({ data, updateData }) {
             });
 
             const catName = categories.find(c => c.id === h.category_id)?.name || 'Sans domaine';
-            const streak = calculateHabitStreak(h, logs, today);
+            const streak = calculateHabitStreak(h, logs, today, engineOpts);
 
             return {
                 id: h.id,
@@ -368,6 +401,8 @@ export default function HabitTracker({ data, updateData }) {
                 icon: h.icon,
                 categoryName: catName,
                 catchup: isHabitCatchup(h),
+                cycleDays: getHabitCycleDays(h),
+                effectiveStart,
                 importance: imp,
                 streak,
                 doneSessions,
@@ -377,15 +412,14 @@ export default function HabitTracker({ data, updateData }) {
         }).sort((a, b) => b.percent - a.percent);
 
         let perfectDaysCount = 0;
-        const weekdayBuckets = [
-            { dayIndex: 1, label: 'Lun', done: 0, possible: 0 },
-            { dayIndex: 2, label: 'Mar', done: 0, possible: 0 },
-            { dayIndex: 3, label: 'Mer', done: 0, possible: 0 },
-            { dayIndex: 4, label: 'Jeu', done: 0, possible: 0 },
-            { dayIndex: 5, label: 'Ven', done: 0, possible: 0 },
-            { dayIndex: 6, label: 'Sam', done: 0, possible: 0 },
-            { dayIndex: 0, label: 'Dim', done: 0, possible: 0 },
-        ];
+        let activeDaysCount = 0;
+        const orderedDays = getWeekdayOrderLabels(weekStartDay);
+        const weekdayBuckets = orderedDays.map(d => ({
+            dayIndex: d.dayIndex,
+            label: d.label,
+            done: 0,
+            possible: 0,
+        }));
 
         const consistencyData = dates.map(dObj => {
             let activeHabitsCount = 0;
@@ -393,8 +427,10 @@ export default function HabitTracker({ data, updateData }) {
 
             habits.forEach(h => {
                 const isDone = (logSetByHabit[h.id] || new Set()).has(dObj.str);
+                const effectiveStart = effectiveStartByHabit[h.id];
+                const isActiveDay = !effectiveStart || dObj.str >= effectiveStart;
                 const scheduledDays = getHabitDays(h);
-                const isScheduled = scheduledDays.includes(dObj.dayIndex);
+                const isScheduled = isActiveDay && scheduledDays.includes(dObj.dayIndex);
                 const isCompensated = compensatedByHabit[h.id]?.has(dObj.str);
                 const imp = getHabitImportance(h);
 
@@ -415,7 +451,8 @@ export default function HabitTracker({ data, updateData }) {
                 bucket.possible += activeHabitsCount;
             }
 
-            if (activeHabitsCount === 0) return 0;
+            if (activeHabitsCount === 0) return null;
+            activeDaysCount++;
             const pct = Math.round((doneCount / activeHabitsCount) * 100);
             if (pct === 100) perfectDaysCount++;
             return pct;
@@ -423,7 +460,7 @@ export default function HabitTracker({ data, updateData }) {
 
         const weekdayStats = weekdayBuckets.map(b => ({
             ...b,
-            percent: b.possible > 0 ? Math.round((b.done / b.possible) * 100) : 0,
+            percent: b.possible > 0 ? Math.round((b.done / b.possible) * 100) : null,
         }));
 
         const globalPercent = totalGlobalPossible > 0 ? Math.round((totalGlobalDone / totalGlobalPossible) * 100) : 0;
@@ -436,10 +473,11 @@ export default function HabitTracker({ data, updateData }) {
             weekdayStats,
             globalPercent,
             perfectDaysCount,
+            activeDaysCount,
             maxStreak,
             dates: dates.map(d => d.str),
         };
-    }, [statRange, categories, habits, logs]);
+    }, [statRange, categories, habits, logs, weekStartDay, globalStartDate]);
 
     const changeDate = (days) => {
         const newDate = new Date(selectedDate);
@@ -451,9 +489,12 @@ export default function HabitTracker({ data, updateData }) {
     const dateStr = getLocalYYYYMMDD(selectedDate);
 
     const weeklySummary = useMemo(
-        () => computeWeeklySummary(habits, logs, selectedDate, new Date()),
-        [habits, logs, selectedDate]
+        () => computeWeeklySummary(habits, logs, selectedDate, new Date(), { weekStartDay, globalStartDate }),
+        [habits, logs, selectedDate, weekStartDay, globalStartDate]
     );
+
+    const orderedWeekLabels = useMemo(() => getWeekdayOrderLabels(weekStartDay), [weekStartDay]);
+    const weekRangeLabel = `${orderedWeekLabels[0]?.label || 'Lun'} → ${orderedWeekLabels[6]?.label || 'Dim'}`;
 
     const evalByHabitId = useMemo(() => {
         const map = {};
@@ -554,7 +595,9 @@ export default function HabitTracker({ data, updateData }) {
                             <div className="bg-white dark:bg-[#111113] rounded-2xl p-5 md:p-6 border border-zinc-200 dark:border-zinc-800 space-y-4">
                                 <div className="flex flex-wrap items-center justify-between gap-3">
                                     <div>
-                                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">Accomplissement Semaine (Lun → Dim)</span>
+                                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">
+                                            Accomplissement {weeklySummary.extendedCycleCount > 0 ? `Cycles (${weekRangeLabel} + 10j/14j)` : `Semaine (${weekRangeLabel})`}
+                                        </span>
                                         <div className="flex items-baseline gap-3 mt-1">
                                             <span className="text-2xl font-mono font-bold text-zinc-900 dark:text-white">{weeklySummary.percent}%</span>
                                             <span className="text-xs font-mono text-zinc-500">
@@ -575,7 +618,7 @@ export default function HabitTracker({ data, updateData }) {
                                         )}
                                         {weeklySummary.totalCatchupPending === 0 && weeklySummary.totalMissedSessions === 0 && (
                                             <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 font-bold">
-                                                Semaine propre
+                                                {weeklySummary.extendedCycleCount > 0 ? 'Cycles propres' : 'Semaine propre'}
                                             </span>
                                         )}
                                     </div>
@@ -594,11 +637,11 @@ export default function HabitTracker({ data, updateData }) {
                                     )}
                                 </div>
 
-                                {(weeklySummary.missedItems.length > 0 || weeklySummary.catchupItems.length > 0) && (
+                                {(weeklySummary.missedItems.length > 0 || weeklySummary.catchupItems.length > 0 || weeklySummary.notStartedCount > 0) && (
                                     <div className="flex flex-wrap gap-2 pt-1">
                                         {weeklySummary.catchupItems.map(item => (
                                             <span key={`cu-${item.id}`} className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-amber-500/30 text-amber-400">
-                                                Rattrapage : {item.name} ({item.count}x)
+                                                Rattrapage : {item.name} ({item.count}x{item.cycleDays > 7 ? ` · ${item.cycleDays}j` : ''})
                                             </span>
                                         ))}
                                         {weeklySummary.missedItems.map(item => (
@@ -606,6 +649,13 @@ export default function HabitTracker({ data, updateData }) {
                                                 Raté : {item.name} ({item.labels.join(', ')})
                                             </span>
                                         ))}
+                                        {weeklySummary.evaluations
+                                            .filter(ev => ev.isNotStartedOnTarget && ev.effectiveStartDate && ev.effectiveStartDate > dateStr)
+                                            .map(ev => (
+                                                <span key={`ns-${ev.habit.id}`} className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                                                    À venir : {ev.habit.name} (dès {new Date(`${ev.effectiveStartDate}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })})
+                                                </span>
+                                            ))}
                                     </div>
                                 )}
                             </div>
@@ -712,14 +762,16 @@ export default function HabitTracker({ data, updateData }) {
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Jours Parfaits (100%)</span>
-                                <p className="text-2xl font-mono font-bold text-emerald-500 mt-1.5">{stats.perfectDaysCount} <span className="text-xs text-zinc-500 font-normal">/ {statRange}j</span></p>
+                                <p className="text-2xl font-mono font-bold text-emerald-500 mt-1.5">{stats.perfectDaysCount} <span className="text-xs text-zinc-500 font-normal">/ {stats.activeDaysCount}j actifs</span></p>
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Meilleure Série Active</span>
                                 <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">{stats.maxStreak}j</p>
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
-                                <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Semaine en cours</span>
+                                <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                                    {weeklySummary.extendedCycleCount > 0 ? 'Cycles en cours' : 'Semaine en cours'}
+                                </span>
                                 <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">
                                     {weeklySummary.percent}%
                                     <span className="text-xs text-zinc-500 font-normal ml-2">{weeklySummary.totalSessionsDone}/{weeklySummary.totalSessionsTarget}</span>
@@ -737,10 +789,13 @@ export default function HabitTracker({ data, updateData }) {
                                 <div className="h-64 w-full flex items-end justify-between gap-1 md:gap-1.5">
                                     {stats.consistencyData.map((val, i) => (
                                         <div key={i} className="flex-1 flex flex-col justify-end group relative h-full">
-                                            <div className={`w-full rounded-t-md transition-all duration-500 ease-out hover:brightness-110 ${val >= 80 ? 'bg-zinc-900 dark:bg-white' : val >= 50 ? 'bg-zinc-500 dark:bg-zinc-400' : val > 0 ? 'bg-zinc-300 dark:bg-zinc-700' : 'bg-zinc-100 dark:bg-zinc-900 h-2'}`} style={{ height: val > 0 ? `${Math.max(val, 5)}%` : '8px' }}></div>
+                                            <div
+                                                className={`w-full rounded-t-md transition-all duration-500 ease-out hover:brightness-110 ${val === null ? 'bg-zinc-200/40 dark:bg-zinc-800/40 border border-dashed border-zinc-300 dark:border-zinc-800 h-1.5' : val >= 80 ? 'bg-zinc-900 dark:bg-white' : val >= 50 ? 'bg-zinc-500 dark:bg-zinc-400' : val > 0 ? 'bg-zinc-300 dark:bg-zinc-700' : 'bg-zinc-100 dark:bg-zinc-900 h-2'}`}
+                                                style={{ height: val === null ? '6px' : val > 0 ? `${Math.max(val, 5)}%` : '8px' }}
+                                            ></div>
                                             <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 hidden group-hover:flex flex-col items-center z-20 pointer-events-none">
                                                 <div className="bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] px-2.5 py-1.5 rounded-lg shadow-xl whitespace-nowrap font-mono font-bold uppercase">
-                                                    {new Date(`${stats.dates[i]}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} <span className="ml-1.5">{val}%</span>
+                                                    {new Date(`${stats.dates[i]}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} <span className="ml-1.5">{val === null ? 'Non démarré' : `${val}%`}</span>
                                                 </div>
                                             </div>
                                         </div>
@@ -756,11 +811,11 @@ export default function HabitTracker({ data, updateData }) {
                                             <span className="w-8 text-[11px] font-mono font-bold text-zinc-500 uppercase">{w.label}</span>
                                             <div className="flex-1 h-2 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden">
                                                 <div
-                                                    className={`h-full rounded-full transition-all duration-500 ${w.percent >= 80 ? 'bg-zinc-900 dark:bg-white' : w.percent >= 50 ? 'bg-zinc-500' : 'bg-rose-500'}`}
-                                                    style={{ width: `${w.percent}%` }}
+                                                    className={`h-full rounded-full transition-all duration-500 ${w.percent === null ? 'bg-zinc-300 dark:bg-zinc-800' : w.percent >= 80 ? 'bg-zinc-900 dark:bg-white' : w.percent >= 50 ? 'bg-zinc-500' : 'bg-rose-500'}`}
+                                                    style={{ width: `${w.percent ?? 0}%` }}
                                                 />
                                             </div>
-                                            <span className="w-10 text-right text-[11px] font-mono font-bold text-zinc-900 dark:text-white">{w.percent}%</span>
+                                            <span className="w-10 text-right text-[11px] font-mono font-bold text-zinc-900 dark:text-white">{w.percent === null ? '—' : `${w.percent}%`}</span>
                                         </div>
                                     ))}
                                 </div>
@@ -810,6 +865,11 @@ export default function HabitTracker({ data, updateData }) {
                                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
                                                     <span>{hab.doneSessions}/{hab.plannedSessions} séances • Série {hab.streak}j</span>
                                                     <div className="flex items-center gap-1.5">
+                                                        {hab.cycleDays > 7 && (
+                                                            <span className="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500">
+                                                                {hab.cycleDays}j
+                                                            </span>
+                                                        )}
                                                         <span className={`px-1.5 py-0.5 rounded border ${hab.catchup ? 'border-amber-500/30 text-amber-500 bg-amber-500/10' : 'border-zinc-300 dark:border-zinc-800 text-zinc-500'}`}>
                                                             {hab.catchup ? 'Rattrapable' : 'Strict'}
                                                         </span>
@@ -829,9 +889,93 @@ export default function HabitTracker({ data, updateData }) {
                     </div>
                 )}
 
-                {/* VUE REGLAGES (MODIFIÉE POUR INCLURE LES BOUTONS ÉDITER/REMETTRE À ZÉRO) */}
+                {/* VUE REGLAGES (PARAMÈTRES GLOBAUX + DOMAINES + CATALOGUE) */}
                 {activeTab === 'settings' && (
-                    <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in duration-300">
+                    <div className="w-full space-y-6 animate-in fade-in duration-300">
+                        <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-4">
+                                <div>
+                                    <h3 className="font-bold text-base dark:text-white flex items-center gap-2 uppercase tracking-wider">
+                                        <Calendar size={17} /> Cycles &amp; Démarrage du Tracker
+                                    </h3>
+                                    <p className="text-xs font-mono text-zinc-500 mt-1">
+                                        Personnalisez le premier jour de semaine et la date de début d&apos;utilisation pour éviter d&apos;impacter vos statistiques passées.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                <div className="space-y-2.5">
+                                    <label className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500 block">
+                                        Premier jour de la semaine (cycles de 7 jours &amp; graphiques)
+                                    </label>
+                                    <div className="grid grid-cols-7 gap-1.5 font-mono text-xs">
+                                        {[
+                                            { id: 1, label: 'Lun' },
+                                            { id: 2, label: 'Mar' },
+                                            { id: 3, label: 'Mer' },
+                                            { id: 4, label: 'Jeu' },
+                                            { id: 5, label: 'Ven' },
+                                            { id: 6, label: 'Sam' },
+                                            { id: 0, label: 'Dim' },
+                                        ].map(d => (
+                                            <button
+                                                key={d.id}
+                                                type="button"
+                                                onClick={() => updateTrackerSettings({ habitWeekStartDay: d.id })}
+                                                className={`py-2 rounded-lg border font-bold transition-colors ${weekStartDay === d.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                            >
+                                                {d.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2.5">
+                                    <label className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500 block">
+                                        Début d&apos;utilisation global (anti-pénalité stats)
+                                    </label>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <input
+                                            type="date"
+                                            value={globalStartDate}
+                                            onChange={(e) => updateTrackerSettings({ habitTrackerStartDate: e.target.value })}
+                                            className="px-3 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => updateTrackerSettings({ habitTrackerStartDate: toLocalISO(new Date()) })}
+                                            className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === toLocalISO(new Date()) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                        >
+                                            Aujourd&apos;hui
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => updateTrackerSettings({ habitTrackerStartDate: addDaysISO(toLocalISO(new Date()), 1) })}
+                                            className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === addDaysISO(toLocalISO(new Date()), 1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                        >
+                                            Demain
+                                        </button>
+                                        {globalStartDate && (
+                                            <button
+                                                type="button"
+                                                onClick={() => updateTrackerSettings({ habitTrackerStartDate: '' })}
+                                                className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-rose-500 hover:bg-rose-500/10"
+                                            >
+                                                Effacer
+                                            </button>
+                                        )}
+                                    </div>
+                                    <p className="text-[11px] font-mono text-zinc-500">
+                                        {globalStartDate
+                                            ? `Aucun jour non coché avant le ${new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')} ne compte en échec.`
+                                            : 'Chaque habitude démarre à sa propre date de début (ou sa date de création).'}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                             <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><List size={18} /> Domaines</h3>
                             <div className="space-y-2.5 mb-6">
@@ -864,16 +1008,26 @@ export default function HabitTracker({ data, updateData }) {
                                 {activeHabitsForManagement.map(h => (
                                     <div key={h.id} className="flex justify-between items-center p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all group">
                                         <div>
-                                            <div className="font-semibold text-sm text-zinc-800 dark:text-zinc-200 flex items-center gap-2">
+                                            <div className="font-semibold text-sm text-zinc-800 dark:text-zinc-200 flex flex-wrap items-center gap-2">
                                                 <DynamicIcon name={h.icon} size={16} className="text-zinc-400" />
-                                                {h.name}
+                                                <span>{h.name}</span>
+                                                {getHabitCycleDays(h) > 7 && (
+                                                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                                                        {getHabitCycleDays(h)}j
+                                                    </span>
+                                                )}
                                                 {isHabitCatchup(h) && (
                                                     <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/30">Rattrapable</span>
                                                 )}
+                                                {getHabitExplicitStartDate(h) && (
+                                                    <span className="text-[9px] font-mono text-zinc-500">
+                                                        dès {new Date(`${getHabitExplicitStartDate(h)}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="flex gap-1 mt-2">
-                                                {['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((d, i) => (
-                                                    <span key={i} className={`text-[8px] w-4 h-4 flex items-center justify-center rounded font-mono font-bold ${(getHabitDays(h)).includes(i) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-400 dark:text-zinc-600'}`}>{d}</span>
+                                                {orderedWeekLabels.map(d => (
+                                                    <span key={d.dayIndex} className={`text-[8px] w-4 h-4 flex items-center justify-center rounded font-mono font-bold ${(getHabitDays(h)).includes(d.dayIndex) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-400 dark:text-zinc-600'}`}>{d.short}</span>
                                                 ))}
                                             </div>
                                         </div>
@@ -892,8 +1046,10 @@ export default function HabitTracker({ data, updateData }) {
                                 onAdd={addHabit}
                                 editingHabit={editingHabit}
                                 onCancelEdit={() => setEditingHabit(null)}
+                                weekStartDay={weekStartDay}
                             />
                         </div>
+                    </div>
                     </div>
                 )}
             </div>
@@ -947,8 +1103,8 @@ function HabitCard({ habit, evalInfo, dateStr, isDone, isProcessing, onToggle, c
                         )}
                     </div>
                     <span className="text-[11px] font-mono text-zinc-500">
-                        {isDone ? 'Complété' : isCompensated ? 'Reportée et rattrapée cette semaine' : isCatchup ? 'Séance reportée à aujourd\'hui' : 'À faire aujourd\'hui'}
-                        {evalInfo ? ` • ${evalInfo.doneCount}/${evalInfo.targetCount} sem.` : ''}
+                        {isDone ? 'Complété' : isCompensated ? 'Reportée et rattrapée sur le cycle' : isCatchup ? 'Séance reportée à aujourd\'hui' : 'À faire aujourd\'hui'}
+                        {evalInfo ? ` • ${evalInfo.doneCount}/${evalInfo.targetCount} (${evalInfo.cycleDays || 7}j)` : ''}
                     </span>
                 </div>
             </div>
@@ -960,14 +1116,21 @@ function HabitCard({ habit, evalInfo, dateStr, isDone, isProcessing, onToggle, c
     );
 }
 
-// --- FORMULAIRE MODIFIÉ POUR SUPPORTER L'ÉDITION ---
-function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
+// --- FORMULAIRE MODIFIÉ POUR SUPPORTER L'ÉDITION + CYCLE + START DATE ---
+function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, weekStartDay = 1 }) {
+    const todayISO = toLocalISO(new Date());
+    const tomorrowISO = addDaysISO(todayISO, 1);
+
     const [name, setName] = useState('');
     const [categoryId, setCategoryId] = useState('');
     const [selectedDays, setSelectedDays] = useState([0, 1, 2, 3, 4, 5, 6]);
     const [selectedIcon, setSelectedIcon] = useState('');
     const [importance, setImportance] = useState(1);
     const [catchup, setCatchup] = useState(false);
+    const [cycleDays, setCycleDays] = useState(7);
+    const [startDate, setStartDate] = useState(todayISO);
+
+    const orderedDays = useMemo(() => getWeekdayOrderLabels(weekStartDay), [weekStartDay]);
 
     // Si on clique sur "Éditer", on pré-remplit les champs
     useEffect(() => {
@@ -978,8 +1141,10 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
             setSelectedIcon(editingHabit.icon || '');
             setImportance(Array.isArray(editingHabit?.days_of_week) ? 1 : (editingHabit?.days_of_week?.importance || 1));
             setCatchup(isHabitCatchup(editingHabit));
+            setCycleDays(getHabitCycleDays(editingHabit));
+            setStartDate(getHabitExplicitStartDate(editingHabit) || toLocalISO(editingHabit.created_at) || todayISO);
         }
-    }, [editingHabit]);
+    }, [editingHabit, todayISO]);
 
     const toggleDay = (dayIndex) => {
         if (selectedDays.includes(dayIndex)) {
@@ -992,13 +1157,15 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
     const handleSubmit = (e) => {
         e.preventDefault();
         if (name) {
-            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup);
+            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup, cycleDays, startDate);
             setName('');
             setCategoryId('');
             setSelectedDays([0, 1, 2, 3, 4, 5, 6]);
             setSelectedIcon('');
             setImportance(1);
             setCatchup(false);
+            setCycleDays(7);
+            setStartDate(toLocalISO(new Date()));
         }
     };
 
@@ -1044,8 +1211,8 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
                     <div className="flex-1 w-full bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                         <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest shrink-0">Fréquence</span>
                         <div className="flex flex-wrap gap-1 justify-end">
-                            {['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((d, i) => (
-                                <button key={i} type="button" onClick={() => toggleDay(i)} className={`w-7 h-7 rounded-md text-[10px] font-mono font-bold transition-all duration-150 shrink-0 ${selectedDays.includes(i) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-white'}`}>{d}</button>
+                            {orderedDays.map((d) => (
+                                <button key={d.dayIndex} type="button" onClick={() => toggleDay(d.dayIndex)} className={`w-7 h-7 rounded-md text-[10px] font-mono font-bold transition-all duration-150 shrink-0 ${selectedDays.includes(d.dayIndex) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-white'}`}>{d.short}</button>
                             ))}
                         </div>
                     </div>
@@ -1058,26 +1225,83 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit }) {
                         </div>
                     </div>
                 </div>
+                <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-widest block">Rattrapage &amp; Fenêtre de cycle</span>
+                            <span className="text-[11px] text-zinc-500">
+                                {catchup
+                                    ? cycleDays === 7
+                                        ? 'Si manqué, reporte sur les jours libres de la semaine.'
+                                        : `Si manqué, rattrapable sur un cycle de ${cycleDays} jours (ancré au démarrage).`
+                                    : 'Mode strict : aucune séance reportée.'}
+                            </span>
+                        </div>
+                        <div className="flex gap-1.5 shrink-0">
+                            <button
+                                type="button"
+                                onClick={() => setCatchup(false)}
+                                className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border transition-all ${!catchup ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                            >
+                                Non (Strict)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setCatchup(true)}
+                                className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border transition-all ${catchup ? 'bg-amber-500 text-black border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                            >
+                                Oui (Reporter)
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Durée du cycle</span>
+                        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                            {[
+                                { val: 7, label: '7j (Semaine)' },
+                                { val: 10, label: '10 jours' },
+                                { val: 14, label: '14j (2 sem.)' },
+                            ].map(opt => (
+                                <button
+                                    key={opt.val}
+                                    type="button"
+                                    onClick={() => setCycleDays(opt.val)}
+                                    className={`px-2.5 py-1.5 rounded-lg border font-bold transition-all ${cycleDays === opt.val ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+
                 <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                        <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-widest block">Rattrapable dans la semaine</span>
-                        <span className="text-[11px] text-zinc-500">Si manqué, reporte au prochain jour libre (sans doublon).</span>
+                        <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-widest block">Date de commencement</span>
+                        <span className="text-[11px] text-zinc-500">Aucun jour avant cette date ne pénalisera vos stats.</span>
                     </div>
-                    <div className="flex gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
                         <button
                             type="button"
-                            onClick={() => setCatchup(false)}
-                            className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border transition-all ${!catchup ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                            onClick={() => setStartDate(todayISO)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold ${startDate === todayISO ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
                         >
-                            Non (Strict)
+                            Aujourd&apos;hui
                         </button>
                         <button
                             type="button"
-                            onClick={() => setCatchup(true)}
-                            className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border transition-all ${catchup ? 'bg-amber-500 text-black border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                            onClick={() => setStartDate(tomorrowISO)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold ${startDate === tomorrowISO ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
                         >
-                            Oui (Reporter)
+                            Demain
                         </button>
+                        <input
+                            type="date"
+                            value={startDate}
+                            onChange={(e) => setStartDate(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[11px] font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                        />
                     </div>
                 </div>
                 <div className="flex flex-wrap justify-end gap-2 mt-4">

@@ -15,6 +15,9 @@ import DashboardCalendar from './DashboardCalendar';
 import {
     getHabitImportance,
     computeWeeklySummary,
+    calculateHabitStreak,
+    normalizeWeekStartDay,
+    getWeekdayOrderLabels,
     toLocalISO,
 } from './utils/habitEngine';
 import {
@@ -27,82 +30,14 @@ import {
     toISODate,
 } from './utils/budgetEngine';
 
-// --- UTILITAIRE : CALCUL DE LA SÉRIE (STREAK) EN TEMPS RÉEL ---
-
-const calculateStreak = (habit) => {
-    if (!habit.history || habit.history.length === 0) return 0;
-    
-    // Normalise toutes les dates en YYYY-MM-DD local
-    const toLocalYYYYMMDD = (d) => {
-        let dateObj;
-        if (typeof d === 'string' && d.length === 10) {
-            // Si c'est déjà YYYY-MM-DD, forcer midi pour éviter les décalages UTC
-            dateObj = new Date(d + 'T12:00:00');
-        } else {
-            dateObj = new Date(d);
-        }
-        if (isNaN(dateObj.getTime())) return null;
-        return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
-    };
-
-    const historyDates = habit.history.map(toLocalYYYYMMDD).filter(Boolean);
-    const uniqueHistory = [...new Set(historyDates)].sort((a, b) => b.localeCompare(a)); // Décroissant YYYY-MM-DD
-    
-    let streak = 0;
-    let currentDate = new Date();
-    
-    const isScheduled = (dateObj) => {
-        const dayIdx = dateObj.getDay();
-        if (habit.days_of_week && Array.isArray(habit.days_of_week)) {
-            return habit.days_of_week.includes(dayIdx);
-        }
-        if (habit.frequency && Array.isArray(habit.frequency)) {
-            return habit.frequency.some(d => {
-                if (!d) return false;
-                const norm = typeof d === 'string' ? d.toLowerCase().trim().substring(0, 3) : ''; 
-                const map = { 'dim': 0, 'sun': 0, 'lun': 1, 'mon': 1, 'mar': 2, 'tue': 2, 'mer': 3, 'wed': 3, 'jeu': 4, 'thu': 4, 'ven': 5, 'fri': 5, 'sam': 6, 'sat': 6 };
-                return map[norm] === dayIdx;
-            });
-        }
-        return true; 
-    };
-
-    let historyIdx = 0;
-    let daysChecked = 0;
-    
-    while (daysChecked < 365) { 
-        const currentStr = toLocalYYYYMMDD(currentDate);
-        const doneToday = historyIdx < uniqueHistory.length && uniqueHistory[historyIdx] === currentStr;
-
-        if (isScheduled(currentDate)) {
-            if (doneToday) {
-                streak++;
-                historyIdx++;
-            } else {
-                if (daysChecked > 0) break; 
-            }
-        } else {
-            if (doneToday) {
-                streak++;
-                historyIdx++;
-            }
-        }
-        
-        currentDate.setDate(currentDate.getDate() - 1);
-        daysChecked++;
-        if (historyIdx >= uniqueHistory.length) break;
-    }
-    
-    return streak;
-};
-
 // --- COMPOSANT ROUTINE FOCUS MODAL ---
-const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
+const RoutineFocusModal = ({ habits, updateHabit, onClose, weekStartDay = 1, globalStartDate = '' }) => {
+    const todayStrInit = toLocalISO(new Date());
     // Trier les habitudes : non complétées d'abord
     const [localHabits, setLocalHabits] = useState(() => {
         return [...habits].sort((a, b) => {
-            const aDone = calculateStreak(a) > 0 && a.history?.includes(new Date().toLocaleDateString('fr-CA')); // Simplification
-            const bDone = calculateStreak(b) > 0 && b.history?.includes(new Date().toLocaleDateString('fr-CA'));
+            const aDone = Boolean(a.history?.some(d => toLocalISO(d) === todayStrInit));
+            const bDone = Boolean(b.history?.some(d => toLocalISO(d) === todayStrInit));
             if (aDone === bDone) return 0;
             return aDone ? 1 : -1;
         });
@@ -169,7 +104,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose }) => {
                 <div className="flex-1 overflow-y-auto p-6 pt-2 space-y-2.5 scrollbar-hide">
                     {localHabits.map((habit) => {
                         const isDone = habit.history?.some(d => toLocalISO(d) === todayStr);
-                        const streak = calculateStreak(habit);
+                        const streak = calculateHabitStreak(habit, null, new Date(), { weekStartDay, globalStartDate });
                         const isAnimating = animatingId === habit.id;
 
                         return (
@@ -239,12 +174,14 @@ const DynamicIcon = ({ name, size = 18, className = "" }) => {
 };
 
 // --- COMPOSANT HABIT STRIP (WIDGET RÉSUMÉ INTELLIGENT) ---
-const HabitStrip = ({ habits, updateHabit, setView }) => {
+const HabitStrip = ({ habits, updateHabit, setView, weekStartDay = 1, globalStartDate = '' }) => {
     const todayStr = toLocalISO(new Date());
+    const cleanStartDay = normalizeWeekStartDay(weekStartDay);
+    const orderedWeek = useMemo(() => getWeekdayOrderLabels(cleanStartDay), [cleanStartDay]);
 
     const weeklySummary = useMemo(
-        () => computeWeeklySummary(Array.isArray(habits) ? habits : [], null, new Date(), new Date()),
-        [habits]
+        () => computeWeeklySummary(Array.isArray(habits) ? habits : [], null, new Date(), new Date(), { weekStartDay: cleanStartDay, globalStartDate }),
+        [habits, cleanStartDay, globalStartDate]
     );
 
     const todayHabits = useMemo(
@@ -274,7 +211,9 @@ const HabitStrip = ({ habits, updateHabit, setView }) => {
                 <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">Semaine</span>
+                            <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">
+                                {weeklySummary.extendedCycleCount > 0 ? 'Cycles' : `Semaine (${orderedWeek[0]?.label}→${orderedWeek[6]?.label})`}
+                            </span>
                             <span className="text-sm font-mono font-bold text-zinc-900 dark:text-white">{weeklySummary.percent}%</span>
                             <span className="text-[10px] font-mono text-zinc-500">
                                 ({weeklySummary.totalSessionsDone}/{weeklySummary.totalSessionsTarget})
@@ -382,6 +321,8 @@ const HabitStrip = ({ habits, updateHabit, setView }) => {
                     habits={todayHabits} 
                     updateHabit={updateHabit} 
                     onClose={() => setIsFocusModalOpen(false)} 
+                    weekStartDay={cleanStartDay}
+                    globalStartDate={globalStartDate}
                 />
             )}
 
@@ -1028,7 +969,13 @@ export default function Dashboard({ data, updateData, setView }) {
                             </div>
                             
                             <div className="relative z-10">
-                                <HabitStrip habits={habits} updateHabit={updateHabit} setView={setView} />
+                                <HabitStrip
+                                    habits={habits}
+                                    updateHabit={updateHabit}
+                                    setView={setView}
+                                    weekStartDay={data.settings?.habitWeekStartDay}
+                                    globalStartDate={data.settings?.habitTrackerStartDate}
+                                />
                             </div>
                         </div>
                     )}

@@ -1,16 +1,42 @@
 // Moteur intelligent partagé pour le Tracker d'Habitudes & le Widget Dashboard
 
+const DAY_LABELS_SHORT = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
+
 export function toLocalISO(dateInput = new Date()) {
     if (!dateInput) return null;
     if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) {
         return dateInput;
     }
     const d = new Date(dateInput);
-    if (isNaN(d.getTime())) return null;
+    if (Number.isNaN(d.getTime())) return null;
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+}
+
+export function addDaysISO(iso, deltaDays) {
+    const base = toLocalISO(iso);
+    if (!base) return null;
+    const d = new Date(`${base}T12:00:00`);
+    d.setDate(d.getDate() + deltaDays);
+    return toLocalISO(d);
+}
+
+export function diffDaysISO(aISO, bISO) {
+    const a = toLocalISO(aISO);
+    const b = toLocalISO(bISO);
+    if (!a || !b) return 0;
+    const da = new Date(`${a}T12:00:00`);
+    const db = new Date(`${b}T12:00:00`);
+    return Math.round((da - db) / 86400000);
+}
+
+export function normalizeWeekStartDay(val) {
+    if (val === 0 || val === '0') return 0;
+    const n = Number(val);
+    if (Number.isInteger(n) && n >= 0 && n <= 6) return n;
+    return 1; // Lundi par défaut
 }
 
 export function getHabitDays(h) {
@@ -29,30 +55,15 @@ export function isHabitCatchup(h) {
     return Boolean(h?.days_of_week?.catchup);
 }
 
-/**
- * Retourne les 7 jours [Lundi .. Dimanche] de la semaine contenant `refDate`.
- */
-export function getWeekDays(refDate = new Date()) {
-    const d = new Date(refDate);
-    d.setHours(12, 0, 0, 0);
-    const jsDay = d.getDay(); // 0 = Dim, 1 = Lun ... 6 = Sam
-    const diffToMonday = jsDay === 0 ? -6 : 1 - jsDay;
-    const monday = new Date(d);
-    monday.setDate(d.getDate() + diffToMonday);
+export function getHabitCycleDays(h) {
+    if (Array.isArray(h?.days_of_week)) return 7;
+    const raw = Number(h?.days_of_week?.cycleDays);
+    return [7, 10, 14].includes(raw) ? raw : 7;
+}
 
-    const LABELS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
-    const days = [];
-    for (let i = 0; i < 7; i++) {
-        const cur = new Date(monday);
-        cur.setDate(monday.getDate() + i);
-        days.push({
-            dateObj: cur,
-            dateStr: toLocalISO(cur),
-            dayIndex: cur.getDay(), // 0..6
-            label: LABELS[i],
-        });
-    }
-    return days;
+export function getHabitExplicitStartDate(h) {
+    if (Array.isArray(h?.days_of_week)) return null;
+    return toLocalISO(h?.days_of_week?.startDate || h?.start_date) || null;
 }
 
 /**
@@ -79,55 +90,141 @@ export function getHabitDoneSet(habit, logs = null) {
 }
 
 /**
- * Évalue le planning intelligent d'une habitude sur la semaine contenant `targetDate`.
- *
- * Règles :
- * - Si `catchup === false` :
- *   Les jours manqués (< today) sont directement `missed`.
- *   Pas de report sur les autres jours.
- * - Si `catchup === true` :
- *   Chaque séance prévue manquée crée un besoin de rattrapage (`backlog`),
- *   placé sur les prochains jours libres de la semaine (sans jamais créer de doublon
- *   ni de triplet sur un même jour).
- *   S'il reste plus de séances à rattraper que de jours libres/restants dans la semaine,
- *   l'excédent est marqué `unrecoverableMissed` (raté).
+ * Détermine la date d'effet (YYYY-MM-DD) d'une habitude :
+ * - Priorité à `days_of_week.startDate` si défini explicitement
+ * - Sinon `created_at` (ou plus ancien log si antérieur à la recréation)
+ * - Si `globalStartDate` est défini dans les réglages du tracker, prend le max(habitStart, globalStartDate)
  */
-export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), realToday = new Date()) {
-    const weekDays = getWeekDays(targetDate);
+export function getHabitEffectiveStartDate(habit, logs = null, globalStartDate = null) {
+    const explicit = getHabitExplicitStartDate(habit);
+    const createdISO = toLocalISO(habit?.created_at);
+    const globalISO = toLocalISO(globalStartDate);
+
+    let base = explicit || createdISO;
+    if (!explicit) {
+        const doneSet = getHabitDoneSet(habit, logs);
+        if (doneSet.size > 0) {
+            const earliestLog = [...doneSet].sort()[0];
+            if (earliestLog && (!base || earliestLog < base)) {
+                base = earliestLog;
+            }
+        }
+    }
+
+    if (globalISO && (!base || globalISO > base)) {
+        base = globalISO;
+    }
+    return base || null;
+}
+
+/**
+ * Retourne les N jours du cycle (`7`, `10`, ou `14` jours) contenant `refDate`.
+ * - Pour 7 jours : aligné sur `weekStartDay` (0=Dim .. 6=Sam, défaut 1=Lun).
+ * - Pour 10 ou 14 jours : aligné sur `anchorDate` (date de début de l'habitude), ou sur le début de semaine à défaut.
+ */
+export function getCycleWindow(refDate = new Date(), cycleDays = 7, options = {}) {
+    const weekStartDay = normalizeWeekStartDay(options.weekStartDay);
+    const refISO = toLocalISO(refDate) || toLocalISO(new Date());
+    const refObj = new Date(`${refISO}T12:00:00`);
+
+    let startISO;
+    if (cycleDays === 7) {
+        const diffToStart = (refObj.getDay() - weekStartDay + 7) % 7;
+        startISO = addDaysISO(refISO, -diffToStart);
+    } else {
+        const fallbackAnchor = (() => {
+            const diffToStart = (refObj.getDay() - weekStartDay + 7) % 7;
+            return addDaysISO(refISO, -diffToStart);
+        })();
+        const anchorISO = toLocalISO(options.anchorDate) || fallbackAnchor;
+        const delta = diffDaysISO(refISO, anchorISO);
+        const cycleIdx = Math.floor(delta / cycleDays);
+        startISO = addDaysISO(anchorISO, cycleIdx * cycleDays);
+    }
+
+    const days = [];
+    for (let i = 0; i < cycleDays; i++) {
+        const curISO = addDaysISO(startISO, i);
+        const curObj = new Date(`${curISO}T12:00:00`);
+        const dayIdx = curObj.getDay();
+        days.push({
+            dateObj: curObj,
+            dateStr: curISO,
+            dayIndex: dayIdx,
+            label: DAY_LABELS_SHORT[dayIdx],
+        });
+    }
+    return days;
+}
+
+/**
+ * Retourne les 7 jours de la semaine contenant `refDate`, démarrant à `weekStartDay` (défaut 1 = Lundi).
+ */
+export function getWeekDays(refDate = new Date(), weekStartDay = 1) {
+    return getCycleWindow(refDate, 7, { weekStartDay });
+}
+
+export function getWeekdayOrderLabels(weekStartDay = 1) {
+    const start = normalizeWeekStartDay(weekStartDay);
+    const ordered = [];
+    for (let i = 0; i < 7; i++) {
+        const idx = (start + i) % 7;
+        ordered.push({ dayIndex: idx, label: DAY_LABELS_SHORT[idx], short: DAY_LABELS_SHORT[idx].charAt(0) });
+    }
+    return ordered;
+}
+
+/**
+ * Évalue le planning intelligent d'une habitude sur son cycle (7j, 10j ou 14j) contenant `targetDate`.
+ */
+export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), realToday = new Date(), options = {}) {
+    const weekStartDay = normalizeWeekStartDay(options.weekStartDay);
+    const cycleDays = getHabitCycleDays(habit);
+    const effectiveStartISO = getHabitEffectiveStartDate(habit, logs, options.globalStartDate);
+    const cycleWindow = getCycleWindow(targetDate, cycleDays, {
+        weekStartDay,
+        anchorDate: effectiveStartISO,
+    });
+
     const scheduledDays = getHabitDays(habit);
     const catchup = isHabitCatchup(habit);
     const importance = getHabitImportance(habit);
     const doneSet = getHabitDoneSet(habit, logs);
 
-    const targetISO = toLocalISO(targetDate);
-    const todayISO = toLocalISO(realToday);
+    const targetISO = toLocalISO(targetDate) || toLocalISO(new Date());
+    const todayISO = toLocalISO(realToday) || toLocalISO(new Date());
+    const tomorrowISO = addDaysISO(targetISO, 1);
+    const tomorrowObj = new Date(`${tomorrowISO}T12:00:00`);
 
-    const tomorrowObj = new Date(targetDate);
-    tomorrowObj.setDate(tomorrowObj.getDate() + 1);
-    const tomorrowISO = toLocalISO(tomorrowObj);
-
-    const targetIdx = weekDays.findIndex(w => w.dateStr === targetISO);
-    const targetDayObj = targetIdx >= 0 ? weekDays[targetIdx] : {
+    const targetDayObj = cycleWindow.find(w => w.dateStr === targetISO) || {
         dateStr: targetISO,
-        dayIndex: new Date(targetDate).getDay(),
-        label: '',
+        dayIndex: new Date(`${targetISO}T12:00:00`).getDay(),
+        label: DAY_LABELS_SHORT[new Date(`${targetISO}T12:00:00`).getDay()],
     };
 
-    // Compteurs semaine
+    const isAfterStart = (iso) => !effectiveStartISO || iso >= effectiveStartISO;
+    const isNotStartedOnTarget = !isAfterStart(targetISO);
+    const isAfterStartTomorrow = isAfterStart(tomorrowISO);
+
     let targetCount = 0;
     let doneCount = 0;
-    let strictMissedDays = []; // jours précis ratés (non rattrapables)
+    const strictMissedDays = [];
 
     if (!catchup) {
-        const dayStatuses = weekDays.map(wd => {
-            const isScheduled = scheduledDays.includes(wd.dayIndex);
+        const dayStatuses = cycleWindow.map(wd => {
+            const active = isAfterStart(wd.dateStr);
             const isDone = doneSet.has(wd.dateStr);
-            if (isScheduled) targetCount++;
+            const isScheduled = active && scheduledDays.includes(wd.dayIndex);
+
+            if (isScheduled || isDone) targetCount++;
             if (isDone) doneCount++;
 
             let status = 'off';
-            if (isDone) status = 'done';
-            else if (isScheduled) {
+            if (isDone) {
+                status = 'done';
+            } else if (!active) {
+                status = 'not_started';
+            } else if (isScheduled) {
                 if (wd.dateStr < todayISO) {
                     status = 'missed';
                     strictMissedDays.push(wd.label);
@@ -137,24 +234,31 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
                     status = 'upcoming';
                 }
             }
-            return { ...wd, isScheduled, isDone, isCatchupSlot: false, status };
+            return { ...wd, isActiveDay: active, isScheduled, isDone, isCatchupSlot: false, isCompensated: false, status };
         });
 
-        const isDueOnTarget = scheduledDays.includes(targetDayObj.dayIndex);
+        const isDueOnTarget = !isNotStartedOnTarget && scheduledDays.includes(targetDayObj.dayIndex);
         const isDoneOnTarget = doneSet.has(targetISO);
-        const isDueTomorrow = scheduledDays.includes(tomorrowObj.getDay());
+        const isDueTomorrow = isAfterStartTomorrow && scheduledDays.includes(tomorrowObj.getDay());
 
         return {
             habit,
             catchup: false,
+            cycleDays,
+            cycleKey: cycleWindow[0]?.dateStr,
+            cycleStart: cycleWindow[0]?.dateStr,
+            cycleEnd: cycleWindow[cycleWindow.length - 1]?.dateStr,
+            effectiveStartDate: effectiveStartISO,
+            isNotStartedOnTarget,
             importance,
             weekDays: dayStatuses,
             targetCount,
             doneCount,
+            rawDoneCount: doneCount,
             missedCount: strictMissedDays.length,
             missedLabels: strictMissedDays,
             catchupPendingCount: 0,
-            isDueOnTarget,
+            isDueOnTarget: isDueOnTarget || isDoneOnTarget,
             isCatchupOnTarget: false,
             isDoneOnTarget,
             isDueTomorrow,
@@ -162,19 +266,26 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
         };
     }
 
-    // --- MODE RATTRAPABLE DANS LA SEMAINE ---
-    // 1) Compter les séances prévues dans la semaine et celles déjà accomplies
+    // --- MODE RATTRAPABLE DANS LE CYCLE (7j / 10j / 14j) ---
     let backlog = 0;
-    const simulatedDays = weekDays.map((wd) => {
-        const isScheduled = scheduledDays.includes(wd.dayIndex);
+    const simulatedDays = cycleWindow.map(wd => {
+        const active = isAfterStart(wd.dateStr);
         const isDone = doneSet.has(wd.dateStr);
+        const isScheduled = active && scheduledDays.includes(wd.dayIndex);
+
         if (isScheduled) targetCount++;
         if (isDone) doneCount++;
 
         let isCatchupSlot = false;
         let status = 'off';
 
-        if (wd.dateStr < todayISO) {
+        if (!active) {
+            if (isDone) {
+                status = 'done';
+            } else {
+                status = 'not_started';
+            }
+        } else if (wd.dateStr < todayISO) {
             if (isDone) {
                 status = 'done';
                 if (!isScheduled && backlog > 0) {
@@ -186,8 +297,6 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
                 status = 'deferred';
             }
         } else {
-            // Jour >= todayISO :
-            // Une seule occurrence max par jour (jamais de doublon/triplet)
             if (isDone) {
                 status = 'done';
                 if (!isScheduled && backlog > 0) {
@@ -197,24 +306,20 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
             } else if (isScheduled) {
                 status = wd.dateStr === todayISO ? 'due' : 'upcoming';
             } else if (backlog > 0) {
-                // Jour libre utilisé pour rattraper 1 séance manquée
                 isCatchupSlot = true;
                 backlog--;
                 status = wd.dateStr === todayISO ? 'catchup' : 'upcoming_catchup';
             }
         }
 
-        return { ...wd, isScheduled, isDone, isCatchupSlot, status };
+        return { ...wd, isActiveDay: active, isScheduled, isDone, isCatchupSlot, isCompensated: false, status };
     });
 
-    // Ce qui reste dans `backlog` après Dimanche n'a plus assez de jours libres pour être rattrapé cette semaine !
     const unrecoverableMissedCount = Math.max(0, backlog);
-    // Combien de créneaux de rattrapage sont encore ouverts aujourd'hui ou plus tard dans la semaine
     const catchupPendingCount = simulatedDays.filter(
         d => d.isCatchupSlot && !d.isDone && d.dateStr >= todayISO
     ).length;
 
-    // Marquer les jours manqués ('deferred') qui ont effectivement été rattrapés ailleurs dans la semaine
     const extraDoneCount = simulatedDays.filter(d => d.isDone && !d.isScheduled).length;
     let remainingToCompensate = extraDoneCount;
     simulatedDays.forEach(d => {
@@ -226,31 +331,36 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
             } else {
                 d.isCompensated = false;
             }
-        } else {
-            d.isCompensated = false;
         }
     });
 
     const targetSim = simulatedDays.find(d => d.dateStr === targetISO);
-    const isScheduledTarget = scheduledDays.includes(targetDayObj.dayIndex);
+    const isScheduledTarget = !isNotStartedOnTarget && scheduledDays.includes(targetDayObj.dayIndex);
     const isDoneOnTarget = doneSet.has(targetISO);
     const isCatchupOnTarget = Boolean(targetSim?.isCatchupSlot);
     const isDueOnTarget = Boolean(isScheduledTarget || isCatchupOnTarget || isDoneOnTarget);
 
-    // Projection demain (si demain est dans la même semaine, on lit simulatedDays; sinon simple jour prévu)
     const tomorrowSim = simulatedDays.find(d => d.dateStr === tomorrowISO);
-    const isDueTomorrow = tomorrowSim
-        ? (tomorrowSim.isScheduled || tomorrowSim.isCatchupSlot)
-        : scheduledDays.includes(tomorrowObj.getDay());
+    const isDueTomorrow = isAfterStartTomorrow && (
+        tomorrowSim
+            ? (tomorrowSim.isScheduled || tomorrowSim.isCatchupSlot)
+            : scheduledDays.includes(tomorrowObj.getDay())
+    );
     const isCatchupTomorrow = Boolean(tomorrowSim?.isCatchupSlot && !tomorrowSim?.isScheduled);
 
     return {
         habit,
         catchup: true,
+        cycleDays,
+        cycleKey: cycleWindow[0]?.dateStr,
+        cycleStart: cycleWindow[0]?.dateStr,
+        cycleEnd: cycleWindow[cycleWindow.length - 1]?.dateStr,
+        effectiveStartDate: effectiveStartISO,
+        isNotStartedOnTarget,
         importance,
         weekDays: simulatedDays,
         targetCount,
-        doneCount: Math.min(targetCount, doneCount), // plafonné à l'objectif hebdo pour la jauge (ou réel si >)
+        doneCount: Math.min(targetCount, doneCount),
         rawDoneCount: doneCount,
         missedCount: unrecoverableMissedCount,
         missedLabels: unrecoverableMissedCount > 0 ? [`${unrecoverableMissedCount} séance(s) non rattrapable(s)`] : [],
@@ -263,11 +373,13 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
     };
 }
 
+export const evaluateHabitCycle = evaluateHabitWeek;
+
 /**
- * Agrège la jauge hebdomadaire globale sur toutes les habitudes.
+ * Agrège la jauge de cycle/semaine globale sur toutes les habitudes.
  */
-export function computeWeeklySummary(habits = [], logs = null, targetDate = new Date(), realToday = new Date()) {
-    const evaluations = (habits || []).map(h => evaluateHabitWeek(h, logs, targetDate, realToday));
+export function computeWeeklySummary(habits = [], logs = null, targetDate = new Date(), realToday = new Date(), options = {}) {
+    const evaluations = (habits || []).map(h => evaluateHabitWeek(h, logs, targetDate, realToday, options));
 
     let totalWeight = 0;
     let doneWeight = 0;
@@ -276,10 +388,18 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
     let totalSessionsDone = 0;
     let totalMissedSessions = 0;
     let totalCatchupPending = 0;
+    let notStartedCount = 0;
+    let extendedCycleCount = 0;
     const missedItems = [];
     const catchupItems = [];
 
     evaluations.forEach(ev => {
+        if (ev.isNotStartedOnTarget && ev.targetCount === 0 && ev.doneCount === 0) {
+            notStartedCount++;
+        }
+        if (ev.cycleDays > 7) {
+            extendedCycleCount++;
+        }
         const imp = ev.importance;
         totalWeight += ev.targetCount * imp;
         doneWeight += Math.min(ev.targetCount, ev.doneCount) * imp;
@@ -298,6 +418,7 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
                 count: ev.missedCount,
                 labels: ev.missedLabels,
                 catchup: ev.catchup,
+                cycleDays: ev.cycleDays,
             });
         }
         if (ev.catchupPendingCount > 0) {
@@ -306,6 +427,7 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
                 name: ev.habit.name,
                 icon: ev.habit.icon,
                 count: ev.catchupPendingCount,
+                cycleDays: ev.cycleDays,
             });
         }
     });
@@ -321,6 +443,8 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
         totalSessionsDone,
         totalMissedSessions,
         totalCatchupPending,
+        notStartedCount,
+        extendedCycleCount,
         missedItems,
         catchupItems,
     };
@@ -328,28 +452,30 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
 
 /**
  * Calcule la série (streak) actuelle d'une habitude :
- * - Mode strict : s'arrête au premier jour prévu manqué.
- * - Mode rattrapable : compte les séances accomplies tant que chaque semaine passée a été validée (0 raté).
+ * - Respecte la date de début effective (`startDate` / `created_at` / `globalStartDate`)
+ * - Mode strict : s'arrête au premier jour prévu actif manqué
+ * - Mode rattrapable : respecte le `cycleDays` (7j, 10j ou 14j) et le `weekStartDay`
  */
-export function calculateHabitStreak(habit, logs = null, realToday = new Date()) {
+export function calculateHabitStreak(habit, logs = null, realToday = new Date(), options = {}) {
     const doneSet = getHabitDoneSet(habit, logs);
     if (doneSet.size === 0) return 0;
 
     const scheduledDays = getHabitDays(habit);
-    const d = new Date(realToday);
-    d.setHours(12, 0, 0, 0);
+    const cycleDays = getHabitCycleDays(habit);
+    const effectiveStartISO = getHabitEffectiveStartDate(habit, logs, options.globalStartDate);
+    const todayISO = toLocalISO(realToday) || toLocalISO(new Date());
+    const d = new Date(`${todayISO}T12:00:00`);
 
     if (isHabitCatchup(habit)) {
         let streak = 0;
-        const curWeekEval = evaluateHabitWeek(habit, logs, d, d);
-        streak += curWeekEval.rawDoneCount ?? curWeekEval.doneCount;
+        const curEval = evaluateHabitWeek(habit, logs, d, d, options);
+        streak += curEval.rawDoneCount ?? curEval.doneCount;
 
-        // Parcourir les semaines précédentes (jusqu'à 52 semaines)
-        for (let w = 1; w <= 52; w++) {
-            const prevWeekRef = new Date(d);
-            prevWeekRef.setDate(d.getDate() - w * 7);
-            const ev = evaluateHabitWeek(habit, logs, prevWeekRef, d);
-            if (ev.targetCount === 0) continue;
+        for (let c = 1; c <= 52; c++) {
+            const prevRefISO = addDaysISO(curEval.cycleStart, -((c - 1) * cycleDays + 1));
+            const prevRef = new Date(`${prevRefISO}T12:00:00`);
+            const ev = evaluateHabitWeek(habit, logs, prevRef, d, options);
+            if (ev.targetCount === 0 && (ev.rawDoneCount ?? 0) === 0) break;
             if (ev.doneCount >= ev.targetCount || ev.missedCount === 0) {
                 streak += ev.rawDoneCount ?? ev.doneCount;
             } else {
@@ -360,19 +486,20 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date())
     }
 
     let streak = 0;
-    const todayStr = toLocalISO(d);
-    if (doneSet.has(todayStr)) {
+    if (doneSet.has(todayISO)) {
         streak++;
     }
 
     for (let i = 1; i <= 365; i++) {
-        const check = new Date(d);
-        check.setDate(d.getDate() - i);
-        const iso = toLocalISO(check);
-        if (doneSet.has(iso)) {
+        const checkISO = addDaysISO(todayISO, -i);
+        const checkObj = new Date(`${checkISO}T12:00:00`);
+        if (doneSet.has(checkISO)) {
             streak++;
-        } else if (scheduledDays.includes(check.getDay())) {
-            break;
+        } else {
+            if (effectiveStartISO && checkISO < effectiveStartISO) break;
+            if (scheduledDays.includes(checkObj.getDay())) {
+                break;
+            }
         }
     }
     return streak;
