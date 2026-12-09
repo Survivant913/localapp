@@ -1,19 +1,23 @@
 import { useState, useMemo, useEffect } from 'react';
 import {
     X, CheckCircle2, Circle, Layers, Clock, ArrowRight, Flag, Plus,
-    Users, Lock, FileText, SkipForward, RotateCcw, LogOut, Sparkles
+    Users, Lock, FileText, SkipForward, RotateCcw, LogOut
 } from 'lucide-react';
 import {
     PROJECT_STATUSES,
     calculateProjectProgress,
     countProjectStepStats,
+    extractObjectiveItems,
     flattenProjectSteps,
     formatAssigneeLabel,
     getDeadlineMeta,
+    getProjectBudgetSnapshot,
     getProjectCollaborators,
     getProjectHealth,
     isAssigneeCurrentUser,
     isProjectOwner,
+    mergeProjectBudgetSnapshot,
+    resolveProjectFundingState,
     toggleProjectStepInObjectives
 } from './utils/projectHelpers';
 
@@ -27,13 +31,19 @@ export default function FocusProjectModal({
     currentUserId,
     isPrivacyMode,
     shares = [],
+    accountShares = [],
     currentEmail = '',
-    onLeaveProject = null
+    onLeaveProject = null,
+    onQuickTransaction = null
 }) {
     const [activeTab, setActiveTab] = useState('execution'); // 'execution' | 'notes'
     const [stepFilter, setStepFilter] = useState('pending'); // 'pending' | 'mine' | 'all'
     const [selectedStepId, setSelectedStepId] = useState(null);
     const [quickStepTitle, setQuickStepTitle] = useState('');
+    const [showQuickTx, setShowQuickTx] = useState(false);
+    const [quickTxType, setQuickTxType] = useState('expense');
+    const [quickTxAmount, setQuickTxAmount] = useState('');
+    const [quickTxDesc, setQuickTxDesc] = useState('');
     const [notesDraft, setNotesDraft] = useState(null);
     const notesDirty = notesDraft !== null;
     const currentNotesValue = notesDraft !== null ? notesDraft : (project?.notes || '');
@@ -132,7 +142,8 @@ export default function FocusProjectModal({
         const title = quickStepTitle.trim();
         if (!title) return;
 
-        const objectives = Array.isArray(project.objectives) ? project.objectives : [];
+        const objectives = extractObjectiveItems(project.objectives || []);
+        const snapshot = getProjectBudgetSnapshot(project.objectives || []);
         let nextObjectives;
         if (activeStep?.objId && activeStep.isSub) {
             nextObjectives = objectives.map((obj) =>
@@ -168,10 +179,11 @@ export default function FocusProjectModal({
                 }
             ];
         }
-        const nextProgress = calculateProjectProgress(nextObjectives);
+        const mergedObjectives = mergeProjectBudgetSnapshot(nextObjectives, snapshot);
+        const nextProgress = calculateProjectProgress(mergedObjectives);
         updateProject(
-            { ...project, objectives: nextObjectives, progress: nextProgress },
-            { objectives: nextObjectives, progress: nextProgress }
+            { ...project, objectives: mergedObjectives, progress: nextProgress },
+            { objectives: mergedObjectives, progress: nextProgress }
         );
         setQuickStepTitle('');
     };
@@ -196,31 +208,33 @@ export default function FocusProjectModal({
         onClose();
     };
 
-    const cost = parseFloat(project.cost) || 0;
     const isSharedProject = projectShares.length > 0 || !isOwner;
-    let financeInfo = null;
-    if (cost > 0) {
-        if (!isOwner) {
-            financeInfo = { cost, isPrivateOnly: true };
-        } else {
-            const linkedAccount = project.linkedAccountId
-                ? accounts.find((a) => String(a.id) === String(project.linkedAccountId))
-                : null;
-            const balance = linkedAccount && getAccountBalance
-                ? getAccountBalance(linkedAccount.id)
-                : (availableForProjects ?? 0);
-            const pct = Math.min(100, Math.round((balance / cost) * 100));
-            const missing = Math.max(0, cost - balance);
-            financeInfo = {
-                cost,
-                balance,
-                pct,
-                missing,
-                accountName: linkedAccount ? linkedAccount.name : 'Budget Libre Global',
-                isPrivateOnly: false
-            };
-        }
-    }
+    const financeInfo = resolveProjectFundingState({
+        project,
+        accounts,
+        accountShares,
+        getAccountBalance,
+        availableForProjectsGlobal: availableForProjects,
+        currentUserId,
+        currentEmail
+    });
+
+    const handleSubmitQuickTx = (e) => {
+        e.preventDefault();
+        if (!financeInfo?.canTransact || !onQuickTransaction || !financeInfo.linkedAccountId) return;
+        const parsed = parseFloat(String(quickTxAmount).replace(',', '.'));
+        if (!parsed || parsed <= 0) return;
+        const label = quickTxDesc.trim() || `${quickTxType === 'expense' ? 'Dépense' : 'Apport'} — ${project.title}`;
+        onQuickTransaction({
+            accountId: financeInfo.linkedAccountId,
+            type: quickTxType,
+            amount: parsed,
+            description: label
+        });
+        setQuickTxAmount('');
+        setQuickTxDesc('');
+        setShowQuickTx(false);
+    };
 
     const priorityStyle = (p) => {
         if (p === 'Haute' || p === 'high') return 'border-rose-500/40 text-rose-500 bg-rose-500/5';
@@ -356,37 +370,116 @@ export default function FocusProjectModal({
 
                             {financeInfo && (
                                 <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113]">
-                                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-2">
-                                        {financeInfo.isPrivateOnly ? 'Budget projet' : 'Financement'}
-                                    </span>
+                                    <div className="flex items-center justify-between mb-2">
+                                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 flex items-center gap-1">
+                                            {financeInfo.isPrivateOnly && <Lock size={10} />}
+                                            {financeInfo.isPrivateOnly ? 'Budget projet' : 'Financement'}
+                                            {financeInfo.isSharedAccount && (
+                                                <span className="px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-[9px] text-zinc-500">Partagé</span>
+                                            )}
+                                        </span>
+                                        {financeInfo.canTransact && onQuickTransaction && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowQuickTx((prev) => !prev)}
+                                                className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:underline"
+                                            >
+                                                {showQuickTx ? 'Fermer' : '+ Opération'}
+                                            </button>
+                                        )}
+                                    </div>
                                     {financeInfo.isPrivateOnly ? (
-                                        <div className="flex justify-between items-center text-xs font-mono">
-                                            <span className="text-zinc-500 flex items-center gap-1">
-                                                <Lock size={11} /> Coût estimé
-                                            </span>
-                                            <span className="font-bold text-zinc-900 dark:text-white">{financeInfo.cost.toLocaleString()} €</span>
+                                        <div className="space-y-2">
+                                            <div className="flex justify-between items-center text-xs font-mono">
+                                                <span className="text-zinc-500">Coût cible</span>
+                                                <span className="font-bold text-zinc-900 dark:text-white">{financeInfo.cost.toLocaleString()} €</span>
+                                            </div>
+                                            {financeInfo.fundingPercent !== null ? (
+                                                <>
+                                                    <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
+                                                        <div
+                                                            className={`h-full transition-all duration-300 ${financeInfo.fundingPercent >= 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                            style={{ width: `${financeInfo.fundingPercent}%` }}
+                                                        />
+                                                    </div>
+                                                    <div className="flex justify-between text-[11px] font-mono text-zinc-500">
+                                                        <span>Jauge confidentielle</span>
+                                                        <span className="font-bold text-zinc-900 dark:text-white">{financeInfo.fundingPercent}%</span>
+                                                    </div>
+                                                </>
+                                            ) : (
+                                                <p className="text-[11px] font-mono text-zinc-400">Jauge en attente de mise à jour par l’hôte.</p>
+                                            )}
                                         </div>
                                     ) : (
                                         <>
                                             <div className="flex justify-between items-baseline text-xs mb-1.5">
                                                 <span className="text-zinc-500 truncate pr-2">{financeInfo.accountName}</span>
                                                 <span className="font-mono font-bold text-zinc-900 dark:text-white shrink-0">
-                                                    {isPrivacyMode ? '•••' : `${financeInfo.pct}%`}
+                                                    {isPrivacyMode ? '•••' : `${financeInfo.fundingPercent}%`}
                                                 </span>
                                             </div>
                                             <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden mb-1.5">
                                                 <div
-                                                    className={`h-full ${financeInfo.pct >= 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
-                                                    style={{ width: `${financeInfo.pct}%` }}
+                                                    className={`h-full ${financeInfo.fundingPercent >= 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                    style={{ width: `${financeInfo.fundingPercent}%` }}
                                                 />
                                             </div>
                                             <div className="text-[11px] font-mono text-zinc-500">
                                                 {isPrivacyMode
                                                     ? 'Solde masqué'
-                                                    : (financeInfo.missing === 0
+                                                    : (financeInfo.missingAmount === 0
                                                         ? 'Financé à 100%'
-                                                        : `Manque ${financeInfo.missing.toLocaleString()} € / ${financeInfo.cost.toLocaleString()} €`)}
+                                                        : `Manque ${financeInfo.missingAmount.toLocaleString()} € / ${financeInfo.cost.toLocaleString()} €`)}
                                             </div>
+                                            {showQuickTx && financeInfo.canTransact && onQuickTransaction && (
+                                                <form onSubmit={handleSubmitQuickTx} className="mt-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
+                                                    <div className="grid grid-cols-2 gap-1">
+                                                        {[
+                                                            { id: 'expense', label: 'Dépense' },
+                                                            { id: 'income', label: 'Apport' }
+                                                        ].map((t) => (
+                                                            <button
+                                                                key={t.id}
+                                                                type="button"
+                                                                onClick={() => setQuickTxType(t.id)}
+                                                                className={`py-1 rounded text-[10px] font-mono font-bold border ${
+                                                                    quickTxType === t.id
+                                                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                                                                }`}
+                                                            >
+                                                                {t.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                    <div className="flex gap-1.5">
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0.01"
+                                                            required
+                                                            value={quickTxAmount}
+                                                            onChange={(e) => setQuickTxAmount(e.target.value)}
+                                                            placeholder="€"
+                                                            className="w-20 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                        />
+                                                        <input
+                                                            type="text"
+                                                            value={quickTxDesc}
+                                                            onChange={(e) => setQuickTxDesc(e.target.value)}
+                                                            placeholder="Libellé..."
+                                                            className="flex-1 min-w-0 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                        />
+                                                    </div>
+                                                    <button
+                                                        type="submit"
+                                                        className="w-full py-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold"
+                                                    >
+                                                        Valider
+                                                    </button>
+                                                </form>
+                                            )}
                                         </>
                                     )}
                                 </div>
@@ -527,7 +620,7 @@ export default function FocusProjectModal({
                                         </div>
                                     ) : (
                                         <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] mb-5 text-center">
-                                            <Sparkles size={22} className="mx-auto mb-2 text-zinc-400" />
+                                            <Layers size={22} className="mx-auto mb-2 text-zinc-400" />
                                             <h3 className="text-base font-bold text-zinc-900 dark:text-white mb-1">
                                                 Aucune étape définie
                                             </h3>

@@ -3,7 +3,7 @@ import {
     Plus, Trash2, CheckCircle2, Circle, Layers, Clock, ArrowRight,
     FileText, Flag, X, Search, Users, Maximize2, Edit2, Wallet, Copy, LogOut,
     ChevronUp, ChevronDown, LayoutList, Columns3, CalendarRange, CheckSquare,
-    AlertTriangle, Sparkles, Lock, UserCheck, StickyNote, SlidersHorizontal, ExternalLink
+    AlertTriangle, Lock, UserCheck, StickyNote, SlidersHorizontal, ExternalLink
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import ShareProjectModal from './ShareProjectModal';
@@ -12,20 +12,23 @@ import { emitDeepLink } from './utils/notificationRouting';
 import {
     PROJECT_PRIORITIES,
     PROJECT_STATUSES,
-    PROJECT_TEMPLATES,
     STEP_PRIORITIES,
     calculateProjectProgress,
+    canAccessProjectLinkedAccount,
     countProjectStepStats,
+    extractObjectiveItems,
     formatAssigneeLabel,
     getDeadlineMeta,
+    getProjectBudgetSnapshot,
     getProjectCollaborators,
     getProjectHealth,
     hasProjectAccess,
-    instantiateProjectTemplate,
     isAssigneeCurrentUser,
     isProjectOwner,
     mapProjectForDB,
+    mergeProjectBudgetSnapshot,
     normalizeEmail,
+    resolveProjectFundingState,
     toLocalDateKey,
     toggleProjectStepInObjectives
 } from './utils/projectHelpers';
@@ -33,6 +36,7 @@ import {
 export default function ProjectsManager({ data, updateData, setView }) {
     const projects = useMemo(() => data?.projects || [], [data?.projects]);
     const projectShares = useMemo(() => data?.project_shares || [], [data?.project_shares]);
+    const accountShares = useMemo(() => data?.account_shares || [], [data?.account_shares]);
     const accounts = useMemo(() => data?.budget?.accounts || [], [data?.budget?.accounts]);
     const transactions = useMemo(() => data?.budget?.transactions || [], [data?.budget?.transactions]);
     const allNotes = useMemo(() => data?.notes || [], [data?.notes]);
@@ -58,7 +62,12 @@ export default function ProjectsManager({ data, updateData, setView }) {
     const [focusedProjectId, setFocusedProjectId] = useState(null);
     const [sharingProjectId, setSharingProjectId] = useState(null);
     const [deletingProjectId, setDeletingProjectId] = useState(null);
-    const [selectedTemplateId, setSelectedTemplateId] = useState('');
+
+    // Inline Quick Budget Operation State
+    const [quickTxProjectId, setQuickTxProjectId] = useState(null);
+    const [quickTxType, setQuickTxType] = useState('expense');
+    const [quickTxAmount, setQuickTxAmount] = useState('');
+    const [quickTxDesc, setQuickTxDesc] = useState('');
 
     // Form State
     const [formData, setFormData] = useState({
@@ -417,7 +426,6 @@ export default function ProjectsManager({ data, updateData, setView }) {
     // Open Create / Edit Modal
     const openCreateModal = () => {
         setEditingProjectId(null);
-        setSelectedTemplateId('');
         setFormData({
             title: '',
             description: '',
@@ -432,7 +440,6 @@ export default function ProjectsManager({ data, updateData, setView }) {
 
     const openEditModal = (project) => {
         setEditingProjectId(project.id);
-        setSelectedTemplateId('');
         setFormData({
             title: project.title || '',
             description: project.description || '',
@@ -489,7 +496,6 @@ export default function ProjectsManager({ data, updateData, setView }) {
 
             patchProject(activeEditingProject.id, updatedFields, dbPatch);
         } else {
-            const initialObjectives = selectedTemplateId ? instantiateProjectTemplate(selectedTemplateId) : [];
             const newId = Date.now();
             const newProj = {
                 id: newId,
@@ -501,7 +507,7 @@ export default function ProjectsManager({ data, updateData, setView }) {
                 deadline: formData.deadline,
                 cost: parsedCost,
                 linkedAccountId: formData.linkedAccountId || null,
-                objectives: initialObjectives,
+                objectives: [],
                 progress: 0,
                 notes: ''
             };
@@ -521,7 +527,7 @@ export default function ProjectsManager({ data, updateData, setView }) {
         const seed = Date.now();
         const owner = isProjectOwner(project, currentUserId);
         let idx = 1;
-        const clonedObjectives = (project.objectives || []).map((obj) => ({
+        const clonedObjectives = extractObjectiveItems(project.objectives || []).map((obj) => ({
             ...obj,
             id: `${seed}-${idx++}`,
             completed: false,
@@ -556,12 +562,15 @@ export default function ProjectsManager({ data, updateData, setView }) {
         setExpandedId(clone.id);
     };
 
-    // Objective & Sub-objective handlers (all atomic partial patches)
+    // Objective & Sub-objective handlers (all atomic partial patches, preserving budget snapshot meta)
     const updateObjectivesAtomic = (projectId, transformFn) => {
         patchProject(
             projectId,
             (proj) => {
-                const nextObjectives = transformFn(proj.objectives || []);
+                const rawObjectives = proj.objectives || [];
+                const snapshot = getProjectBudgetSnapshot(rawObjectives);
+                const nextItems = transformFn(extractObjectiveItems(rawObjectives));
+                const nextObjectives = mergeProjectBudgetSnapshot(nextItems, snapshot);
                 return {
                     objectives: nextObjectives,
                     progress: calculateProjectProgress(nextObjectives)
@@ -572,12 +581,6 @@ export default function ProjectsManager({ data, updateData, setView }) {
                 progress: updatedProj.progress
             })
         );
-    };
-
-    const handleApplyTemplate = (projectId, templateId) => {
-        const generated = instantiateProjectTemplate(templateId);
-        if (generated.length === 0) return;
-        updateObjectivesAtomic(projectId, (prev) => [...prev, ...generated]);
     };
 
     const handleAddObjective = (projectId, e) => {
@@ -613,10 +616,12 @@ export default function ProjectsManager({ data, updateData, setView }) {
         patchProject(
             projectId,
             (proj) => {
-                const list = [...(proj.objectives || [])];
+                const rawObjectives = proj.objectives || [];
+                const snapshot = getProjectBudgetSnapshot(rawObjectives);
+                const list = [...extractObjectiveItems(rawObjectives)];
                 if (targetIndex < 0 || targetIndex >= list.length) return {};
                 [list[objIndex], list[targetIndex]] = [list[targetIndex], list[objIndex]];
-                return { objectives: list };
+                return { objectives: mergeProjectBudgetSnapshot(list, snapshot) };
             },
             (updated) => ({ objectives: updated.objectives })
         );
@@ -862,7 +867,7 @@ export default function ProjectsManager({ data, updateData, setView }) {
                         p.title,
                         p.description,
                         p.notes,
-                        ...(p.objectives || []).flatMap((o) => [o.title, ...(o.subObjectives || []).map((s) => s.title)])
+                        ...extractObjectiveItems(p.objectives || []).flatMap((o) => [o.title, ...(o.subObjectives || []).map((s) => s.title)])
                     ]
                         .filter(Boolean)
                         .join(' ')
@@ -894,30 +899,61 @@ export default function ProjectsManager({ data, updateData, setView }) {
             });
     }, [visibleProjects, filterStatus, filterPriority, filterScope, searchQuery, sortBy, currentUserId, currentEmail, todayKey, projectShares]);
 
-    // Financial isolation helper: strict owner gate
-    const getProjectFinancialStatus = (project) => {
-        const isOwner = isProjectOwner(project, currentUserId);
-        const cost = parseFloat(project.cost) || 0;
-        if (cost <= 0) return null;
-        if (!isOwner) return { cost, isPrivateOnly: true };
+    // Financial isolation & shared account permissions
+    const getProjectFinancialStatus = (project) =>
+        resolveProjectFundingState({
+            project,
+            accounts,
+            accountShares,
+            transactions,
+            getAccountBalance,
+            availableForProjectsGlobal,
+            currentUserId,
+            currentEmail
+        });
 
-        let accountName = 'Budget Libre Global';
-        let availableBalance = availableForProjectsGlobal;
-        let linkedAcc = null;
-        if (project.linkedAccountId) {
-            linkedAcc = accounts.find((a) => String(a.id) === String(project.linkedAccountId));
-            if (linkedAcc) {
-                accountName = linkedAcc.name;
-                availableBalance = getAccountBalance(linkedAcc.id);
+    const handleProjectQuickTransaction = (project, { accountId, type, amount, description }) => {
+        if (!project || !accountId) return;
+        if (!isProjectAccessibleLive(project.id)) return;
+        const current = latestDataRef.current;
+        const accAccess = canAccessProjectLinkedAccount({
+            project,
+            accounts: current?.budget?.accounts || [],
+            accountShares: current?.account_shares || [],
+            currentUserId: current?.profile?.id || null,
+            currentEmail: current?.profile?.email || ''
+        });
+        if (!accAccess.hasAccountAccess || !accAccess.linkedAccount) return;
+
+        const parsedAmt = parseFloat(String(amount).replace(',', '.'));
+        if (!parsedAmt || parsedAmt <= 0) return;
+
+        const txId = Date.now();
+        const newTx = {
+            id: txId,
+            amount: parsedAmt,
+            type: type === 'income' ? 'income' : 'expense',
+            description: String(description || `${type === 'income' ? 'Apport' : 'Dépense'} — ${project.title}`).trim(),
+            date: new Date().toISOString(),
+            accountId,
+            archived: false,
+            category: 'autre'
+        };
+
+        updateData(
+            (prev) => ({
+                ...prev,
+                budget: {
+                    ...(prev?.budget || {}),
+                    transactions: [newTx, ...(prev?.budget?.transactions || [])]
+                }
+            }),
+            {
+                table: 'transactions',
+                action: 'insert',
+                data: { ...newTx, account_id: accountId }
             }
-        }
-        const fundingPercent = Math.min(100, Math.max(0, Math.round((availableBalance / cost) * 100)));
-        const missingAmount = Math.max(0, cost - availableBalance);
-        const recentTx = linkedAcc
-            ? transactions.filter((t) => String(t.accountId) === String(linkedAcc.id)).slice(0, 3)
-            : [];
-
-        return { cost, availableBalance, fundingPercent, missingAmount, accountName, recentTx, isPrivateOnly: false };
+        );
     };
 
     const getPriorityBadgeStyle = (p) => {
@@ -1141,7 +1177,7 @@ export default function ProjectsManager({ data, updateData, setView }) {
                     <Layers className="w-10 h-10 text-zinc-400 mx-auto mb-3 opacity-60" />
                     <p className="text-zinc-700 dark:text-zinc-300 font-bold text-sm">Aucun projet trouvé</p>
                     <p className="text-zinc-500 text-xs font-mono mt-1">
-                        Ajustez vos filtres ou créez un nouveau projet avec un modèle de démarrage.
+                        Ajustez vos filtres ou créez un nouveau projet.
                     </p>
                     <button
                         type="button"
@@ -1345,27 +1381,31 @@ export default function ProjectsManager({ data, updateData, setView }) {
                                                     )}
                                                 </div>
 
-                                                {project.objectives && project.objectives.length > 0 && (
-                                                    <div className="flex flex-wrap gap-1.5 mt-2">
-                                                        {project.objectives.slice(0, 4).map((obj) => (
-                                                            <span
-                                                                key={obj.id}
-                                                                className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
-                                                                    obj.completed
-                                                                        ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/5 line-through'
-                                                                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
-                                                                }`}
-                                                            >
-                                                                {obj.title}
-                                                            </span>
-                                                        ))}
-                                                        {project.objectives.length > 4 && (
-                                                            <span className="text-[10px] font-mono text-zinc-400 px-1">
-                                                                +{project.objectives.length - 4}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                )}
+                                                {(() => {
+                                                    const items = extractObjectiveItems(project.objectives || []);
+                                                    if (items.length === 0) return null;
+                                                    return (
+                                                        <div className="flex flex-wrap gap-1.5 mt-2">
+                                                            {items.slice(0, 4).map((obj) => (
+                                                                <span
+                                                                    key={obj.id}
+                                                                    className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                                                                        obj.completed
+                                                                            ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/5 line-through'
+                                                                            : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
+                                                                    }`}
+                                                                >
+                                                                    {obj.title}
+                                                                </span>
+                                                            ))}
+                                                            {items.length > 4 && (
+                                                                <span className="text-[10px] font-mono text-zinc-400 px-1">
+                                                                    +{items.length - 4}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
                                             </div>
 
                                             <div className="flex flex-wrap items-center gap-4 shrink-0">
@@ -1429,7 +1469,7 @@ export default function ProjectsManager({ data, updateData, setView }) {
                                 ? noteDrafts[String(project.id)]
                                 : (project.notes || '');
                         const linkedNotes = allNotes.filter((n) => String(n.linkedProjectId) === String(project.id));
-                        const objectives = project.objectives || [];
+                        const objectives = extractObjectiveItems(project.objectives || []);
 
                         // Filter objectives in detail view according to stepViewFilter
                         const displayedObjectives = objectives.filter((obj) => {
@@ -1664,25 +1704,11 @@ export default function ProjectsManager({ data, updateData, setView }) {
                                                 </div>
                                             </div>
 
-                                            {/* Quick Starter Templates if empty */}
                                             {objectives.length === 0 && (
-                                                <div className="p-4 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white dark:bg-[#111113]">
-                                                    <div className="flex items-center gap-1.5 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 mb-2">
-                                                        <Sparkles size={13} /> Modèles d’objectifs rapides
-                                                    </div>
-                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                        {PROJECT_TEMPLATES.map((tpl) => (
-                                                            <button
-                                                                key={tpl.id}
-                                                                type="button"
-                                                                onClick={() => handleApplyTemplate(project.id, tpl.id)}
-                                                                className="text-left p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-500 bg-zinc-50 dark:bg-[#09090b] transition-colors"
-                                                            >
-                                                                <div className="text-xs font-bold text-zinc-900 dark:text-white">{tpl.label}</div>
-                                                                <div className="text-[11px] text-zinc-500 mt-0.5">{tpl.description}</div>
-                                                            </button>
-                                                        ))}
-                                                    </div>
+                                                <div className="p-4 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white dark:bg-[#111113] text-center">
+                                                    <p className="text-xs font-mono text-zinc-500">
+                                                        Aucun objectif défini pour ce projet. Ajoutez votre première étape ci-dessous.
+                                                    </p>
                                                 </div>
                                             )}
 
@@ -2136,17 +2162,57 @@ export default function ProjectsManager({ data, updateData, setView }) {
                                             {/* Financial Panel (strictly gated) */}
                                             {financialStatus && (
                                                 <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
-                                                    <div className="flex items-center justify-between">
+                                                    <div className="flex items-center justify-between gap-2">
                                                         <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-1.5">
                                                             <Wallet size={13} /> Budget & Trésorerie
                                                         </span>
-                                                        {financialStatus.isPrivateOnly && <Lock size={12} className="text-zinc-400" />}
+                                                        <div className="flex items-center gap-1.5">
+                                                            {financialStatus.isSharedAccount && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[9px] font-mono text-zinc-500">
+                                                                    Compte partagé
+                                                                </span>
+                                                            )}
+                                                            {financialStatus.isPrivateOnly && <Lock size={12} className="text-zinc-400" />}
+                                                            {financialStatus.canTransact && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setQuickTxProjectId((prev) => (String(prev) === String(project.id) ? null : project.id));
+                                                                        setQuickTxAmount('');
+                                                                        setQuickTxDesc('');
+                                                                    }}
+                                                                    className="px-2 py-0.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold hover:opacity-90"
+                                                                >
+                                                                    {String(quickTxProjectId) === String(project.id) ? 'Fermer' : '+ Opération'}
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     </div>
 
                                                     {financialStatus.isPrivateOnly ? (
-                                                        <div className="flex justify-between text-xs font-mono">
-                                                            <span className="text-zinc-500">Coût estimé</span>
-                                                            <span className="font-bold text-zinc-900 dark:text-white">{financialStatus.cost.toLocaleString()} €</span>
+                                                        <div className="space-y-2.5">
+                                                            <div className="flex justify-between text-xs font-mono">
+                                                                <span className="text-zinc-500">Coût cible</span>
+                                                                <span className="font-bold text-zinc-900 dark:text-white">{financialStatus.cost.toLocaleString()} €</span>
+                                                            </div>
+                                                            {financialStatus.fundingPercent !== null ? (
+                                                                <>
+                                                                    <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-900 rounded-full overflow-hidden">
+                                                                        <div
+                                                                            className={`h-full transition-all duration-300 ${financialStatus.fundingPercent >= 100 ? 'bg-emerald-500' : 'bg-zinc-900 dark:bg-white'}`}
+                                                                            style={{ width: `${financialStatus.fundingPercent}%` }}
+                                                                        />
+                                                                    </div>
+                                                                    <div className="flex justify-between text-[11px] font-mono text-zinc-500">
+                                                                        <span>Jauge confidentielle</span>
+                                                                        <span className="font-bold text-zinc-900 dark:text-white">{financialStatus.fundingPercent}%</span>
+                                                                    </div>
+                                                                </>
+                                                            ) : (
+                                                                <p className="text-[11px] font-mono text-zinc-400">
+                                                                    Compte non partagé — en attente de synchronisation de la jauge par l’hôte.
+                                                                </p>
+                                                            )}
                                                         </div>
                                                     ) : (
                                                         <>
@@ -2166,6 +2232,68 @@ export default function ProjectsManager({ data, updateData, setView }) {
                                                                 <span>{isPrivacyMode ? 'Solde masqué' : `Dispo : ${financialStatus.availableBalance.toLocaleString()} €`}</span>
                                                                 <span>Cible : {financialStatus.cost.toLocaleString()} €</span>
                                                             </div>
+                                                            {String(quickTxProjectId) === String(project.id) && financialStatus.canTransact && (
+                                                                <form
+                                                                    onSubmit={(e) => {
+                                                                        e.preventDefault();
+                                                                        handleProjectQuickTransaction(project, {
+                                                                            accountId: financialStatus.linkedAccountId,
+                                                                            type: quickTxType,
+                                                                            amount: quickTxAmount,
+                                                                            description: quickTxDesc
+                                                                        });
+                                                                        setQuickTxAmount('');
+                                                                        setQuickTxDesc('');
+                                                                        setQuickTxProjectId(null);
+                                                                    }}
+                                                                    className="pt-2 border-t border-zinc-100 dark:border-zinc-800 space-y-2"
+                                                                >
+                                                                    <div className="grid grid-cols-2 gap-1">
+                                                                        {[
+                                                                            { id: 'expense', label: 'Dépense' },
+                                                                            { id: 'income', label: 'Apport' }
+                                                                        ].map((opt) => (
+                                                                            <button
+                                                                                key={opt.id}
+                                                                                type="button"
+                                                                                onClick={() => setQuickTxType(opt.id)}
+                                                                                className={`py-1 rounded text-[10px] font-mono font-bold border ${
+                                                                                    quickTxType === opt.id
+                                                                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                                                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                                                                                }`}
+                                                                            >
+                                                                                {opt.label}
+                                                                            </button>
+                                                                        ))}
+                                                                    </div>
+                                                                    <div className="flex gap-1.5">
+                                                                        <input
+                                                                            type="number"
+                                                                            step="any"
+                                                                            min="0.01"
+                                                                            required
+                                                                            value={quickTxAmount}
+                                                                            onChange={(e) => setQuickTxAmount(e.target.value)}
+                                                                            placeholder="€"
+                                                                            className="w-20 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                                        />
+                                                                        <input
+                                                                            type="text"
+                                                                            value={quickTxDesc}
+                                                                            onChange={(e) => setQuickTxDesc(e.target.value)}
+                                                                            placeholder="Libellé..."
+                                                                            className="flex-1 min-w-0 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                                        />
+                                                                    </div>
+                                                                    <button
+                                                                        type="submit"
+                                                                        className="w-full py-1.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[11px] font-mono font-bold"
+                                                                    >
+                                                                        Enregistrer l’opération
+                                                                    </button>
+                                                                </form>
+                                                            )}
                                                             {financialStatus.recentTx.length > 0 && !isPrivacyMode && (
                                                                 <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 space-y-1">
                                                                     <span className="text-[10px] font-mono uppercase text-zinc-400 block">Derniers mouvements</span>
@@ -2427,25 +2555,6 @@ export default function ProjectsManager({ data, updateData, setView }) {
                                 </div>
                             )}
 
-                            {/* Starter Template on Creation */}
-                            {!activeEditingProject && (
-                                <div>
-                                    <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
-                                        Modèle de structure (optionnel)
-                                    </label>
-                                    <select
-                                        value={selectedTemplateId}
-                                        onChange={(e) => setSelectedTemplateId(e.target.value)}
-                                        className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-xs font-mono text-zinc-900 dark:text-white outline-none"
-                                    >
-                                        <option value="">Aucun (projet vide)</option>
-                                        {PROJECT_TEMPLATES.map((tpl) => (
-                                            <option key={tpl.id} value={tpl.id}>{tpl.label} — {tpl.description}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                            )}
-
                             <div className="flex justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
                                 <button
                                     type="button"
@@ -2518,8 +2627,10 @@ export default function ProjectsManager({ data, updateData, setView }) {
                     currentUserId={currentUserId}
                     isPrivacyMode={isPrivacyMode}
                     shares={projectShares}
+                    accountShares={accountShares}
                     currentEmail={currentEmail}
                     onLeaveProject={handleLeaveProject}
+                    onQuickTransaction={(payload) => handleProjectQuickTransaction(activeFocusedProject, payload)}
                 />
             )}
 

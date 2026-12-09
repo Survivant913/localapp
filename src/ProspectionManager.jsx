@@ -632,7 +632,7 @@ export default function ProspectionManager({ currentUser }) {
                                 <h3 className="text-sm font-mono font-bold uppercase text-zinc-900 dark:text-white flex items-center gap-2">
                                     <Users size={16} /> Collaborateurs sur la carte
                                 </h3>
-                                <button type="button" onClick={() => setSharingBoardId(null)} className="text-zinc-500 hover:text-white"><X size={16} /></button>
+                                <button type="button" onClick={() => setSharingBoardId(null)} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
                             </div>
 
                             <form onSubmit={inviteCollaborator} className="flex gap-2">
@@ -670,7 +670,7 @@ export default function ProspectionManager({ currentUser }) {
         );
     }
 
-    // VUE CARTE ACTIVE (En-tête + switchers prêts pour Étapes 2-4)
+    // VUE CARTE ACTIVE (En-tête + switchers compatibles thème clair & sombre)
     return (
         <div className="h-full flex flex-col bg-zinc-100 dark:bg-[#09090b]">
             <header className="bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -678,29 +678,29 @@ export default function ProspectionManager({ currentUser }) {
                     <button
                         type="button"
                         onClick={() => setActiveBoardId(null)}
-                        className="p-2 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-white"
+                        className="p-2 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
                         title="Retour aux cartes"
                     >
                         <ArrowLeft size={16} />
                     </button>
                     <div>
-                        <h2 className="text-sm font-bold text-white">{activeBoard.title}</h2>
+                        <h2 className="text-sm font-bold text-zinc-900 dark:text-white">{activeBoard.title}</h2>
                     </div>
-                    <span className="px-2 py-0.5 rounded bg-[#09090b] border border-zinc-800 text-[10px] font-mono text-zinc-400">
+                    <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
                         [{syncStatus}]
                     </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                     <button
                         type="button"
                         onClick={() => setIsAddCompanyOpen(true)}
-                        className="px-3 py-1.5 rounded-lg bg-white text-black text-xs font-mono font-bold flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-mono font-bold flex items-center gap-1 hover:opacity-90"
                     >
                         <Plus size={13} /> Entreprise
                     </button>
 
-                    <div className="flex bg-[#09090b] border border-zinc-800 p-1 rounded-lg text-xs font-mono">
+                    <div className="flex bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-1 rounded-lg text-xs font-mono">
                         {[
                             { id: 'list', label: 'Tableau', icon: Table2 },
                             { id: 'kanban', label: 'Kanban', icon: Columns3 },
@@ -711,7 +711,7 @@ export default function ProspectionManager({ currentUser }) {
                                     key={v.id}
                                     type="button"
                                     onClick={() => setActiveView(v.id)}
-                                    className={`px-3 py-1 rounded flex items-center gap-1.5 font-bold transition-colors ${activeView === v.id ? 'bg-white text-black' : 'text-zinc-500 hover:text-zinc-200'
+                                    className={`px-3 py-1 rounded flex items-center gap-1.5 font-bold transition-colors ${activeView === v.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-black' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                                         }`}
                                 >
                                     <Icon size={13} /> {v.label}
@@ -723,7 +723,7 @@ export default function ProspectionManager({ currentUser }) {
                     <button
                         type="button"
                         onClick={() => setIsScriptOpen(p => !p)}
-                        className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-bold flex items-center gap-1.5 ${isScriptOpen ? 'bg-white text-black border-white' : 'border-zinc-800 bg-[#09090b] text-zinc-200'
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-bold flex items-center gap-1.5 ${isScriptOpen ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400'
                             }`}
                     >
                         <FileText size={13} /> Script
@@ -732,7 +732,7 @@ export default function ProspectionManager({ currentUser }) {
                     <button
                         type="button"
                         onClick={() => setSharingBoardId(activeBoard.id)}
-                        className="px-3 py-1.5 rounded-lg border border-zinc-800 bg-[#09090b] text-xs font-mono text-zinc-200 flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] hover:border-zinc-400 text-xs font-mono text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5"
                     >
                         <Users size={13} /> Inviter ({shares.filter(s => s.board_id === activeBoard.id).length})
                     </button>
@@ -740,12 +740,12 @@ export default function ProspectionManager({ currentUser }) {
             </header>
 
             {/* Départements + Filtres + KPIs */}
-            <div className="bg-[#111113] border-b border-zinc-800 px-4 py-2 space-y-2 text-xs">
+            <div className="bg-white/90 dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-4 py-2.5 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
                     <button
                         type="button"
                         onClick={() => setDeptFilter('ALL')}
-                        className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border ${deptFilter === 'ALL' ? 'bg-white text-black border-white font-bold' : 'bg-[#09090b] text-zinc-400 border-zinc-800'}`}
+                        className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border ${deptFilter === 'ALL' ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white font-bold' : 'bg-zinc-50 dark:bg-[#09090b] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400'}`}
                     >
                         Tous ({activeBoardData.companies.length})
                     </button>
@@ -756,7 +756,7 @@ export default function ProspectionManager({ currentUser }) {
                                 key={d.code}
                                 type="button"
                                 onClick={() => setDeptFilter(d.code)}
-                                className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border ${deptFilter === d.code ? 'bg-white text-black border-white font-bold' : 'bg-[#09090b] text-zinc-400 border-zinc-800 hover:border-zinc-600'}`}
+                                className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border ${deptFilter === d.code ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white font-bold' : 'bg-zinc-50 dark:bg-[#09090b] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'}`}
                             >
                                 {d.code} · {d.name} ({count})
                             </button>
@@ -765,7 +765,7 @@ export default function ProspectionManager({ currentUser }) {
                     <button
                         type="button"
                         onClick={() => setIsDeptModalOpen(true)}
-                        className="px-2 py-1 rounded-lg bg-[#09090b] border border-zinc-800 hover:border-zinc-500 text-zinc-400 hover:text-white font-mono text-[11px] flex items-center gap-1"
+                        className="px-2 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-500 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white font-mono text-[11px] flex items-center gap-1"
                     >
                         <Settings2 size={11} /> Dépts
                     </button>
@@ -774,24 +774,24 @@ export default function ProspectionManager({ currentUser }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                         <div className="relative">
-                            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500" />
+                            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
                             <input
                                 type="text"
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 placeholder="Rechercher..."
-                                className="pl-7 pr-3 py-1 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none w-44"
+                                className="pl-7 pr-3 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none w-44 focus:border-zinc-500"
                             />
                         </div>
-                        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-[#09090b] border border-zinc-800 text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
+                        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
                             <option value="ALL">Statut : Tous</option>
                             {PROSPECTION_STATUSES.map(st => <option key={st} value={st}>{st}</option>)}
                         </select>
-                        <select value={materialFilter} onChange={(e) => setMaterialFilter(e.target.value)} className="bg-[#09090b] border border-zinc-800 text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
+                        <select value={materialFilter} onChange={(e) => setMaterialFilter(e.target.value)} className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
                             <option value="ALL">Tags : Tous</option>
                             {activeBoardData.materials.map(m => <option key={m} value={m}>{m}</option>)}
                         </select>
-                        <select value={contactFilter} onChange={(e) => setContactFilter(e.target.value)} className="bg-[#09090b] border border-zinc-800 text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
+                        <select value={contactFilter} onChange={(e) => setContactFilter(e.target.value)} className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
                             <option value="ALL">Relance : Tous</option>
                             <option value="OVERDUE">Relance due / aujourd'hui</option>
                             <option value="HAS_FOLLOWUP">Avec date de relance</option>
@@ -799,7 +799,7 @@ export default function ProspectionManager({ currentUser }) {
                             <option value="HAS_PHONE">Avec tél</option>
                             <option value="HAS_EMAIL">Avec email</option>
                         </select>
-                        <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-[#09090b] border border-zinc-800 text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
+                        <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 text-[11px] px-2.5 py-1 rounded-lg outline-none">
                             <option value="DEFAULT">Tri : Ajout</option>
                             <option value="NAME_ASC">Nom (A→Z)</option>
                             <option value="DEPT_ASC">Département</option>
@@ -808,17 +808,17 @@ export default function ProspectionManager({ currentUser }) {
                             <option value="FOLLOWUP_ASC">Date relance</option>
                         </select>
                         {hasActiveFilters && (
-                            <button type="button" onClick={resetFilters} className="px-2 py-1 rounded-lg bg-zinc-800 text-white font-mono text-[11px]">
+                            <button type="button" onClick={resetFilters} className="px-2 py-1 rounded-lg bg-zinc-200 dark:bg-zinc-800 text-zinc-900 dark:text-white font-mono text-[11px]">
                                 ✕ Reset
                             </button>
                         )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono">
-                        <span className="text-zinc-500">Parc <strong className="text-white">{kpis.total}</strong></span>
-                        <span className="text-zinc-500">Pistes <strong className="text-black bg-white px-1.5 py-0.5 rounded">{kpis.open}</strong></span>
-                        <span className="text-zinc-500">Relances <strong className="text-zinc-200">{kpis.followup}</strong></span>
-                        <span className="text-zinc-500">Appels <strong className="text-zinc-200">{kpis.calls}</strong></span>
+                        <span className="text-zinc-500">Parc <strong className="text-zinc-900 dark:text-white">{kpis.total}</strong></span>
+                        <span className="text-zinc-500">Pistes <strong className="text-white dark:text-black bg-zinc-900 dark:bg-white px-1.5 py-0.5 rounded">{kpis.open}</strong></span>
+                        <span className="text-zinc-500">Relances <strong className="text-zinc-800 dark:text-zinc-200">{kpis.followup}</strong></span>
+                        <span className="text-zinc-500">Appels <strong className="text-zinc-800 dark:text-zinc-200">{kpis.calls}</strong></span>
                         <span className="text-zinc-500">{filteredCompanies.length}/{kpis.total}</span>
                     </div>
                 </div>
@@ -826,17 +826,17 @@ export default function ProspectionManager({ currentUser }) {
 
             {/* Barre d'actions groupées */}
             {selectedIds.length > 0 && (
-                <div className="bg-[#18181b] border-b border-zinc-700 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="bg-zinc-200/80 dark:bg-[#18181b] border-b border-zinc-300 dark:border-zinc-700 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-3">
-                        <span className="font-mono font-bold text-white bg-white/10 px-2 py-0.5 rounded">{selectedIds.length} sélectionnée(s)</span>
-                        <select value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value)} className="bg-[#09090b] border border-zinc-700 text-white px-2 py-1 rounded text-xs">
+                        <span className="font-mono font-bold text-zinc-900 dark:text-white bg-zinc-900/10 dark:bg-white/10 px-2 py-0.5 rounded">{selectedIds.length} sélectionnée(s)</span>
+                        <select value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value)} className="bg-white dark:bg-[#09090b] border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white px-2 py-1 rounded text-xs">
                             {PROSPECTION_STATUSES.map(st => <option key={st} value={st}>{st}</option>)}
                         </select>
-                        <button type="button" onClick={applyBulkStatus} className="px-3 py-1 rounded bg-white text-black font-mono font-bold">Appliquer</button>
+                        <button type="button" onClick={applyBulkStatus} className="px-3 py-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-black font-mono font-bold">Appliquer</button>
                     </div>
                     <div className="flex items-center gap-2">
-                        <button type="button" onClick={deleteSelected} className="px-2.5 py-1 rounded border border-zinc-700 text-rose-400 hover:bg-rose-500 hover:text-white font-mono">Supprimer</button>
-                        <button type="button" onClick={() => setSelectedIds([])} className="px-2 py-1 text-zinc-400 hover:text-white">✕</button>
+                        <button type="button" onClick={deleteSelected} className="px-2.5 py-1 rounded border border-zinc-300 dark:border-zinc-700 text-rose-600 dark:text-rose-400 hover:bg-rose-500 hover:text-white font-mono">Supprimer</button>
+                        <button type="button" onClick={() => setSelectedIds([])} className="px-2 py-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-white">✕</button>
                     </div>
                 </div>
             )}
@@ -937,27 +937,27 @@ export default function ProspectionManager({ currentUser }) {
 
             {isAddCompanyOpen && (
                 <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" onClick={() => setIsAddCompanyOpen(false)}>
-                    <form onSubmit={handleAddCompany} className="w-full max-w-md bg-[#111113] border border-zinc-800 rounded-xl p-5 space-y-3" onClick={e => e.stopPropagation()}>
-                        <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
-                            <h3 className="text-xs font-mono font-bold uppercase text-white">Nouvelle Entreprise</h3>
-                            <button type="button" onClick={() => setIsAddCompanyOpen(false)} className="text-zinc-500 hover:text-white"><X size={15} /></button>
+                    <form onSubmit={handleAddCompany} className="w-full max-w-md bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3 shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between pb-2 border-b border-zinc-200 dark:border-zinc-800">
+                            <h3 className="text-xs font-mono font-bold uppercase text-zinc-900 dark:text-white">Nouvelle Entreprise</h3>
+                            <button type="button" onClick={() => setIsAddCompanyOpen(false)} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white"><X size={15} /></button>
                         </div>
-                        <input type="text" value={newCompany.name} onChange={(e) => setNewCompany(p => ({ ...p, name: e.target.value }))} placeholder="Nom de l'entreprise *" required className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none" />
+                        <input type="text" value={newCompany.name} onChange={(e) => setNewCompany(p => ({ ...p, name: e.target.value }))} placeholder="Nom de l'entreprise *" required className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
                         <div className="grid grid-cols-2 gap-2">
-                            <select value={newCompany.dept} onChange={(e) => setNewCompany(p => ({ ...p, dept: e.target.value }))} className="px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none">
+                            <select value={newCompany.dept} onChange={(e) => setNewCompany(p => ({ ...p, dept: e.target.value }))} className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
                                 {activeBoardData.departments.map(d => <option key={d.code} value={d.code}>{d.code} · {d.name}</option>)}
                             </select>
-                            <select value={newCompany.status} onChange={(e) => setNewCompany(p => ({ ...p, status: e.target.value }))} className="px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none">
+                            <select value={newCompany.status} onChange={(e) => setNewCompany(p => ({ ...p, status: e.target.value }))} className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
                                 {PROSPECTION_STATUSES.map(st => <option key={st} value={st}>{st}</option>)}
                             </select>
                         </div>
                         <div className="grid grid-cols-2 gap-2">
-                            <input type="text" value={newCompany.phone} onChange={(e) => setNewCompany(p => ({ ...p, phone: e.target.value }))} placeholder="Téléphone" className="px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs font-mono text-white outline-none" />
-                            <input type="email" value={newCompany.email} onChange={(e) => setNewCompany(p => ({ ...p, email: e.target.value }))} placeholder="Email" className="px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none" />
+                            <input type="text" value={newCompany.phone} onChange={(e) => setNewCompany(p => ({ ...p, phone: e.target.value }))} placeholder="Téléphone" className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none" />
+                            <input type="email" value={newCompany.email} onChange={(e) => setNewCompany(p => ({ ...p, email: e.target.value }))} placeholder="Email" className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
                         </div>
-                        <input type="text" value={newCompany.address} onChange={(e) => setNewCompany(p => ({ ...p, address: e.target.value }))} placeholder="Adresse / Ville" className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none" />
-                        <textarea value={newCompany.notes} onChange={(e) => setNewCompany(p => ({ ...p, notes: e.target.value }))} placeholder="Notes initiales..." rows={2} className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-white outline-none resize-none" />
-                        <button type="submit" className="w-full py-2 rounded-lg bg-white text-black text-xs font-mono font-bold">Ajouter</button>
+                        <input type="text" value={newCompany.address} onChange={(e) => setNewCompany(p => ({ ...p, address: e.target.value }))} placeholder="Adresse / Ville" className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none" />
+                        <textarea value={newCompany.notes} onChange={(e) => setNewCompany(p => ({ ...p, notes: e.target.value }))} placeholder="Notes initiales..." rows={2} className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none resize-none" />
+                        <button type="submit" className="w-full py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-mono font-bold hover:opacity-90">Ajouter</button>
                     </form>
                 </div>
             )}
@@ -969,7 +969,7 @@ export default function ProspectionManager({ currentUser }) {
                             <h3 className="text-sm font-mono font-bold uppercase text-zinc-900 dark:text-white flex items-center gap-2">
                                 <Users size={16} /> Collaborateurs sur la carte
                             </h3>
-                            <button type="button" onClick={() => setSharingBoardId(null)} className="text-zinc-500 hover:text-white"><X size={16} /></button>
+                            <button type="button" onClick={() => setSharingBoardId(null)} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
                         </div>
 
                         <form onSubmit={inviteCollaborator} className="flex gap-2">

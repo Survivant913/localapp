@@ -32,6 +32,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
     useEffect(() => {
         if (!isOpen || !myId) {
             setLiveCollab(null);
+            setProspectionBoards([]);
+            setProspectionShares([]);
             return;
         }
         let cancelled = false;
@@ -273,6 +275,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 5. Objectifs (Goals)
         (data.goals || []).forEach(g => {
+            if (g.user_id && myId && g.user_id !== myId) return;
             if (g.title?.toLowerCase().includes(q) || g.description?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'goals',
@@ -287,6 +290,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 6. Habitudes (Habits)
         (data.habits || []).forEach(h => {
+            if (h.user_id && myId && h.user_id !== myId) return;
             if (h.name?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'habits',
@@ -301,6 +305,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 7. Clients
         (data.clients || []).forEach(c => {
+            if (c.user_id && myId && c.user_id !== myId) return;
             if (c.name?.toLowerCase().includes(q) || c.email?.toLowerCase().includes(q) || c.company?.toLowerCase().includes(q)) {
                 res.push({
                     id: 'clients',
@@ -315,6 +320,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         // 8. Factures & Devis
         (data.invoices || []).forEach(i => {
+            if (i.user_id && myId && i.user_id !== myId) return;
             const num = i.number || i.invoice_number || '';
             if (i.client_name?.toLowerCase().includes(q) || num.toLowerCase().includes(q)) {
                 res.push({
@@ -330,6 +336,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
         
         (data.quotes || []).forEach(quote => {
+            if (quote.user_id && myId && quote.user_id !== myId) return;
             const num = quote.number || quote.quote_number || '';
             if (quote.client_name?.toLowerCase().includes(q) || num.toLowerCase().includes(q)) {
                 res.push({

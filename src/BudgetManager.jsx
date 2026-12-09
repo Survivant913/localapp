@@ -5,6 +5,9 @@ import {
     Edit, CheckCircle2, X, Repeat, CalendarClock, List, Archive, AlertCircle, ArrowRightLeft,
     PieChart, Home, Navigation, Heart, Coffee, Laptop, Building, MoreHorizontal, Battery, ArrowDownCircle, ArrowUpCircle, Users, Eye, EyeOff, Calendar } from 'lucide-react';
 import CalendarView from './CalendarView';
+import { supabase } from './supabaseClient';
+import { isValidEmail, normalizeEmail } from './utils/projectHelpers';
+import { insertNotifications } from './utils/notificationRouting';
 import {
     normalizeBudgetConfig,
     getTodayISO,
@@ -47,13 +50,29 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     }
 
     const budgetData = data?.budget || { transactions: [], recurring: [], scheduled: [], planner: { base: 0, items: [] }, accounts: [] };
-    
-    const transactionsList = Array.isArray(budgetData.transactions) ? budgetData.transactions : [];
-    const recurringList = Array.isArray(budgetData.recurring) ? budgetData.recurring : [];
-    const scheduledList = Array.isArray(budgetData.scheduled) ? budgetData.scheduled : [];
-    const accounts = (Array.isArray(budgetData.accounts) && budgetData.accounts.length > 0) 
-        ? budgetData.accounts 
+    const currentUserId = data?.profile?.id || null;
+    const currentEmail = normalizeEmail(data?.profile?.email);
+    const myAccountShareSet = useMemo(() => new Set(
+        (data?.account_shares || [])
+            .filter(s => currentEmail && normalizeEmail(s?.user_email) === currentEmail)
+            .map(s => String(s.account_id))
+    ), [data?.account_shares, currentEmail]);
+
+    const rawAccountsList = Array.isArray(budgetData.accounts) ? budgetData.accounts : [];
+    const accessibleAccounts = rawAccountsList.filter(
+        a => a && (!a.user_id || !currentUserId || String(a.user_id) === String(currentUserId) || myAccountShareSet.has(String(a.id)))
+    );
+    const accounts = accessibleAccounts.length > 0
+        ? accessibleAccounts
         : [{ id: '1', name: "Compte Courant" }];
+
+    const validAccountIdsSet = new Set(accounts.map(a => String(a.id)));
+    const transactionsList = (Array.isArray(budgetData.transactions) ? budgetData.transactions : [])
+        .filter(t => validAccountIdsSet.has(String(t.accountId || t.account_id)));
+    const recurringList = (Array.isArray(budgetData.recurring) ? budgetData.recurring : [])
+        .filter(r => validAccountIdsSet.has(String(r.accountId || r.account_id)));
+    const scheduledList = (Array.isArray(budgetData.scheduled) ? budgetData.scheduled : [])
+        .filter(s => validAccountIdsSet.has(String(s.accountId || s.account_id)));
     
     const planner = { items: [], safetyBases: {}, ...budgetData.planner };
 
@@ -81,6 +100,11 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     const [deletingAccountId, setDeletingAccountId] = useState(null);
     const [sharingAccountId, setSharingAccountId] = useState(null);
     const [shareEmail, setShareEmail] = useState('');
+    const [shareFeedback, setShareFeedback] = useState('');
+
+    const activeSharingAccount = sharingAccountId
+        ? accounts.find(a => String(a.id) === String(sharingAccountId) && (!a.user_id || !currentUserId || String(a.user_id) === String(currentUserId))) || null
+        : null;
 
     const [showArchived, setShowArchived] = useState(false);
     const [forecastAccount, setForecastAccount] = useState('total');
@@ -519,28 +543,34 @@ export default function BudgetManager({ data, updateData, initialTab }) {
 
     const deleteAccount = (id) => { 
         if (accounts.length <= 1) return;
+        const targetAcc = accounts.find(a => String(a.id) === String(id));
+        if (targetAcc?.user_id && currentUserId && String(targetAcc.user_id) !== String(currentUserId)) return;
         const idStr = String(id);
-        const nextAccounts = accounts.filter(a => String(a.id) !== idStr);
-        const nextTransactions = transactionsList.filter(t => String(t.accountId || t.account_id) !== idStr);
-        const nextRecurring = recurringList.filter(r => String(r.accountId || r.account_id) !== idStr);
-        const nextScheduled = scheduledList.filter(s => String(s.accountId || s.account_id) !== idStr);
-        const nextItems = (planner.items || []).filter(i => String(i.targetAccountId || i.target_account_id) !== idStr);
         const nextSafetyBases = { ...(planner.safetyBases || {}) };
         delete nextSafetyBases[id];
-        const nextShares = (data.account_shares || []).filter(s => String(s.account_id) !== idStr);
 
         updateData(
-            {
-                ...data,
-                account_shares: nextShares,
-                budget: {
-                    ...budgetData,
-                    accounts: nextAccounts,
-                    transactions: nextTransactions,
-                    recurring: nextRecurring,
-                    scheduled: nextScheduled,
-                    planner: { ...planner, items: nextItems, safetyBases: nextSafetyBases },
-                },
+            (prev) => {
+                const prevBudget = prev?.budget || {};
+                const prevPlanner = prevBudget.planner || {};
+                const cleanBases = { ...(prevPlanner.safetyBases || {}) };
+                delete cleanBases[id];
+                return {
+                    ...prev,
+                    account_shares: (prev?.account_shares || []).filter(s => String(s.account_id) !== idStr),
+                    budget: {
+                        ...prevBudget,
+                        accounts: (prevBudget.accounts || []).filter(a => String(a.id) !== idStr),
+                        transactions: (prevBudget.transactions || []).filter(t => String(t.accountId || t.account_id) !== idStr),
+                        recurring: (prevBudget.recurring || []).filter(r => String(r.accountId || r.account_id) !== idStr),
+                        scheduled: (prevBudget.scheduled || []).filter(s => String(s.accountId || s.account_id) !== idStr),
+                        planner: {
+                            ...prevPlanner,
+                            items: (prevPlanner.items || []).filter(i => String(i.targetAccountId || i.target_account_id) !== idStr),
+                            safetyBases: cleanBases,
+                        },
+                    },
+                };
             },
             [
                 { table: 'transactions', filter: { column: 'account_id', value: id }, action: 'delete' },
@@ -742,18 +772,60 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     const displayedTransactions = visibleTransactions.slice(0, historyLimit);
     const visibleScheduled = scheduledList.filter(s => s.status === 'pending');
 
-    const addShare = () => {
-        if (!shareEmail.trim() || !sharingAccountId) return;
-        const cleanEmail = shareEmail.trim().toLowerCase();
-        const newShare = { id: crypto.randomUUID(), account_id: sharingAccountId, user_email: cleanEmail };
-        const updatedShares = [...(data.account_shares || []), newShare];
-        updateData({ ...data, account_shares: updatedShares }, { table: 'account_shares', data: newShare, action: 'insert' });
+    const addShare = async () => {
+        if (!activeSharingAccount) return;
+        const cleanEmail = normalizeEmail(shareEmail);
+        setShareFeedback('');
+        if (!isValidEmail(cleanEmail)) {
+            setShareFeedback('Adresse email invalide.');
+            return;
+        }
+        if (cleanEmail === currentEmail) {
+            setShareFeedback('Vous ne pouvez pas vous inviter vous-même.');
+            return;
+        }
+        const alreadyShared = (data.account_shares || []).some(
+            s => String(s.account_id) === String(activeSharingAccount.id) && normalizeEmail(s.user_email) === cleanEmail
+        );
+        if (alreadyShared) {
+            setShareFeedback('Accès déjà accordé à cet email.');
+            return;
+        }
+        const newShare = { id: crypto.randomUUID(), account_id: activeSharingAccount.id, user_email: cleanEmail };
+        updateData(
+            (prev) => ({
+                ...prev,
+                account_shares: [...(prev?.account_shares || []), newShare],
+            }),
+            { table: 'account_shares', data: newShare, action: 'insert' }
+        );
+        await insertNotifications(supabase, [
+            {
+                user_email: cleanEmail,
+                title: 'Nouveau compte partagé',
+                message: `${currentEmail || 'Un membre'} a partagé le compte « ${activeSharingAccount.name} » avec vous`,
+                type: 'budget',
+                link: '?module=budget&tab=accounts',
+            },
+        ]);
         setShareEmail('');
+        setShareFeedback(`Accès accordé à ${cleanEmail}.`);
     };
 
-    const removeShare = (shareId) => {
-        const updatedShares = (data.account_shares || []).filter(s => s.id !== shareId);
-        updateData({ ...data, account_shares: updatedShares }, { table: 'account_shares', id: shareId, data: { account_id: data.account_shares?.find(s => s.id === shareId)?.account_id }, action: 'delete' });
+    const removeShare = (share) => {
+        if (!share?.id || !activeSharingAccount) return;
+        const shareEmailClean = normalizeEmail(share.user_email);
+        const accId = activeSharingAccount.id;
+        updateData(
+            (prev) => ({
+                ...prev,
+                account_shares: (prev?.account_shares || []).filter(
+                    s => String(s.id) !== String(share.id) &&
+                        !(shareEmailClean && String(s.account_id) === String(accId) && normalizeEmail(s.user_email) === shareEmailClean)
+                ),
+            }),
+            { table: 'account_shares', id: share.id, data: { account_id: accId }, action: 'delete' }
+        );
     };
 
     const toggleHiddenAccount = (accountId) => {
@@ -932,34 +1004,42 @@ export default function BudgetManager({ data, updateData, initialTab }) {
     };
 
     const leaveAccount = (accId) => {
-        const share = data.account_shares?.find(s => String(s.account_id) === String(accId) && s.user_email?.toLowerCase() === data.profile?.email?.toLowerCase());
-        if (share) {
-            const idStr = String(accId);
-            const nextSafetyBases = { ...(planner.safetyBases || {}) };
-            delete nextSafetyBases[accId];
-            updateData(
-                {
-                    ...data,
-                    account_shares: (data.account_shares || []).filter(s => s.id !== share.id),
+        const share = (data.account_shares || []).find(
+            s => String(s.account_id) === String(accId) && normalizeEmail(s.user_email) === currentEmail
+        );
+        if (!share) return;
+        const idStr = String(accId);
+        updateData(
+            (prev) => {
+                const prevBudget = prev?.budget || {};
+                const prevPlanner = prevBudget.planner || {};
+                const nextSafetyBases = { ...(prevPlanner.safetyBases || {}) };
+                delete nextSafetyBases[accId];
+                return {
+                    ...prev,
+                    account_shares: (prev?.account_shares || []).filter(
+                        s => String(s.id) !== String(share.id) &&
+                            !(String(s.account_id) === idStr && normalizeEmail(s.user_email) === currentEmail)
+                    ),
                     budget: {
-                        ...data.budget,
-                        accounts: data.budget.accounts.filter(a => String(a.id) !== idStr),
-                        transactions: transactionsList.filter(t => String(t.accountId || t.account_id) !== idStr),
-                        recurring: recurringList.filter(r => String(r.accountId || r.account_id) !== idStr),
-                        scheduled: scheduledList.filter(s => String(s.accountId || s.account_id) !== idStr),
+                        ...prevBudget,
+                        accounts: (prevBudget.accounts || []).filter(a => String(a.id) !== idStr),
+                        transactions: (prevBudget.transactions || []).filter(t => String(t.accountId || t.account_id) !== idStr),
+                        recurring: (prevBudget.recurring || []).filter(r => String(r.accountId || r.account_id) !== idStr),
+                        scheduled: (prevBudget.scheduled || []).filter(s => String(s.accountId || s.account_id) !== idStr),
                         planner: {
-                            ...planner,
-                            items: (planner.items || []).filter(i => String(i.targetAccountId || i.target_account_id) !== idStr),
+                            ...prevPlanner,
+                            items: (prevPlanner.items || []).filter(i => String(i.targetAccountId || i.target_account_id) !== idStr),
                             safetyBases: nextSafetyBases,
                         },
                     },
-                },
-                { table: 'account_shares', id: share.id, action: 'delete' }
-            );
-            if (String(forecastAccount) === idStr) {
-                setForecastAccount('total');
-            }
-        }
+                };
+            },
+            { table: 'account_shares', id: share.id, action: 'delete' }
+        );
+        if (String(forecastAccount) === idStr) setForecastAccount('total');
+        if (String(statsAccountId) === idStr) setStatsAccountId('total');
+        if (String(sharingAccountId) === idStr) setSharingAccountId(null);
     };
 
     return (
@@ -1229,37 +1309,41 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 )}
             </div>
             {/* MODAL DE PARTAGE */}
-            {sharingAccountId && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white dark:bg-[#111113] rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 animate-in zoom-in-95 duration-200">
+            {activeSharingAccount && (
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => { setSharingAccountId(null); setShareFeedback(''); }}>
+                    <div className="bg-white dark:bg-[#111113] rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
                         <div className="p-6">
                             <div className="flex justify-between items-center mb-6">
-                                <h2 className="text-xl font-black text-gray-900 dark:text-white flex items-center gap-3">
-                                    <Users className="text-purple-500" /> Partager ce compte
-                                </h2>
-                                <button onClick={() => setSharingAccountId(null)} className="p-2 bg-gray-100 dark:bg-zinc-800 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white rounded-xl transition-colors">
-                                    <X size={20} />
+                                <div>
+                                    <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2.5">
+                                        <Users size={18} /> Partager ce compte
+                                    </h2>
+                                    <p className="text-xs font-mono text-zinc-500 mt-0.5">{activeSharingAccount.name}</p>
+                                </div>
+                                <button onClick={() => { setSharingAccountId(null); setShareFeedback(''); }} className="p-2 bg-gray-100 dark:bg-zinc-800 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white rounded-xl transition-colors">
+                                    <X size={18} />
                                 </button>
                             </div>
                             <div className="space-y-4">
                                 <div>
-                                    <label className="text-sm font-semibold text-gray-700 dark:text-gray-300 block mb-1">Inviter quelqu'un</label>
+                                    <label className="text-xs font-mono font-bold uppercase text-zinc-500 block mb-1.5">Inviter quelqu'un</label>
                                     <div className="flex gap-2">
-                                        <input type="email" value={shareEmail} onChange={e => setShareEmail(e.target.value)} placeholder="Email de la personne..." className="flex-1 px-4 py-2 border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 rounded-xl outline-none focus:border-purple-500 dark:text-white" />
-                                        <button onClick={addShare} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-medium rounded-xl transition-colors">Inviter</button>
+                                        <input type="email" value={shareEmail} onChange={e => setShareEmail(e.target.value)} placeholder="Email de la personne..." className="flex-1 px-3 py-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] rounded-xl outline-none focus:border-zinc-500 text-sm dark:text-white" />
+                                        <button type="button" onClick={addShare} className="px-4 py-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono text-xs font-bold rounded-xl hover:opacity-90 transition-opacity">Inviter</button>
                                     </div>
+                                    {shareFeedback && <p className="text-[11px] font-mono text-zinc-500 mt-1.5">{shareFeedback}</p>}
                                 </div>
                                 
                                 <div>
-                                    <h4 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest mb-2 mt-6">Accès partagés</h4>
-                                    <ul className="space-y-2">
-                                        {(data?.account_shares || []).filter(s => String(s?.account_id) === String(sharingAccountId)).length === 0 && (
-                                            <p className="text-sm text-gray-400 italic">Ce compte est privé. Personne d'autre n'y a accès.</p>
+                                    <h4 className="text-[10px] font-mono font-bold text-zinc-500 uppercase tracking-widest mb-2 mt-4">Accès partagés</h4>
+                                    <ul className="space-y-2 max-h-48 overflow-y-auto">
+                                        {(data?.account_shares || []).filter(s => String(s?.account_id) === String(activeSharingAccount.id)).length === 0 && (
+                                            <p className="text-xs text-zinc-400 italic">Ce compte est privé. Personne d'autre n'y a accès.</p>
                                         )}
-                                        {(data?.account_shares || []).filter(s => String(s?.account_id) === String(sharingAccountId)).map(share => (
-                                            <li key={share?.id} className="flex justify-between items-center bg-gray-50 dark:bg-zinc-800/50 p-3 rounded-lg border border-gray-100 dark:border-zinc-700">
-                                                <span className="text-sm font-medium text-gray-700 dark:text-gray-200">{share?.user_email}</span>
-                                                <button onClick={() => removeShare(share?.id)} className="text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 p-1.5 rounded-lg transition-colors"><Trash2 size={14}/></button>
+                                        {(data?.account_shares || []).filter(s => String(s?.account_id) === String(activeSharingAccount.id)).map(share => (
+                                            <li key={share?.id} className="flex justify-between items-center bg-zinc-50 dark:bg-[#09090b] p-3 rounded-lg border border-zinc-200 dark:border-zinc-800">
+                                                <span className="text-xs font-mono text-zinc-800 dark:text-zinc-200">{normalizeEmail(share?.user_email)}</span>
+                                                <button onClick={() => removeShare(share)} className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg transition-colors" title="Retirer l'accès"><Trash2 size={14}/></button>
                                             </li>
                                         ))}
                                     </ul>

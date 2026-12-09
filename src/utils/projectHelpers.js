@@ -6,121 +6,7 @@ export const STEP_PRIORITIES = [
     { id: 'low', label: 'Basse' }
 ];
 
-export const PROJECT_TEMPLATES = [
-    {
-        id: 'saas',
-        label: 'Lancement SaaS',
-        description: 'Cadrage MVP, développement, tests et mise en production.',
-        objectives: [
-            {
-                title: '1. Cadrage & Architecture',
-                priority: 'high',
-                subObjectives: [
-                    { title: 'Valider le périmètre MVP', priority: 'high' },
-                    { title: 'Structurer la base de données', priority: 'high' },
-                    { title: 'Maquetter les écrans clés', priority: 'medium' }
-                ]
-            },
-            {
-                title: '2. Développement Core',
-                priority: 'high',
-                subObjectives: [
-                    { title: 'Authentification & permissions', priority: 'high' },
-                    { title: 'Fonctionnalité principale', priority: 'high' },
-                    { title: 'Paiement / facturation', priority: 'medium' }
-                ]
-            },
-            {
-                title: '3. Mise en ligne & Acquisition',
-                priority: 'medium',
-                subObjectives: [
-                    { title: 'Recette & correction des bugs', priority: 'high' },
-                    { title: 'Déploiement production', priority: 'high' },
-                    { title: 'Annonce de lancement', priority: 'medium' }
-                ]
-            }
-        ]
-    },
-    {
-        id: 'client',
-        label: 'Prestation Client',
-        description: 'De la découverte client jusqu’à la livraison finale.',
-        objectives: [
-            {
-                title: '1. Onboarding & Cahier des charges',
-                priority: 'high',
-                subObjectives: [
-                    { title: 'Récolter les accès et ressources', priority: 'high' },
-                    { title: 'Valider les livrables et délais', priority: 'high' }
-                ]
-            },
-            {
-                title: '2. Production & Points d’étape',
-                priority: 'high',
-                subObjectives: [
-                    { title: 'Livrer la V1 pour revue', priority: 'high' },
-                    { title: 'Intégrer les retours client', priority: 'medium' }
-                ]
-            },
-            {
-                title: '3. Livraison & Clôture',
-                priority: 'medium',
-                subObjectives: [
-                    { title: 'Validation finale & recette', priority: 'high' },
-                    { title: 'Facture de solde & documentation', priority: 'low' }
-                ]
-            }
-        ]
-    },
-    {
-        id: 'marketing',
-        label: 'Campagne Marketing',
-        description: 'Positionnement, assets créatifs, diffusion et bilan.',
-        objectives: [
-            {
-                title: '1. Offre & Angle éditorial',
-                priority: 'high',
-                subObjectives: [
-                    { title: 'Définir la cible et la promesse', priority: 'high' },
-                    { title: 'Rédiger le message principal', priority: 'medium' }
-                ]
-            },
-            {
-                title: '2. Production des contenus',
-                priority: 'medium',
-                subObjectives: [
-                    { title: 'Visuels / page de capture', priority: 'high' },
-                    { title: 'Séquence de messages / emails', priority: 'medium' }
-                ]
-            },
-            {
-                id: 'launch',
-                title: '3. Diffusion & Analyse KPI',
-                priority: 'medium',
-                subObjectives: [
-                    { title: 'Programmer et lancer la campagne', priority: 'high' },
-                    { title: 'Mesurer le ROI à J+7', priority: 'low' }
-                ]
-            }
-        ]
-    },
-    {
-        id: 'sprint',
-        label: 'Sprint Produit',
-        description: 'Cycle court orienté exécution rapide.',
-        objectives: [
-            {
-                title: 'Backlog prioritaire',
-                priority: 'high',
-                subObjectives: [
-                    { title: 'Corriger les bloquants critiques', priority: 'high' },
-                    { title: 'Déployer l’amélioration clé', priority: 'medium' },
-                    { title: 'Vérifier les métriques post-déploiement', priority: 'low' }
-                ]
-            }
-        ]
-    }
-];
+export const BUDGET_META_ID = '__budget_meta__';
 
 export const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
 
@@ -202,12 +88,48 @@ export const formatAssigneeLabel = (assignee, { isOwner = false, currentEmail = 
     return norm.includes('@') ? norm.split('@')[0] : assignee;
 };
 
+export const isBudgetMetaItem = (obj) =>
+    Boolean(obj && (obj.isBudgetMeta === true || obj.id === BUDGET_META_ID));
+
+export const extractObjectiveItems = (objectives = []) => {
+    if (!Array.isArray(objectives)) return [];
+    return objectives.filter((obj) => obj && !isBudgetMetaItem(obj));
+};
+
+export const getProjectBudgetSnapshot = (objectives = []) => {
+    if (!Array.isArray(objectives)) return null;
+    const meta = objectives.find((obj) => isBudgetMetaItem(obj));
+    if (!meta || typeof meta.fundingPercent !== 'number') return null;
+    return {
+        fundingPercent: Math.min(100, Math.max(0, Math.round(meta.fundingPercent))),
+        isFunded: Boolean(meta.isFunded)
+    };
+};
+
+export const mergeProjectBudgetSnapshot = (objectives = [], snapshot) => {
+    const cleanItems = extractObjectiveItems(objectives);
+    if (!snapshot || typeof snapshot.fundingPercent !== 'number') {
+        return cleanItems;
+    }
+    const pct = Math.min(100, Math.max(0, Math.round(snapshot.fundingPercent)));
+    const isFunded = Boolean(snapshot.isFunded);
+    return [
+        ...cleanItems,
+        {
+            id: BUDGET_META_ID,
+            isBudgetMeta: true,
+            fundingPercent: pct,
+            isFunded
+        }
+    ];
+};
+
 export const calculateProjectProgress = (objectives = []) => {
-    if (!Array.isArray(objectives) || objectives.length === 0) return 0;
+    const items = extractObjectiveItems(objectives);
+    if (items.length === 0) return 0;
     let total = 0;
-    const weight = 100 / objectives.length;
-    for (const obj of objectives) {
-        if (!obj) continue;
+    const weight = 100 / items.length;
+    for (const obj of items) {
         const subs = Array.isArray(obj.subObjectives) ? obj.subObjectives : [];
         if (subs.length > 0) {
             const doneCount = subs.filter((s) => s?.completed).length;
@@ -220,10 +142,9 @@ export const calculateProjectProgress = (objectives = []) => {
 };
 
 export const flattenProjectSteps = (objectives = []) => {
-    if (!Array.isArray(objectives)) return [];
+    const items = extractObjectiveItems(objectives);
     const steps = [];
-    for (const obj of objectives) {
-        if (!obj) continue;
+    for (const obj of items) {
         const subs = Array.isArray(obj.subObjectives) ? obj.subObjectives : [];
         if (subs.length > 0) {
             for (const sub of subs) {
@@ -319,7 +240,7 @@ export const getDeadlineMeta = (deadlineStr, status = '', todayKey = toLocalDate
     const msPerDay = 86400000;
     const diffDays = Math.round((target.getTime() - today.getTime()) / msPerDay);
     const formatted = target.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
-    const isCompleted = status === 'Terminé';
+    const isCompleted = status === 'Terminé' || status === 'done';
 
     if (isCompleted) {
         return {
@@ -422,10 +343,10 @@ export const countProjectStepStats = (
 
 export const getProjectHealth = (project, { todayKey = toLocalDateKey(), stepStats = null } = {}) => {
     if (!project) return { code: 'on_track', label: 'En bonne voie', reason: '' };
-    if (project.status === 'Terminé') {
+    if (project.status === 'Terminé' || project.status === 'done') {
         return { code: 'done', label: 'Terminé', reason: 'Projet clôturé' };
     }
-    if (project.status === 'En pause') {
+    if (project.status === 'En pause' || project.status === 'on_hold') {
         return { code: 'paused', label: 'En pause', reason: 'Projet suspendu' };
     }
 
@@ -450,8 +371,9 @@ export const getProjectHealth = (project, { todayKey = toLocalDateKey(), stepSta
 };
 
 export const toggleProjectStepInObjectives = (objectives = [], { objId, subId = null }) => {
-    return (objectives || []).map((obj) => {
-        if (!obj || String(obj.id) !== String(objId)) return obj;
+    const budgetMeta = objectives.find((o) => isBudgetMetaItem(o));
+    const toggled = extractObjectiveItems(objectives).map((obj) => {
+        if (String(obj.id) !== String(objId)) return obj;
         if (subId !== null && subId !== undefined) {
             const subs = Array.isArray(obj.subObjectives) ? obj.subObjectives : [];
             const nextSubs = subs.map((sub) =>
@@ -462,31 +384,142 @@ export const toggleProjectStepInObjectives = (objectives = [], { objId, subId = 
         }
         return { ...obj, completed: !obj.completed };
     });
+    return budgetMeta ? [...toggled, budgetMeta] : toggled;
 };
 
-export const instantiateProjectTemplate = (templateId, seed = Date.now()) => {
-    const tpl = PROJECT_TEMPLATES.find((t) => t.id === templateId);
-    if (!tpl) return [];
-    let counter = 1;
-    return tpl.objectives.map((obj) => {
-        const objId = `${seed}-${counter++}`;
+/**
+ * Vérifie si l'utilisateur courant dispose d'un accès actif au compte bancaire lié au projet.
+ * - Compte libre global (sans linkedAccountId) : réservé uniquement au propriétaire du projet.
+ * - Compte lié (linkedAccountId) : accessible si le compte figure dans `accounts` ET que
+ *   l'utilisateur est propriétaire du compte OU dispose d'une ligne active dans `account_shares`.
+ */
+export const canAccessProjectLinkedAccount = ({
+    project,
+    accounts = [],
+    accountShares = [],
+    currentUserId = null,
+    currentEmail = ''
+}) => {
+    const owner = isProjectOwner(project, currentUserId);
+    if (!project?.linkedAccountId) {
         return {
-            id: objId,
-            title: obj.title,
-            completed: false,
-            priority: obj.priority || 'medium',
-            dueDate: '',
-            assignee: '',
-            subObjectives: (obj.subObjectives || []).map((sub) => ({
-                id: `${seed}-${counter++}`,
-                title: sub.title,
-                completed: false,
-                priority: sub.priority || 'medium',
-                dueDate: '',
-                assignee: ''
-            }))
+            isProjectOwner: owner,
+            hasAccountAccess: owner,
+            isSharedAccount: false,
+            linkedAccount: null
         };
+    }
+
+    const linkedAcc = (accounts || []).find((a) => a && String(a.id) === String(project.linkedAccountId)) || null;
+    if (!linkedAcc) {
+        return {
+            isProjectOwner: owner,
+            hasAccountAccess: false,
+            isSharedAccount: false,
+            linkedAccount: null
+        };
+    }
+
+    const normEmail = normalizeEmail(currentEmail);
+    const isAccOwner = !linkedAcc.user_id || !currentUserId || String(linkedAcc.user_id) === String(currentUserId);
+    const activeShareForUser = Boolean(
+        normEmail &&
+        (accountShares || []).some(
+            (s) => String(s?.account_id) === String(linkedAcc.id) && normalizeEmail(s?.user_email) === normEmail
+        )
+    );
+    const hasAnyShare = (accountShares || []).some((s) => String(s?.account_id) === String(linkedAcc.id));
+
+    return {
+        isProjectOwner: owner,
+        hasAccountAccess: isAccOwner || activeShareForUser,
+        isSharedAccount: hasAnyShare || (!isAccOwner && activeShareForUser),
+        linkedAccount: linkedAcc
+    };
+};
+
+/**
+ * Résout l'état financier complet d'un projet selon les droits réels sur le compte :
+ * - Si l'utilisateur a accès au compte (propriétaire ou invité actif via `account_shares`) :
+ *   solde exact, jauge, montant manquant, transactions et droit d'ajouter des opérations.
+ * - Sinon (compte privé du propriétaire ou accès compte révoqué) :
+ *   aucun détail bancaire privé, uniquement coût cible + jauge de progression (%) synchronisée.
+ */
+export const resolveProjectFundingState = ({
+    project,
+    accounts = [],
+    accountShares = [],
+    transactions = [],
+    getAccountBalance = null,
+    availableForProjectsGlobal = 0,
+    currentUserId = null,
+    currentEmail = ''
+}) => {
+    const cost = parseFloat(project?.cost) || 0;
+    if (cost <= 0) return null;
+
+    const access = canAccessProjectLinkedAccount({
+        project,
+        accounts,
+        accountShares,
+        currentUserId,
+        currentEmail
     });
+
+    if (access.hasAccountAccess) {
+        let accountName = 'Budget Libre Global';
+        let availableBalance = Number(availableForProjectsGlobal) || 0;
+        let recentTx = [];
+
+        if (access.linkedAccount) {
+            accountName = access.linkedAccount.name || 'Compte lié';
+            if (typeof getAccountBalance === 'function') {
+                availableBalance = getAccountBalance(access.linkedAccount.id);
+            } else {
+                const txs = (transactions || []).filter((t) => String(t.accountId || t.account_id) === String(access.linkedAccount.id));
+                const net = txs.reduce((sum, t) => (t.type === 'income' ? sum + parseFloat(t.amount || 0) : sum - parseFloat(t.amount || 0)), 0);
+                availableBalance = (parseFloat(access.linkedAccount.initialBalance) || 0) + net;
+            }
+            recentTx = (transactions || [])
+                .filter((t) => String(t.accountId || t.account_id) === String(access.linkedAccount.id))
+                .slice(0, 3);
+        }
+
+        const safeBalance = Math.max(0, availableBalance);
+        const fundingPercent = Math.min(100, Math.max(0, Math.round((safeBalance / cost) * 100)));
+        const missingAmount = Math.max(0, cost - safeBalance);
+
+        return {
+            cost,
+            availableBalance,
+            fundingPercent,
+            isFunded: safeBalance >= cost,
+            missingAmount,
+            accountName,
+            linkedAccountId: access.linkedAccount ? access.linkedAccount.id : null,
+            recentTx,
+            isSharedAccount: access.isSharedAccount,
+            canTransact: Boolean(access.linkedAccount),
+            hasAccountAccess: true,
+            isPrivateOnly: false
+        };
+    }
+
+    const snapshot = getProjectBudgetSnapshot(project?.objectives || []);
+    return {
+        cost,
+        availableBalance: null,
+        fundingPercent: snapshot ? snapshot.fundingPercent : null,
+        isFunded: snapshot ? snapshot.isFunded : false,
+        missingAmount: null,
+        accountName: 'Budget privé du projet',
+        linkedAccountId: null,
+        recentTx: [],
+        isSharedAccount: false,
+        canTransact: false,
+        hasAccountAccess: false,
+        isPrivateOnly: true
+    };
 };
 
 export const getRecentCollaboratorEmails = (data = {}, excludeEmails = []) => {

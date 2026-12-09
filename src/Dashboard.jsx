@@ -8,9 +8,18 @@ import {
     CheckSquare, StickyNote, Plus, FolderKanban, 
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
     Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
-    Flame, Trophy, X, Zap, Sparkles, RefreshCw, AlertTriangle, Maximize2, Users,
-    Pin, Copy, Link as LinkIcon, Square, CalendarClock, CalendarRange, LayoutGrid, Settings2, GripVertical
-} from 'lucide-react'; 
+    Flame, Trophy, X, RefreshCw, AlertTriangle, Maximize2, Users,
+    Pin, Copy, Link as LinkIcon, Square, CalendarClock, CalendarRange, LayoutGrid, Settings2, GripVertical, SlidersHorizontal
+} from 'lucide-react';
+import {
+    calculateProjectProgress,
+    canAccessProjectLinkedAccount,
+    extractObjectiveItems,
+    getNextProjectStep,
+    hasProjectAccess,
+    resolveProjectFundingState,
+    toggleProjectStepInObjectives
+} from './utils/projectHelpers'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
 import DashboardQuickModals from './DashboardQuickModals';
@@ -300,7 +309,7 @@ const HabitStrip = ({ habits, updateHabit, setView, globalStartDate = '' }) => {
                         <div className={`w-11 h-11 rounded-lg flex items-center justify-center transition-colors border
                             ${isAllDone ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400' : 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]'}
                         `}>
-                            {isAllDone ? <Check size={18} strokeWidth={3} /> : <Zap size={18} strokeWidth={2.5} />}
+                            {isAllDone ? <Check size={18} strokeWidth={3} /> : <Activity size={18} strokeWidth={2.5} />}
                         </div>
                         <div>
                             <div className="flex items-center gap-2">
@@ -862,17 +871,13 @@ export default function Dashboard({ data, updateData, setView }) {
         return currentBalance - totalSafetyBase;
     })();
 
+    const accountShares = Array.isArray(data.account_shares) ? data.account_shares : [];
     const projectShares = Array.isArray(data.project_shares) ? data.project_shares : [];
-    const myProjectShareIds = new Set(
-        projectShares
-            .filter(s => s.user_email?.trim().toLowerCase() === currentEmail)
-            .map(s => String(s.project_id))
-    );
-    const visibleProjects = projects.filter(p => !p.user_id || !currentUserId || p.user_id === currentUserId || myProjectShareIds.has(String(p.id)));
+    const visibleProjects = projects.filter(p => hasProjectAccess({ project: p, currentUserId, currentEmail, projectShares }));
     const focusedProject = visibleProjects.find(p => String(p.id) === String(focusedProjectId)) || null;
 
-    const priorityWeight = { high: 3, medium: 2, low: 1, none: 0 };
-    const allActiveProjects = [...visibleProjects.filter(p => p.status !== 'done' && p.status !== 'on_hold')].sort((a, b) => {
+    const priorityWeight = { Haute: 3, Moyenne: 2, Basse: 1, high: 3, medium: 2, low: 1, none: 0 };
+    const allActiveProjects = [...visibleProjects.filter(p => !['Terminé', 'done', 'En pause', 'on_hold'].includes(p.status))].sort((a, b) => {
         const diffP = (priorityWeight[b.priority] || 0) - (priorityWeight[a.priority] || 0);
         if (diffP !== 0) return diffP;
         if (a.deadline && b.deadline) return new Date(`${a.deadline}T00:00:00`) - new Date(`${b.deadline}T00:00:00`);
@@ -913,39 +918,58 @@ export default function Dashboard({ data, updateData, setView }) {
         );
     };
 
-    const getNextProjectAction = (project) => {
-        for (const obj of project.objectives || []) {
-            if (obj.subObjectives && obj.subObjectives.length > 0) {
-                const nextSub = obj.subObjectives.find(s => !s.completed);
-                if (nextSub) return { type: 'sub', objId: obj.id, item: nextSub };
-            } else if (!obj.completed) {
-                return { type: 'main', item: obj };
+    const handleQuickProjectTransaction = (project, { accountId, type, amount, description }) => {
+        if (!project || !accountId) return;
+        const accAccess = canAccessProjectLinkedAccount({
+            project,
+            accounts,
+            accountShares,
+            currentUserId,
+            currentEmail,
+        });
+        if (!accAccess.hasAccountAccess || !accAccess.linkedAccount) return;
+        const parsedAmt = parseFloat(String(amount).replace(',', '.'));
+        if (!parsedAmt || parsedAmt <= 0) return;
+
+        const newTx = {
+            id: Date.now(),
+            amount: parsedAmt,
+            type: type === 'income' ? 'income' : 'expense',
+            description: String(description || `${type === 'income' ? 'Apport' : 'Dépense'} — ${project.title}`).trim(),
+            date: new Date().toISOString(),
+            accountId,
+            archived: false,
+            category: 'autre',
+        };
+
+        updateData(
+            (prev) => ({
+                ...prev,
+                budget: {
+                    ...(prev?.budget || {}),
+                    transactions: [newTx, ...(prev?.budget?.transactions || [])],
+                },
+            }),
+            {
+                table: 'transactions',
+                action: 'insert',
+                data: { ...newTx, account_id: accountId },
             }
-        }
-        return null;
+        );
     };
 
     const completeNextProjectStep = (project, nextStep, e) => {
         e.stopPropagation();
         if (!nextStep) return;
-        let updatedObjectives = [...(project.objectives || [])];
-        if (nextStep.type === 'sub') {
-            updatedObjectives = updatedObjectives.map(o =>
-                o.id === nextStep.objId
-                    ? { ...o, subObjectives: o.subObjectives.map(s => (s.id === nextStep.item.id ? { ...s, completed: true } : s)) }
-                    : o
-            );
-        } else {
-            updatedObjectives = updatedObjectives.map(o => (o.id === nextStep.item.id ? { ...o, completed: true } : o));
-        }
-        const totalProg = updatedObjectives.length === 0 ? 0 : Math.round(
-            updatedObjectives.reduce((acc, obj) => {
-                if (!obj.subObjectives || obj.subObjectives.length === 0) return acc + (obj.completed ? 100 : 0);
-                const doneSubs = obj.subObjectives.filter(s => s.completed).length;
-                return acc + (doneSubs / obj.subObjectives.length) * 100;
-            }, 0) / updatedObjectives.length
+        const updatedObjectives = toggleProjectStepInObjectives(project.objectives || [], {
+            objId: nextStep.objId,
+            subId: nextStep.subId,
+        });
+        const totalProg = calculateProjectProgress(updatedObjectives);
+        updateProjectFromFocus(
+            { ...project, objectives: updatedObjectives, progress: totalProg },
+            { objectives: updatedObjectives, progress: totalProg }
         );
-        updateProjectFromFocus({ ...project, objectives: updatedObjectives, progress: totalProg });
     };
 
     const DASH_NOTE_COLORS = {
@@ -1542,20 +1566,22 @@ export default function Dashboard({ data, updateData, setView }) {
                                     const isOwner = !p.user_id || !currentUserId || p.user_id === currentUserId;
                                     const sharesCount = projectShares.filter(s => String(s.project_id) === String(p.id)).length;
                                     const cost = parseFloat(p.cost || 0);
-                                    const hasAccAccess = p.linkedAccountId
-                                        ? accounts.some(a => String(a.id) === String(p.linkedAccountId))
-                                        : isOwner;
-
-                                    let budgetAvailable = 0;
-                                    if (hasAccAccess) {
-                                        budgetAvailable = p.linkedAccountId ? getAccountBalanceForProject(p.linkedAccountId) : Math.max(0, availableForProjectsGlobal);
-                                    }
-                                    const fundingPercentage = cost > 0 && hasAccAccess ? Math.min(100, (Math.max(0, budgetAvailable) / cost) * 100) : 0;
-                                    const isFunded = hasAccAccess && budgetAvailable >= cost;
-                                    const safeProgress = Math.min(100, Math.max(0, p.progress || 0));
-                                    const safeFunding = Math.min(100, Math.max(0, fundingPercentage));
-                                    const globalScore = cost > 0 && hasAccAccess ? (safeProgress + safeFunding) / 2 : safeProgress;
-                                    const nextAction = getNextProjectAction(p);
+                                    const funding = resolveProjectFundingState({
+                                        project: p,
+                                        accounts,
+                                        accountShares,
+                                        transactions,
+                                        getAccountBalance: getAccountBalanceForProject,
+                                        availableForProjectsGlobal,
+                                        currentUserId,
+                                        currentEmail,
+                                    });
+                                    const hasBudgetGauge = Boolean(funding && funding.fundingPercent !== null);
+                                    const isFunded = Boolean(funding?.isFunded);
+                                    const safeProgress = calculateProjectProgress(p.objectives || []);
+                                    const safeFunding = funding?.fundingPercent ?? 0;
+                                    const globalScore = cost > 0 && hasBudgetGauge ? (safeProgress + safeFunding) / 2 : safeProgress;
+                                    const nextAction = getNextProjectStep(p);
 
                                     let deadlineTag = null;
                                     if (p.deadline) {
@@ -1572,7 +1598,7 @@ export default function Dashboard({ data, updateData, setView }) {
 
                                     let totalSteps = 0;
                                     let doneSteps = 0;
-                                    (p.objectives || []).forEach(o => {
+                                    extractObjectiveItems(p.objectives || []).forEach(o => {
                                         if (o.subObjectives && o.subObjectives.length > 0) {
                                             totalSteps += o.subObjectives.length;
                                             doneSteps += o.subObjectives.filter(s => s.completed).length;
@@ -1635,7 +1661,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                                         title="Valider cette prochaine étape"
                                                     />
                                                     <span className="text-[9px] font-mono uppercase text-zinc-400 shrink-0">Suivant :</span>
-                                                    <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">{nextAction.item.title}</span>
+                                                    <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">{nextAction.title}</span>
                                                 </div>
                                             )}
 
@@ -1649,16 +1675,16 @@ export default function Dashboard({ data, updateData, setView }) {
                                                         <div className="h-full bg-zinc-900 dark:bg-white transition-all duration-500" style={{ width: `${safeProgress}%` }} />
                                                     </div>
                                                 </div>
-                                                {cost > 0 && hasAccAccess && (
+                                                {cost > 0 && hasBudgetGauge && (
                                                     <div className="space-y-1">
                                                         <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
                                                             <span className="flex items-center gap-1"><Euro size={10}/> Budget</span>
                                                             <span className={isFunded ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
-                                                                {isPrivacyMode ? '•••' : `${Math.round(safeFunding)}%`}
+                                                                {isPrivacyMode && funding?.hasAccountAccess ? '•••' : `${Math.round(safeFunding)}%`}
                                                             </span>
                                                         </div>
                                                         <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
-                                                            <div className={`h-full rounded-full transition-all duration-500 ${isFunded ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${isPrivacyMode ? 0 : safeFunding}%` }} />
+                                                            <div className={`h-full rounded-full transition-all duration-500 ${isFunded ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${isPrivacyMode && funding?.hasAccountAccess ? 0 : safeFunding}%` }} />
                                                         </div>
                                                     </div>
                                                 )}
@@ -1935,7 +1961,9 @@ export default function Dashboard({ data, updateData, setView }) {
                     currentUserId={currentUserId}
                     isPrivacyMode={isPrivacyMode}
                     shares={data?.project_shares || []}
+                    accountShares={accountShares}
                     currentEmail={data?.profile?.email || ''}
+                    onQuickTransaction={(payload) => handleQuickProjectTransaction(focusedProject, payload)}
                 />
             )}
 
@@ -2087,7 +2115,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                 onClick={() => setIsGridModalOpen(true)}
                                 className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono font-bold uppercase text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 flex items-center gap-1.5"
                             >
-                                <Sparkles size={12} /> Préréglages &amp; Vue liste
+                                <SlidersHorizontal size={12} /> Préréglages &amp; Vue liste
                             </button>
                             <button
                                 type="button"

@@ -52,10 +52,10 @@ export default function EmailTemplateModal({ company, onMarkSent, onClose }) {
 
     return (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" onClick={onClose}>
-            <div className="w-full max-w-lg bg-[#111113] border border-zinc-800 rounded-xl p-5 space-y-4" onClick={e => e.stopPropagation()}>
-                <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-                    <h3 className="text-xs font-mono font-bold uppercase text-white">Email — {company.name}</h3>
-                    <button type="button" onClick={onClose} className="text-zinc-500 hover:text-white"><X size={16} /></button>
+            <div className="w-full max-w-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-4 shadow-2xl" onClick={e => e.stopPropagation()}>
+                <div className="flex items-center justify-between pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                    <h3 className="text-xs font-mono font-bold uppercase text-zinc-900 dark:text-white">Email — {company.name}</h3>
+                    <button type="button" onClick={onClose} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white"><X size={16} /></button>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">
@@ -65,7 +65,7 @@ export default function EmailTemplateModal({ company, onMarkSent, onClose }) {
                             type="button"
                             onClick={() => switchTemplate(t.id)}
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
-                                tplId === t.id ? 'bg-white text-black border-white font-bold' : 'bg-[#09090b] text-zinc-400 border-zinc-800'
+                                tplId === t.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white font-bold' : 'bg-zinc-50 dark:bg-[#09090b] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800'
                             }`}
                         >
                             {t.label}
@@ -78,37 +78,37 @@ export default function EmailTemplateModal({ company, onMarkSent, onClose }) {
                         type="text"
                         value={subject}
                         onChange={e => setSubject(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-white font-semibold outline-none"
+                        className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white font-semibold outline-none"
                     />
                     <textarea
                         value={body}
                         onChange={e => setBody(e.target.value)}
                         rows={7}
-                        className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-zinc-200 outline-none resize-none"
+                        className="w-full px-3 py-2 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 outline-none resize-none"
                     />
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800 text-xs">
                     <button
                         type="button"
                         onClick={handleCopy}
-                        className="px-3 py-1.5 rounded-lg border border-zinc-700 text-zinc-200 font-mono flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-mono flex items-center gap-1.5"
                     >
-                        {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                        {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
                         {copied ? 'Copié' : 'Copier'}
                     </button>
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
                             onClick={() => onMarkSent(company.id)}
-                            className="px-3 py-1.5 rounded-lg border border-sky-500/40 text-sky-400 font-mono font-bold"
+                            className="px-3 py-1.5 rounded-lg border border-sky-500/40 text-sky-600 dark:text-sky-400 font-mono font-bold"
                         >
                             Marquer "Mail envoyé"
                         </button>
                         <button
                             type="button"
                             onClick={handleMailto}
-                            className="px-3.5 py-1.5 rounded-lg bg-white text-black font-mono font-bold flex items-center gap-1.5"
+                            className="px-3.5 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black font-mono font-bold flex items-center gap-1.5"
                         >
                             <Send size={12} /> Ouvrir Mail
                         </button>

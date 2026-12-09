@@ -4,7 +4,7 @@ import { supabase } from './supabaseClient';
 import * as Icons from 'lucide-react';
 import {
     Plus, Trash2, Check, BarChart2,
-    Settings, Target, ChevronLeft, ChevronRight, Zap, Loader2, List, CheckCircle2,
+    Settings, Target, ChevronLeft, ChevronRight, Loader2, List, CheckCircle2,
     Edit2, RotateCcw, RefreshCw, AlertTriangle, Calendar
 } from 'lucide-react';
 import {
@@ -1082,7 +1082,7 @@ function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcess
                     ) : habit.icon ? (
                         <DynamicIcon name={habit.icon} size={20} />
                     ) : (
-                        <Zap size={20} />
+                        <Target size={20} />
                     )}
                 </div>
                 <div className="min-w-0">

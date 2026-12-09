@@ -3,6 +3,13 @@ import { supabase } from './supabaseClient';
 import { calculateNextOccurrence, toISODate } from './utils/budgetEngine';
 import { resolveNotificationTarget, emitDeepLink } from './utils/notificationRouting';
 import { getDescendantFolderIds } from './utils/journalAccess';
+import {
+  getProjectBudgetSnapshot,
+  hasProjectAccess,
+  mergeProjectBudgetSnapshot,
+  normalizeEmail,
+  resolveProjectFundingState
+} from './utils/projectHelpers';
 import Login from './Login';
 import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
@@ -31,6 +38,64 @@ const hasInvitedEmail = (invitedStr, targetEmail) => {
   if (!invitedStr || !targetEmail) return false;
   const cleanTarget = targetEmail.trim().toLowerCase();
   return String(invitedStr).split(',').map(s => s.trim().toLowerCase()).includes(cleanTarget);
+};
+
+const filterAccessibleAccounts = (rawAccounts = [], rawShares = [], userId = null, userEmail = '') => {
+  const normEmail = normalizeEmail(userEmail);
+  const sharedAccIds = new Set(
+    (rawShares || [])
+      .filter(s => normEmail && normalizeEmail(s?.user_email) === normEmail)
+      .map(s => String(s.account_id))
+  );
+  return (rawAccounts || []).filter(
+    a => a && (!a.user_id || !userId || String(a.user_id) === String(userId) || sharedAccIds.has(String(a.id)))
+  );
+};
+
+const resyncBudgetAccountsPayload = (prev, rawAccs, rawShares, rawTx, rawRec, rawSched, userId, userEmail) => {
+  const accessibleAccs = filterAccessibleAccounts(rawAccs, rawShares, userId, userEmail);
+  const validAccIds = new Set(accessibleAccs.map(a => String(a.id)));
+  const mappedTx = (rawTx || [])
+    .filter(t => validAccIds.has(String(t.account_id)))
+    .map(t => ({ ...t, accountId: t.account_id }));
+  const mappedRec = (rawRec || [])
+    .filter(r => validAccIds.has(String(r.account_id)))
+    .map(r => ({
+      ...r,
+      accountId: r.account_id,
+      targetAccountId: r.target_account_id,
+      nextDueDate: r.next_due_date,
+      dayOfMonth: r.day_of_month,
+      endDate: r.end_date,
+    }));
+  const mappedSched = (rawSched || [])
+    .filter(s => validAccIds.has(String(s.account_id)))
+    .map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
+  return {
+    ...prev,
+    account_shares: rawShares,
+    budget: {
+      ...prev.budget,
+      accounts: accessibleAccs,
+      transactions: mappedTx.sort((a, b) => new Date(b.date) - new Date(a.date)),
+      recurring: mappedRec,
+      scheduled: mappedSched,
+      planner: filterPlannerByValidAccounts(prev.budget?.planner, validAccIds),
+    },
+  };
+};
+
+const filterPlannerByValidAccounts = (planner = {}, validAccIds) => {
+  const safeBases = {};
+  Object.entries(planner?.safetyBases || {}).forEach(([k, v]) => {
+    if (validAccIds.has(String(k))) safeBases[k] = v;
+  });
+  return {
+    ...(planner || {}),
+    base: planner?.base || 0,
+    items: (planner?.items || []).filter(i => validAccIds.has(String(i.targetAccountId || i.target_account_id))),
+    safetyBases: safeBases,
+  };
 };
 
 // --- AJOUT 1 : LE SON ---
@@ -665,7 +730,11 @@ export default function App() {
                       supabase.from('project_shares').select('*')
                   ]);
                   if (projRes.data && projSharesRes.data) {
-                      const mappedProjectsSync = projRes.data.map(p => ({ id: p.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linkedAccountId: p.linked_account_id, objectives: p.objectives, notes: p.internal_notes, user_id: p.user_id }));
+                      const uid = session?.user?.id || dataRef.current?.profile?.id || null;
+                      const email = normalizeEmail(session?.user?.email || dataRef.current?.profile?.email);
+                      const mappedProjectsSync = projRes.data
+                        .map(p => ({ id: p.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linkedAccountId: p.linked_account_id, objectives: p.objectives || [], notes: p.internal_notes || '', user_id: p.user_id }))
+                        .filter(p => hasProjectAccess({ project: p, currentUserId: uid, currentEmail: email, projectShares: projSharesRes.data }));
                         setData(prev => ({ ...prev, projects: mappedProjectsSync, project_shares: projSharesRes.data }));
                   }
               }
@@ -701,29 +770,11 @@ export default function App() {
                          supabase.from('scheduled').select('*')
                      ]);
                      if (accRes.data && shareRes.data) {
-                         setData(prev => {
-                             const validAccIds = new Set((accRes.data || []).map(a => String(a.id)));
-                             const mappedTx = (txRes.data || [])
-                                 .filter(t => validAccIds.has(String(t.account_id)))
-                                 .map(t => ({ ...t, accountId: t.account_id }));
-                             const mappedRec = (recRes.data || [])
-                                 .filter(r => validAccIds.has(String(r.account_id)))
-                                 .map(r => ({ ...r, accountId: r.account_id, targetAccountId: r.target_account_id, nextDueDate: r.next_due_date, dayOfMonth: r.day_of_month, endDate: r.end_date }));
-                             const mappedSched = (schedRes.data || [])
-                                 .filter(s => validAccIds.has(String(s.account_id)))
-                                 .map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
-                             return { 
-                                 ...prev, 
-                                 account_shares: shareRes.data,
-                                 budget: { 
-                                     ...prev.budget, 
-                                     accounts: accRes.data,
-                                     transactions: mappedTx.sort((a,b) => new Date(b.date) - new Date(a.date)),
-                                     recurring: mappedRec,
-                                     scheduled: mappedSched
-                                 } 
-                             };
-                         });
+                         setData(prev => resyncBudgetAccountsPayload(
+                             prev, accRes.data, shareRes.data, txRes.data, recRes.data, schedRes.data,
+                             session?.user?.id || prev?.profile?.id || null,
+                             session?.user?.email || prev?.profile?.email || ''
+                         ));
                      }
                 }
                 else if (accountId && dataRef.current?.budget?.accounts?.some(a => String(a.id) === String(accountId))) {
@@ -932,36 +983,27 @@ export default function App() {
                 supabase.from('scheduled').select('*'),
             ]);
             if (accRes.data && shareRes.data) {
-                setData(prev => {
-                    const validAccIds = new Set((accRes.data || []).map(a => String(a.id)));
-                    const mappedTx = (txRes.data || [])
-                        .filter(t => validAccIds.has(String(t.account_id)))
-                        .map(t => ({ ...t, accountId: t.account_id }));
-                    const mappedRec = (recRes.data || [])
-                        .filter(r => validAccIds.has(String(r.account_id)))
-                        .map(r => ({
-                            ...r,
-                            accountId: r.account_id,
-                            targetAccountId: r.target_account_id,
-                            nextDueDate: r.next_due_date,
-                            dayOfMonth: r.day_of_month,
-                            endDate: r.end_date,
-                        }));
-                    const mappedSched = (schedRes.data || [])
-                        .filter(s => validAccIds.has(String(s.account_id)))
-                        .map(s => ({ ...s, accountId: s.account_id, targetAccountId: s.target_account_id }));
-                    return {
-                        ...prev,
-                        account_shares: shareRes.data,
-                        budget: {
-                            ...prev.budget,
-                            accounts: accRes.data,
-                            transactions: mappedTx.sort((a, b) => new Date(b.date) - new Date(a.date)),
-                            recurring: mappedRec,
-                            scheduled: mappedSched,
-                        },
-                    };
-                });
+                setData(prev => resyncBudgetAccountsPayload(
+                    prev, accRes.data, shareRes.data, txRes.data, recRes.data, schedRes.data,
+                    session?.user?.id || prev?.profile?.id || null,
+                    session?.user?.email || prev?.profile?.email || ''
+                ));
+            }
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'accounts' }, async () => {
+            const [accRes, shareRes, txRes, recRes, schedRes] = await Promise.all([
+                supabase.from('accounts').select('*'),
+                supabase.from('account_shares').select('*'),
+                supabase.from('transactions').select('*').limit(10000),
+                supabase.from('recurring').select('*'),
+                supabase.from('scheduled').select('*'),
+            ]);
+            if (accRes.data && shareRes.data) {
+                setData(prev => resyncBudgetAccountsPayload(
+                    prev, accRes.data, shareRes.data, txRes.data, recRes.data, schedRes.data,
+                    session?.user?.id || prev?.profile?.id || null,
+                    session?.user?.email || prev?.profile?.email || ''
+                ));
             }
         })
         .subscribe();
@@ -1198,7 +1240,7 @@ export default function App() {
      let updatedDBScheduled = [];
      let updatedDBRecurring = [];
      
-     const validAccounts = accounts || [];
+     const validAccounts = filterAccessibleAccounts(accounts || [], account_shares || [], userId, userEmail);
      const defaultAccountId = validAccounts.length > 0 ? validAccounts[0].id : 'offline-account';
      const existingTransactions = transactions || [];
 
@@ -1326,7 +1368,9 @@ export default function App() {
      (safetyBases || []).forEach(b => {
          if (validAccountIds.has(String(b.account_id))) plannerBases[b.account_id] = b.amount;
      });
-     const mappedProjects = (projects || []).map(p => ({ ...p, linkedAccountId: p.linked_account_id, notes: p.internal_notes || '' }));
+     const mappedProjects = (projects || [])
+       .map(p => ({ ...p, linkedAccountId: p.linked_account_id, notes: p.internal_notes || '', objectives: p.objectives || [] }))
+       .filter(p => hasProjectAccess({ project: p, currentUserId: userId, currentEmail: userEmail, projectShares: project_shares || [] }));
      const mappedNotes = (notes || []).map(n => ({ ...n, linkedProjectId: n.linked_project_id, isPinned: n.is_pinned }));
      
      const loadedTheme = localStorage.getItem('freelanceCockpitTheme') || profile?.settings?.theme || 'dark';
@@ -1394,23 +1438,127 @@ export default function App() {
      supabase.from('project_shares').select('*')
    ]);
    if (projRes.data && projSharesRes.data) {
-     const mappedProjectsSync = projRes.data.map(p => ({
-       id: p.id,
-       title: p.title,
-       description: p.description,
-       status: p.status,
-       priority: p.priority,
-       deadline: p.deadline,
-       progress: p.progress,
-       cost: p.cost,
-       linkedAccountId: p.linked_account_id,
-       objectives: p.objectives || [],
-       notes: p.internal_notes || '',
-       user_id: p.user_id
-     }));
+     const uid = session?.user?.id || dataRef.current?.profile?.id || null;
+     const email = normalizeEmail(session?.user?.email || dataRef.current?.profile?.email);
+     const mappedProjectsSync = projRes.data
+       .map(p => ({
+         id: p.id,
+         title: p.title,
+         description: p.description,
+         status: p.status,
+         priority: p.priority,
+         deadline: p.deadline,
+         progress: p.progress,
+         cost: p.cost,
+         linkedAccountId: p.linked_account_id,
+         objectives: p.objectives || [],
+         notes: p.internal_notes || '',
+         user_id: p.user_id
+       }))
+       .filter(p => hasProjectAccess({ project: p, currentUserId: uid, currentEmail: email, projectShares: projSharesRes.data }));
      setData(prev => ({ ...prev, projects: mappedProjectsSync, project_shares: projSharesRes.data }));
    }
  };
+
+ // Synchronisation côté hôte : met à jour la jauge budgétaire anonymisée (%) des projets partagés
+ // avec coût > 0 afin que l'invité voie la jauge bouger sur un compte privé sans exposer les soldes.
+ useEffect(() => {
+   if (!session?.user?.id || !loadSuccess.current) return;
+   const uid = session.user.id;
+   const email = normalizeEmail(session.user.email);
+
+   const timer = setTimeout(async () => {
+     const snap = dataRef.current;
+     if (!snap) return;
+     const accounts = snap.budget?.accounts || [];
+     const transactions = snap.budget?.transactions || [];
+     const safetyBases = snap.budget?.planner?.safetyBases || {};
+     const plannerItems = snap.budget?.planner?.items || [];
+     const sharesList = snap.project_shares || [];
+
+     const accBal = (accId) => {
+       const acc = accounts.find(a => String(a.id) === String(accId));
+       const net = transactions
+         .filter(t => String(t.accountId || t.account_id) === String(accId))
+         .reduce((s, t) => (t.type === 'income' ? s + (parseFloat(t.amount) || 0) : s - (parseFloat(t.amount) || 0)), 0);
+       return (parseFloat(acc?.initialBalance) || 0) + net;
+     };
+     const totalBal = accounts.reduce((sum, a) => sum + accBal(a.id), 0);
+     const totalSafety = Object.values(safetyBases).reduce((sum, v) => sum + (parseFloat(v) || 0), 0);
+     const totalPlan = plannerItems.reduce((sum, i) => sum + (parseFloat(i.cost) || 0), 0);
+     const availableGlobal = Math.max(0, totalBal - totalSafety - totalPlan);
+
+     const updates = [];
+     for (const proj of snap.projects || []) {
+       if (!proj || !proj.user_id || String(proj.user_id) !== String(uid)) continue;
+       const cost = parseFloat(proj.cost) || 0;
+       if (cost <= 0) continue;
+       const isSharedProj = sharesList.some(s => String(s.project_id) === String(proj.id));
+       if (!isSharedProj && !getProjectBudgetSnapshot(proj.objectives || [])) continue;
+
+       const resolved = resolveProjectFundingState({
+         project: proj,
+         accounts,
+         accountShares: snap.account_shares || [],
+         transactions,
+         getAccountBalance: accBal,
+         availableForProjectsGlobal: availableGlobal,
+         currentUserId: uid,
+         currentEmail: email,
+       });
+       if (!resolved || resolved.fundingPercent === null) continue;
+
+       const prevSnap = getProjectBudgetSnapshot(proj.objectives || []);
+       if (
+         prevSnap &&
+         prevSnap.fundingPercent === resolved.fundingPercent &&
+         prevSnap.isFunded === resolved.isFunded
+       ) {
+         continue;
+       }
+
+       const nextObjectives = mergeProjectBudgetSnapshot(proj.objectives || [], {
+         fundingPercent: resolved.fundingPercent,
+         isFunded: resolved.isFunded,
+       });
+       updates.push({ id: proj.id, nextObjectives });
+     }
+
+     if (updates.length === 0) return;
+
+     setData(prev => ({
+       ...prev,
+       projects: (prev.projects || []).map(p => {
+         const match = updates.find(u => String(u.id) === String(p.id));
+         return match ? { ...p, objectives: match.nextObjectives } : p;
+       }),
+     }));
+
+     await Promise.all(
+       updates.map(u => supabase.from('projects').update({ objectives: u.nextObjectives }).eq('id', u.id))
+     );
+
+     if (budgetChannelRef.current) {
+       budgetChannelRef.current.send({
+         type: 'broadcast',
+         event: 'custom_sync',
+         payload: { table: 'projects', accountId: null },
+       }).catch(() => {});
+     }
+   }, 600);
+
+   return () => clearTimeout(timer);
+ }, [
+   session?.user?.id,
+   session?.user?.email,
+   data.projects,
+   data.project_shares,
+   data.account_shares,
+   data.budget?.accounts,
+   data.budget?.transactions,
+   data.budget?.planner?.safetyBases,
+   data.budget?.planner?.items,
+ ]);
 
  const updateData = async (newData, dbRequest = null) => {
    setData(newData);
