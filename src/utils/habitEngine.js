@@ -13,12 +13,13 @@ export const FRENCH_WEEK_ORDER = [
     { dayIndex: 0, label: 'Dim', short: 'D' },
 ];
 
-export function toLocalISO(dateInput = new Date()) {
-    if (!dateInput) return null;
-    if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) {
-        return dateInput;
+export function toLocalISO(dateInput) {
+    const resolved = arguments.length === 0 ? new Date() : dateInput;
+    if (!resolved) return null;
+    if (typeof resolved === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(resolved)) {
+        return resolved;
     }
-    const d = new Date(dateInput);
+    const d = new Date(resolved);
     if (Number.isNaN(d.getTime())) return null;
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -93,28 +94,60 @@ export function getHabitDoneSet(habit, logs = null) {
 }
 
 /**
+ * Retourne une copie de l'habitude dont la date de démarrage (`days_of_week.startDate`)
+ * est forcée à `nextStartISO` (ou supprimée si vide).
+ */
+export function withForcedHabitStartDate(habit, nextStartISO = '') {
+    if (!habit) return habit;
+    const cleanISO = toLocalISO(nextStartISO) || '';
+    const daysArr = getHabitDays(habit);
+    const baseMeta = Array.isArray(habit.days_of_week)
+        ? { days: daysArr, importance: 1, catchup: false, cycleDays: 7 }
+        : { ...(habit.days_of_week || {}), days: daysArr };
+
+    if (cleanISO) {
+        return {
+            ...habit,
+            days_of_week: { ...baseMeta, startDate: cleanISO },
+        };
+    }
+
+    const nextMeta = { ...baseMeta };
+    delete nextMeta.startDate;
+    return {
+        ...habit,
+        days_of_week: nextMeta,
+    };
+}
+
+/**
  * Détermine la date d'effet (YYYY-MM-DD) d'une habitude :
- * - Date propre de l'habitude (`days_of_week.startDate`), sinon `created_at` (ou plus ancien log)
- * - Si une date globale de mise en service (`globalStartDate`) est définie et plus récente, elle protège également cette habitude.
+ * - Si l'habitude possède une date propre (`days_of_week.startDate`), elle est respectée,
+ *   avec plancher `globalStartDate` si celle-ci est plus récente.
+ * - Sinon, `globalStartDate` prime directement (même si antérieure à `created_at`),
+ *   puis `created_at` et le plus ancien log complété.
  */
 export function getHabitEffectiveStartDate(habit, logs = null, globalStartDate = null) {
     const explicit = getHabitExplicitStartDate(habit);
     const createdISO = toLocalISO(habit?.created_at);
     const globalISO = toLocalISO(globalStartDate);
 
-    let base = explicit || createdISO;
-    if (!explicit) {
-        const doneSet = getHabitDoneSet(habit, logs);
-        if (doneSet.size > 0) {
-            const earliestLog = [...doneSet].sort()[0];
-            if (earliestLog && (!base || earliestLog < base)) {
-                base = earliestLog;
-            }
-        }
+    if (explicit) {
+        if (globalISO && globalISO > explicit) return globalISO;
+        return explicit;
     }
 
-    if (globalISO && (!base || globalISO > base)) {
-        base = globalISO;
+    if (globalISO) {
+        return globalISO;
+    }
+
+    let base = createdISO;
+    const doneSet = getHabitDoneSet(habit, logs);
+    if (doneSet.size > 0) {
+        const earliestLog = [...doneSet].sort()[0];
+        if (earliestLog && (!base || earliestLog < base)) {
+            base = earliestLog;
+        }
     }
     return base || null;
 }

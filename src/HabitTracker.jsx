@@ -21,6 +21,7 @@ import {
     evaluateHabitWeek,
     computeWeeklySummary,
     calculateHabitStreak,
+    withForcedHabitStartDate,
 } from './utils/habitEngine';
 
 const PREMIUM_ICONS = [
@@ -48,23 +49,55 @@ const getLocalYYYYMMDD = (dateObj) => toLocalISO(dateObj);
 
 export default function HabitTracker({ data, updateData }) {
     const globalStartDate = data?.settings?.habitTrackerStartDate || '';
+    const [startDateFeedback, setStartDateFeedback] = useState('');
 
     const syncAppHabits = (nextHabits) => {
-        if (data && updateData) {
-            updateData({ ...data, habits: nextHabits });
+        if (updateData) {
+            updateData((prev) => ({ ...(prev || {}), habits: nextHabits }));
         }
     };
 
-    const updateTrackerSettings = (patch) => {
-        const nextSettings = { ...(data?.settings || {}), ...patch };
-        if (data && updateData) {
-            updateData({ ...data, settings: nextSettings });
-        }
-        if (data?.profile?.id) {
-            supabase.from('profiles').update({ settings: nextSettings }).eq('id', data.profile.id).then(({ error }) => {
-                if (error) console.error('Erreur sauvegarde réglages tracker:', error);
+    const applyGlobalStartDate = async (rawDateStr) => {
+        const cleanDate = rawDateStr ? (toLocalISO(rawDateStr) || '') : '';
+        const nextHabits = habits.map((h) => withForcedHabitStartDate(h, cleanDate));
+
+        setHabits(nextHabits);
+        if (updateData) {
+            updateData((prev) => {
+                const nextSettings = { ...(prev?.settings || {}), habitTrackerStartDate: cleanDate };
+                return {
+                    ...(prev || {}),
+                    settings: nextSettings,
+                    profile: { ...(prev?.profile || {}), settings: nextSettings },
+                    habits: nextHabits,
+                };
             });
         }
+
+        const nextSettingsForDb = { ...(data?.settings || {}), habitTrackerStartDate: cleanDate };
+        if (data?.profile?.id) {
+            supabase
+                .from('profiles')
+                .update({ settings: nextSettingsForDb })
+                .eq('id', data.profile.id)
+                .then(({ error }) => {
+                    if (error) console.error('Erreur sauvegarde réglages tracker:', error);
+                });
+        }
+
+        if (nextHabits.length > 0) {
+            Promise.all(
+                nextHabits.map((h) =>
+                    supabase.from('habits').update({ days_of_week: h.days_of_week }).eq('id', h.id)
+                )
+            ).catch((err) => console.error('Erreur mise à jour dates habitudes:', err));
+        }
+
+        const label = cleanDate
+            ? `Date globale appliquée à ${nextHabits.length} habitude(s) : ${new Date(`${cleanDate}T12:00:00`).toLocaleDateString('fr-FR')}`
+            : `Date globale effacée sur ${nextHabits.length} habitude(s).`;
+        setStartDateFeedback(label);
+        setTimeout(() => setStartDateFeedback((prev) => (prev === label ? '' : prev)), 3500);
     };
     const [activeTab, setActiveTab] = useState('daily');
     const [selectedDate, setSelectedDate] = useState(new Date());
@@ -125,10 +158,8 @@ export default function HabitTracker({ data, updateData }) {
                 return h;
             });
 
-            if (repairedHabits) {
-                setHabits(syncedHabs);
-                syncAppHabits(syncedHabs);
-            }
+            setHabits(syncedHabs);
+            syncAppHabits(syncedHabs);
 
         } catch (e) {
             console.error("Erreur chargement habitudes:", e);
@@ -225,7 +256,7 @@ export default function HabitTracker({ data, updateData }) {
     // --- LOGIQUE AMÉLIORÉE : AJOUT / MODIFICATION ---
     const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup, cycleDays = 7, startDate = '') => {
         const cleanCycle = [7, 10, 14].includes(Number(cycleDays)) ? Number(cycleDays) : 7;
-        const cleanStart = toLocalISO(startDate) || toLocalISO(new Date());
+        const cleanStart = toLocalISO(startDate) || globalStartDate || toLocalISO(new Date());
         const payload = {
             name,
             category_id: (categoryId === "" || categoryId === "null") ? null : categoryId,
@@ -925,28 +956,40 @@ export default function HabitTracker({ data, updateData }) {
                                 </h3>
                                 <p className="text-xs font-mono text-zinc-500 leading-relaxed">
                                     {globalStartDate
-                                        ? `Active dès le ${new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')} : aucun jour non coché avant cette date ne pénalise vos stats ou votre retard, quelle que soit l'habitude.`
-                                        : 'Optionnel : définissez une date globale (ex : Aujourd\'hui ou Demain) pour appliquer un démarrage propre à toutes vos habitudes d\'un coup.'}
+                                        ? `Active dès le ${new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')} sur toutes vos habitudes : les séances manquées avant cette date ne pénalisent rien, et celles prévues depuis sont comptées.`
+                                        : 'Définissez une date globale (ex : Hier, Aujourd\'hui ou Demain) pour appliquer d\'office cette date de démarrage à toutes vos habitudes existantes.'}
                                 </p>
+                                {startDateFeedback && (
+                                    <p className="text-[11px] font-mono font-bold text-emerald-500 pt-1">
+                                        ✓ {startDateFeedback}
+                                    </p>
+                                )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 shrink-0">
                                 <input
                                     type="date"
                                     value={globalStartDate}
-                                    onChange={(e) => updateTrackerSettings({ habitTrackerStartDate: e.target.value })}
+                                    onChange={(e) => applyGlobalStartDate(e.target.value)}
                                     className="px-3 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
                                 />
                                 <button
                                     type="button"
-                                    onClick={() => updateTrackerSettings({ habitTrackerStartDate: toLocalISO(new Date()) })}
+                                    onClick={() => applyGlobalStartDate(addDaysISO(toLocalISO(new Date()), -1))}
+                                    className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === addDaysISO(toLocalISO(new Date()), -1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                >
+                                    Hier
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyGlobalStartDate(toLocalISO(new Date()))}
                                     className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === toLocalISO(new Date()) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
                                 >
                                     Aujourd&apos;hui
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => updateTrackerSettings({ habitTrackerStartDate: addDaysISO(toLocalISO(new Date()), 1) })}
+                                    onClick={() => applyGlobalStartDate(addDaysISO(toLocalISO(new Date()), 1))}
                                     className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === addDaysISO(toLocalISO(new Date()), 1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
                                 >
                                     Demain
@@ -954,7 +997,7 @@ export default function HabitTracker({ data, updateData }) {
                                 {globalStartDate && (
                                     <button
                                         type="button"
-                                        onClick={() => updateTrackerSettings({ habitTrackerStartDate: '' })}
+                                        onClick={() => applyGlobalStartDate('')}
                                         className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-rose-500 hover:bg-rose-500/10"
                                     >
                                         Effacer
@@ -1095,6 +1138,11 @@ function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcess
                                 Rattrapage
                             </span>
                         )}
+                        {!isCatchup && !isDone && (evalInfo?.catchupPendingCount || 0) > 0 && (
+                            <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/25">
+                                +{evalInfo.catchupPendingCount} à rattraper
+                            </span>
+                        )}
                         {isCompensated && (
                             <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
                                 Rattrapée
@@ -1118,6 +1166,7 @@ function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcess
 // --- FORMULAIRE MODIFIÉ POUR SUPPORTER L'ÉDITION + CYCLE + START DATE ---
 function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalStartDate = '' }) {
     const todayISO = toLocalISO(new Date());
+    const yesterdayISO = addDaysISO(todayISO, -1);
     const tomorrowISO = addDaysISO(todayISO, 1);
 
     const [name, setName] = useState('');
@@ -1127,7 +1176,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
     const [importance, setImportance] = useState(1);
     const [catchup, setCatchup] = useState(false);
     const [cycleDays, setCycleDays] = useState(7);
-    const [startDate, setStartDate] = useState(todayISO);
+    const [startDate, setStartDate] = useState(() => globalStartDate || todayISO);
 
     // Pré-remplir en mode édition ou réinitialiser proprement à l'annulation
     useEffect(() => {
@@ -1139,7 +1188,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
             setImportance(Array.isArray(editingHabit?.days_of_week) ? 1 : (editingHabit?.days_of_week?.importance || 1));
             setCatchup(isHabitCatchup(editingHabit));
             setCycleDays(getHabitCycleDays(editingHabit));
-            setStartDate(getHabitExplicitStartDate(editingHabit) || toLocalISO(editingHabit.created_at) || todayISO);
+            setStartDate(getHabitExplicitStartDate(editingHabit) || globalStartDate || toLocalISO(editingHabit.created_at) || todayISO);
         } else {
             setName('');
             setCategoryId('');
@@ -1148,9 +1197,9 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
             setImportance(1);
             setCatchup(false);
             setCycleDays(7);
-            setStartDate(todayISO);
+            setStartDate(globalStartDate || todayISO);
         }
-    }, [editingHabit, todayISO]);
+    }, [editingHabit, todayISO, globalStartDate]);
 
     const toggleDay = (dayIndex) => {
         if (selectedDays.includes(dayIndex)) {
@@ -1171,7 +1220,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
             setImportance(1);
             setCatchup(false);
             setCycleDays(7);
-            setStartDate(toLocalISO(new Date()));
+            setStartDate(globalStartDate || toLocalISO(new Date()));
         }
     };
 
@@ -1294,6 +1343,13 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
                         </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                            type="button"
+                            onClick={() => setStartDate(yesterdayISO)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold ${startDate === yesterdayISO ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                        >
+                            Hier
+                        </button>
                         <button
                             type="button"
                             onClick={() => setStartDate(todayISO)}

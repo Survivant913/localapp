@@ -193,7 +193,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
 
 // --- COMPOSANT DYNAMIC ICON ---
 const DynamicIcon = ({ name, size = 18, className = "" }) => {
-    if (!name) return <span className="text-lg">✨</span>;
+    if (!name) return <Target size={size} className={className} />;
     const pascalName = name.charAt(0).toUpperCase() + name.slice(1);
     const IconComponent = AllIcons[pascalName] || AllIcons[name];
     if (!IconComponent) return <span className="text-xs">{name}</span>; 
