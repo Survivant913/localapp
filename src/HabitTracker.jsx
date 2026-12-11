@@ -955,15 +955,17 @@ export default function HabitTracker({ data, updateData }) {
                     <div className="w-full space-y-6 animate-in fade-in duration-300">
                         <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-4">
                             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                                <div className="space-y-1 max-w-2xl">
-                                    <h3 className="font-bold text-base dark:text-white flex items-center gap-2 uppercase tracking-wider">
-                                        <Calendar size={17} /> Date de mise en service du Tracker (globale)
-                                    </h3>
-                                    <p className="text-xs font-mono text-zinc-500 leading-relaxed">
-                                        {globalStartDate
-                                            ? `Active dès le ${new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')} : tout jour antérieur reste conservé en base mais n'influence plus vos stats, séries ou rattrapages.`
-                                            : 'Zone protégée : applique d\'office une date de démarrage commune à toutes vos habitudes (ex : Hier, Aujourd\'hui ou Demain).'}
-                                    </p>
+                                <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2.5">
+                                        <h3 className="font-bold text-base dark:text-white flex items-center gap-2 uppercase tracking-wider">
+                                            <Calendar size={17} /> Date de mise en service du Tracker
+                                        </h3>
+                                        {globalStartDate && (
+                                            <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-600 dark:text-zinc-300">
+                                                Dès le {new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')}
+                                            </span>
+                                        )}
+                                    </div>
                                     {startDateFeedback && (
                                         <p className="text-[11px] font-mono font-bold text-emerald-500 pt-1">
                                             ✓ {startDateFeedback}
@@ -1036,36 +1038,17 @@ export default function HabitTracker({ data, updateData }) {
 
                             {/* Étape 2 : Confirmation explicite avant écrasement des dates individuelles */}
                             {isGlobalDateUnlocked && pendingGlobalDate !== null && (() => {
-                                const customOverrides = habits.filter(h => {
-                                    const exp = getHabitExplicitStartDate(h);
-                                    return exp && exp !== globalStartDate;
-                                }).length;
-                                const excludedPreStartLogs = pendingGlobalDate
-                                    ? habits.reduce((acc, h) => {
-                                        const done = getHabitDoneSet(h, logs);
-                                        return acc + [...done].filter(d => d < pendingGlobalDate).length;
-                                    }, 0)
-                                    : 0;
                                 const targetLabel = pendingGlobalDate
                                     ? new Date(`${pendingGlobalDate}T12:00:00`).toLocaleDateString('fr-FR')
-                                    : 'Effacer (retour aux dates de création)';
+                                    : 'Effacer la date globale';
 
                                 return (
-                                    <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                                        <div className="flex items-start gap-3">
-                                            <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
-                                            <div className="text-xs font-mono space-y-1">
-                                                <p className="font-bold text-zinc-900 dark:text-white">
-                                                    Confirmer l&apos;application globale : {targetLabel}
-                                                </p>
-                                                <p className="text-zinc-600 dark:text-zinc-300">
-                                                    Met à jour la date de départ de <strong>{habits.length} habitude(s)</strong>
-                                                    {customOverrides > 0 ? ` (remplacera ${customOverrides} réglage(s) personnalisé(s))` : ''}.
-                                                    {excludedPreStartLogs > 0
-                                                        ? ` ${excludedPreStartLogs} coche(s) antérieure(s) restent conservées en base mais ne compteront pas dans les analyses.`
-                                                        : ' Aucun historique en base ne sera supprimé.'}
-                                                </p>
-                                            </div>
+                                    <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3">
+                                        <div className="flex items-center gap-2.5 text-xs font-mono">
+                                            <AlertTriangle size={16} className="text-amber-500 shrink-0" />
+                                            <span className="font-bold text-zinc-900 dark:text-white">
+                                                Appliquer « {targetLabel} » aux {habits.length} habitude(s) ?
+                                            </span>
                                         </div>
                                         <div className="flex items-center gap-2 shrink-0">
                                             <button
