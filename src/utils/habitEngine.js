@@ -232,17 +232,18 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
     if (!catchup) {
         const dayStatuses = cycleWindow.map(wd => {
             const active = isAfterStart(wd.dateStr);
-            const isDone = doneSet.has(wd.dateStr);
+            const rawDone = doneSet.has(wd.dateStr);
+            const isDone = active && rawDone;
             const isScheduled = active && scheduledDays.includes(wd.dayIndex);
 
             if (isScheduled || isDone) targetCount++;
             if (isDone) doneCount++;
 
             let status = 'off';
-            if (isDone) {
+            if (!active) {
+                status = rawDone ? 'before_start_done' : 'not_started';
+            } else if (isDone) {
                 status = 'done';
-            } else if (!active) {
-                status = 'not_started';
             } else if (isScheduled) {
                 if (wd.dateStr < todayISO) {
                     status = 'missed';
@@ -253,11 +254,11 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
                     status = 'upcoming';
                 }
             }
-            return { ...wd, isActiveDay: active, isScheduled, isDone, isCatchupSlot: false, isCompensated: false, status };
+            return { ...wd, isActiveDay: active, isScheduled, isDone, rawDone, isCatchupSlot: false, isCompensated: false, status };
         });
 
         const isDueOnTarget = !isNotStartedOnTarget && scheduledDays.includes(targetDayObj.dayIndex);
-        const isDoneOnTarget = doneSet.has(targetISO);
+        const isDoneOnTarget = !isNotStartedOnTarget && doneSet.has(targetISO);
         const isDueTomorrow = isAfterStartTomorrow && scheduledDays.includes(tomorrowObj.getDay());
 
         return {
@@ -287,13 +288,14 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
 
     // --- MODE RATTRAPABLE DANS LE CYCLE (7j / 10j / 14j) ---
     // `backlog` : séances prévues passées manquées à rattraper.
-    // `credit`  : séances effectuées en avance sur des jours libres du même cycle.
+    // `credit`  : séances effectuées en avance sur des jours libres du même cycle actif (>= effectiveStart).
     let backlog = 0;
     let credit = 0;
 
     const simulatedDays = cycleWindow.map(wd => {
         const active = isAfterStart(wd.dateStr);
-        const isDone = doneSet.has(wd.dateStr);
+        const rawDone = doneSet.has(wd.dateStr);
+        const isDone = active && rawDone;
         const isScheduled = active && scheduledDays.includes(wd.dayIndex);
 
         if (isScheduled) targetCount++;
@@ -304,17 +306,7 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
         let status = 'off';
 
         if (!active) {
-            if (isDone) {
-                status = 'done';
-                if (backlog > 0) {
-                    backlog--;
-                    isCatchupSlot = true;
-                } else {
-                    credit++;
-                }
-            } else {
-                status = 'not_started';
-            }
+            status = rawDone ? 'before_start_done' : 'not_started';
         } else if (wd.dateStr < todayISO) {
             if (isDone) {
                 status = 'done';
@@ -356,7 +348,7 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
             }
         }
 
-        return { ...wd, isActiveDay: active, isScheduled, isDone, isCatchupSlot, isCompensated, status };
+        return { ...wd, isActiveDay: active, isScheduled, isDone, rawDone, isCatchupSlot, isCompensated, status };
     });
 
     const unrecoverableMissedCount = Math.max(0, backlog);
@@ -383,8 +375,8 @@ export function evaluateHabitWeek(habit, logs = null, targetDate = new Date(), r
 
     const targetSim = simulatedDays.find(d => d.dateStr === targetISO);
     const isScheduledTarget = !isNotStartedOnTarget && scheduledDays.includes(targetDayObj.dayIndex);
-    const isDoneOnTarget = doneSet.has(targetISO);
-    const isCatchupOnTarget = Boolean(targetSim?.isCatchupSlot);
+    const isDoneOnTarget = !isNotStartedOnTarget && doneSet.has(targetISO);
+    const isCatchupOnTarget = Boolean(targetSim?.isActiveDay && targetSim?.isCatchupSlot);
     const isDueOnTarget = Boolean(isScheduledTarget || isCatchupOnTarget || isDoneOnTarget);
 
     const tomorrowSim = simulatedDays.find(d => d.dateStr === tomorrowISO);
@@ -508,6 +500,7 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
     const cycleDays = getHabitCycleDays(habit);
     const effectiveStartISO = getHabitEffectiveStartDate(habit, logs, options.globalStartDate);
     const todayISO = toLocalISO(realToday) || toLocalISO(new Date());
+    if (effectiveStartISO && todayISO < effectiveStartISO) return 0;
     const d = new Date(`${todayISO}T12:00:00`);
 
     if (isHabitCatchup(habit)) {
@@ -518,6 +511,7 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
             for (let i = curEval.weekDays.length - 1; i >= 0; i--) {
                 const wd = curEval.weekDays[i];
                 if (wd.dateStr > todayISO) continue;
+                if (effectiveStartISO && wd.dateStr < effectiveStartISO) break;
                 if (wd.isDone) partial++;
                 else if (wd.status === 'deferred' || wd.status === 'missed') break;
             }
@@ -528,6 +522,7 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
 
         for (let c = 1; c <= 52; c++) {
             const prevRefISO = addDaysISO(curEval.cycleStart, -((c - 1) * cycleDays + 1));
+            if (effectiveStartISO && prevRefISO < effectiveStartISO) break;
             const prevRef = new Date(`${prevRefISO}T12:00:00`);
             const ev = evaluateHabitWeek(habit, logs, prevRef, d, options);
             if (ev.targetCount === 0 && (ev.rawDoneCount ?? 0) === 0) break;
@@ -547,14 +542,12 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
 
     for (let i = 1; i <= 365; i++) {
         const checkISO = addDaysISO(todayISO, -i);
+        if (effectiveStartISO && checkISO < effectiveStartISO) break;
         const checkObj = new Date(`${checkISO}T12:00:00`);
         if (doneSet.has(checkISO)) {
             streak++;
-        } else {
-            if (effectiveStartISO && checkISO < effectiveStartISO) break;
-            if (scheduledDays.includes(checkObj.getDay())) {
-                break;
-            }
+        } else if (scheduledDays.includes(checkObj.getDay())) {
+            break;
         }
     }
     return streak;

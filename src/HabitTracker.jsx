@@ -5,7 +5,7 @@ import * as Icons from 'lucide-react';
 import {
     Plus, Trash2, Check, BarChart2,
     Settings, Target, ChevronLeft, ChevronRight, Loader2, List, CheckCircle2,
-    Edit2, RotateCcw, RefreshCw, AlertTriangle, Calendar
+    Edit2, RotateCcw, RefreshCw, AlertTriangle, Calendar, Lock
 } from 'lucide-react';
 import {
     FRENCH_WEEK_ORDER,
@@ -50,6 +50,8 @@ const getLocalYYYYMMDD = (dateObj) => toLocalISO(dateObj);
 export default function HabitTracker({ data, updateData }) {
     const globalStartDate = data?.settings?.habitTrackerStartDate || '';
     const [startDateFeedback, setStartDateFeedback] = useState('');
+    const [isGlobalDateUnlocked, setIsGlobalDateUnlocked] = useState(false);
+    const [pendingGlobalDate, setPendingGlobalDate] = useState(null);
 
     const syncAppHabits = (nextHabits) => {
         if (updateData) {
@@ -97,6 +99,8 @@ export default function HabitTracker({ data, updateData }) {
             ? `Date globale appliquée à ${nextHabits.length} habitude(s) : ${new Date(`${cleanDate}T12:00:00`).toLocaleDateString('fr-FR')}`
             : `Date globale effacée sur ${nextHabits.length} habitude(s).`;
         setStartDateFeedback(label);
+        setPendingGlobalDate(null);
+        setIsGlobalDateUnlocked(false);
         setTimeout(() => setStartDateFeedback((prev) => (prev === label ? '' : prev)), 3500);
     };
     const [activeTab, setActiveTab] = useState('daily');
@@ -381,8 +385,8 @@ export default function HabitTracker({ data, updateData }) {
                 const scheduledDays = getHabitDays(h);
                 const imp = getHabitImportance(h);
                 dates.forEach(d => {
-                    const isDone = hLogs.has(d.str);
                     const isActiveDay = !effectiveStart || d.str >= effectiveStart;
+                    const isDone = isActiveDay && hLogs.has(d.str);
                     const isScheduled = isActiveDay && scheduledDays.includes(d.dayIndex);
                     const isCompensated = compensatedByHabit[h.id]?.has(d.str);
                     if (isDone) {
@@ -413,8 +417,8 @@ export default function HabitTracker({ data, updateData }) {
             let plannedSessions = 0;
 
             dates.forEach(d => {
-                const isDone = hLogs.has(d.str);
                 const isActiveDay = !effectiveStart || d.str >= effectiveStart;
+                const isDone = isActiveDay && hLogs.has(d.str);
                 const isScheduled = isActiveDay && scheduledDays.includes(d.dayIndex);
                 const isCompensated = compensatedByHabit[h.id]?.has(d.str);
                 if (isDone) {
@@ -463,9 +467,9 @@ export default function HabitTracker({ data, updateData }) {
             let doneCount = 0;
 
             habits.forEach(h => {
-                const isDone = (logSetByHabit[h.id] || new Set()).has(dObj.str);
                 const effectiveStart = effectiveStartByHabit[h.id];
                 const isActiveDay = !effectiveStart || dObj.str >= effectiveStart;
+                const isDone = isActiveDay && (logSetByHabit[h.id] || new Set()).has(dObj.str);
                 const scheduledDays = getHabitDays(h);
                 const isScheduled = isActiveDay && scheduledDays.includes(dObj.dayIndex);
                 const isCompensated = compensatedByHabit[h.id]?.has(dObj.str);
@@ -949,61 +953,139 @@ export default function HabitTracker({ data, updateData }) {
                 {/* VUE REGLAGES (MISE EN SERVICE GLOBALE + DOMAINES + CATALOGUE) */}
                 {activeTab === 'settings' && (
                     <div className="w-full space-y-6 animate-in fade-in duration-300">
-                        <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-                            <div className="space-y-1 max-w-2xl">
-                                <h3 className="font-bold text-base dark:text-white flex items-center gap-2 uppercase tracking-wider">
-                                    <Calendar size={17} /> Date de mise en service du Tracker (globale)
-                                </h3>
-                                <p className="text-xs font-mono text-zinc-500 leading-relaxed">
-                                    {globalStartDate
-                                        ? `Active dès le ${new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')} sur toutes vos habitudes : les séances manquées avant cette date ne pénalisent rien, et celles prévues depuis sont comptées.`
-                                        : 'Définissez une date globale (ex : Hier, Aujourd\'hui ou Demain) pour appliquer d\'office cette date de démarrage à toutes vos habitudes existantes.'}
-                                </p>
-                                {startDateFeedback && (
-                                    <p className="text-[11px] font-mono font-bold text-emerald-500 pt-1">
-                                        ✓ {startDateFeedback}
+                        <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-4">
+                            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                                <div className="space-y-1 max-w-2xl">
+                                    <h3 className="font-bold text-base dark:text-white flex items-center gap-2 uppercase tracking-wider">
+                                        <Calendar size={17} /> Date de mise en service du Tracker (globale)
+                                    </h3>
+                                    <p className="text-xs font-mono text-zinc-500 leading-relaxed">
+                                        {globalStartDate
+                                            ? `Active dès le ${new Date(`${globalStartDate}T12:00:00`).toLocaleDateString('fr-FR')} : tout jour antérieur reste conservé en base mais n'influence plus vos stats, séries ou rattrapages.`
+                                            : 'Zone protégée : applique d\'office une date de démarrage commune à toutes vos habitudes (ex : Hier, Aujourd\'hui ou Demain).'}
                                     </p>
+                                    {startDateFeedback && (
+                                        <p className="text-[11px] font-mono font-bold text-emerald-500 pt-1">
+                                            ✓ {startDateFeedback}
+                                        </p>
+                                    )}
+                                </div>
+
+                                {!isGlobalDateUnlocked ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setIsGlobalDateUnlocked(true);
+                                            setPendingGlobalDate(null);
+                                        }}
+                                        className="px-4 py-2.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090b] hover:border-zinc-500 text-xs font-mono font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-2 shrink-0"
+                                    >
+                                        <Lock size={14} /> Modifier la date globale
+                                    </button>
+                                ) : (
+                                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                        <input
+                                            type="date"
+                                            value={pendingGlobalDate !== null ? pendingGlobalDate : globalStartDate}
+                                            onChange={(e) => setPendingGlobalDate(e.target.value)}
+                                            className="px-3 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => setPendingGlobalDate(addDaysISO(toLocalISO(new Date()), -1))}
+                                            className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${(pendingGlobalDate ?? globalStartDate) === addDaysISO(toLocalISO(new Date()), -1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                        >
+                                            Hier
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setPendingGlobalDate(toLocalISO(new Date()))}
+                                            className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${(pendingGlobalDate ?? globalStartDate) === toLocalISO(new Date()) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                        >
+                                            Aujourd&apos;hui
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setPendingGlobalDate(addDaysISO(toLocalISO(new Date()), 1))}
+                                            className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${(pendingGlobalDate ?? globalStartDate) === addDaysISO(toLocalISO(new Date()), 1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+                                        >
+                                            Demain
+                                        </button>
+                                        {(globalStartDate || habits.some(h => getHabitExplicitStartDate(h))) && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setPendingGlobalDate('')}
+                                                className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${pendingGlobalDate === '' ? 'bg-rose-600 text-white border-rose-600' : 'border-zinc-200 dark:border-zinc-800 text-rose-500 hover:bg-rose-500/10'}`}
+                                            >
+                                                Effacer
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setPendingGlobalDate(null);
+                                                setIsGlobalDateUnlocked(false);
+                                            }}
+                                            className="px-2.5 py-2 rounded-lg text-[11px] font-mono text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                        >
+                                            Fermer
+                                        </button>
+                                    </div>
                                 )}
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                <input
-                                    type="date"
-                                    value={globalStartDate}
-                                    onChange={(e) => applyGlobalStartDate(e.target.value)}
-                                    className="px-3 py-2 bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => applyGlobalStartDate(addDaysISO(toLocalISO(new Date()), -1))}
-                                    className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === addDaysISO(toLocalISO(new Date()), -1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
-                                >
-                                    Hier
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => applyGlobalStartDate(toLocalISO(new Date()))}
-                                    className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === toLocalISO(new Date()) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
-                                >
-                                    Aujourd&apos;hui
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => applyGlobalStartDate(addDaysISO(toLocalISO(new Date()), 1))}
-                                    className={`px-3 py-2 rounded-lg border text-[11px] font-mono font-bold ${globalStartDate === addDaysISO(toLocalISO(new Date()), 1) ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
-                                >
-                                    Demain
-                                </button>
-                                {globalStartDate && (
-                                    <button
-                                        type="button"
-                                        onClick={() => applyGlobalStartDate('')}
-                                        className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-rose-500 hover:bg-rose-500/10"
-                                    >
-                                        Effacer
-                                    </button>
-                                )}
-                            </div>
+                            {/* Étape 2 : Confirmation explicite avant écrasement des dates individuelles */}
+                            {isGlobalDateUnlocked && pendingGlobalDate !== null && (() => {
+                                const customOverrides = habits.filter(h => {
+                                    const exp = getHabitExplicitStartDate(h);
+                                    return exp && exp !== globalStartDate;
+                                }).length;
+                                const excludedPreStartLogs = pendingGlobalDate
+                                    ? habits.reduce((acc, h) => {
+                                        const done = getHabitDoneSet(h, logs);
+                                        return acc + [...done].filter(d => d < pendingGlobalDate).length;
+                                    }, 0)
+                                    : 0;
+                                const targetLabel = pendingGlobalDate
+                                    ? new Date(`${pendingGlobalDate}T12:00:00`).toLocaleDateString('fr-FR')
+                                    : 'Effacer (retour aux dates de création)';
+
+                                return (
+                                    <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                        <div className="flex items-start gap-3">
+                                            <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
+                                            <div className="text-xs font-mono space-y-1">
+                                                <p className="font-bold text-zinc-900 dark:text-white">
+                                                    Confirmer l&apos;application globale : {targetLabel}
+                                                </p>
+                                                <p className="text-zinc-600 dark:text-zinc-300">
+                                                    Met à jour la date de départ de <strong>{habits.length} habitude(s)</strong>
+                                                    {customOverrides > 0 ? ` (remplacera ${customOverrides} réglage(s) personnalisé(s))` : ''}.
+                                                    {excludedPreStartLogs > 0
+                                                        ? ` ${excludedPreStartLogs} coche(s) antérieure(s) restent conservées en base mais ne compteront pas dans les analyses.`
+                                                        : ' Aucun historique en base ne sera supprimé.'}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={() => setPendingGlobalDate(null)}
+                                                className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-xs font-mono text-zinc-600 dark:text-zinc-300"
+                                            >
+                                                Annuler
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => applyGlobalStartDate(pendingGlobalDate)}
+                                                className="px-4 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90"
+                                            >
+                                                Confirmer ({habits.length})
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
