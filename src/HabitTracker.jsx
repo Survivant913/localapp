@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
     FRENCH_WEEK_ORDER,
+    HABIT_COLORS,
     toLocalISO,
     addDaysISO,
     getHabitDays,
@@ -17,12 +18,15 @@ import {
     getHabitCycleDays,
     getHabitExplicitStartDate,
     getHabitEffectiveStartDate,
+    getHabitColor,
+    getHabitColorMeta,
     getHabitDoneSet,
     evaluateHabitWeek,
     computeWeeklySummary,
     calculateHabitStreak,
     withForcedHabitStartDate,
 } from './utils/habitEngine';
+import { HabitWeekOverview } from './components/habits/HabitWeekOverview';
 
 const PREMIUM_ICONS = [
     "Activity", "HeartPulse", "Dumbbell", "Bike", "Footprints", "GlassWater", "Apple", "Pill", "BedDouble",
@@ -113,8 +117,9 @@ export default function HabitTracker({ data, updateData }) {
     const [loading, setLoading] = useState(true);
     const [processingHabits, setProcessingHabits] = useState(new Set());
 
-    // NOUVEAU : ÉTAT D'ÉDITION
+    // NOUVEAU : ÉTAT D'ÉDITION & APERÇU SEMAINE
     const [editingHabit, setEditingHabit] = useState(null);
+    const [isWeekPreviewOpen, setIsWeekPreviewOpen] = useState(false);
 
     useEffect(() => {
         loadHabitData();
@@ -258,9 +263,10 @@ export default function HabitTracker({ data, updateData }) {
     };
 
     // --- LOGIQUE AMÉLIORÉE : AJOUT / MODIFICATION ---
-    const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup, cycleDays = 7, startDate = '') => {
+    const addHabit = async (name, categoryId, daysOfWeek, icon, importance, catchup, cycleDays = 7, startDate = '', color = '') => {
         const cleanCycle = [7, 10, 14].includes(Number(cycleDays)) ? Number(cycleDays) : 7;
         const cleanStart = toLocalISO(startDate) || globalStartDate || toLocalISO(new Date());
+        const cleanColor = HABIT_COLORS.some(c => c.id === color) ? color : '';
         const payload = {
             name,
             category_id: (categoryId === "" || categoryId === "null") ? null : categoryId,
@@ -270,6 +276,7 @@ export default function HabitTracker({ data, updateData }) {
                 catchup: Boolean(catchup),
                 cycleDays: cleanCycle,
                 startDate: cleanStart,
+                ...(cleanColor ? { color: cleanColor } : {}),
             },
             icon: icon || null
         };
@@ -598,7 +605,7 @@ export default function HabitTracker({ data, updateData }) {
     return (
         <div className="flex flex-col h-full bg-zinc-100 dark:bg-[#09090b] transition-colors duration-200">
             {/* HEADER */}
-            <div className="bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-6 md:px-8 py-4 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 shrink-0 z-30">
+            <div className="bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-6 md:px-8 py-4 flex flex-wrap justify-between items-center gap-3 shrink-0 z-30">
                 <div className="flex bg-zinc-100 dark:bg-[#09090b] p-1 rounded-xl border border-zinc-200 dark:border-zinc-800">
                     <button onClick={() => setActiveTab('daily')} className={`flex items-center gap-2 px-5 py-2 rounded-lg text-xs font-mono font-bold transition-all ${activeTab === 'daily' ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}>
                         <CheckCircle2 size={15} /> AUJOURD'HUI
@@ -610,9 +617,40 @@ export default function HabitTracker({ data, updateData }) {
                         <Settings size={16} />
                     </button>
                 </div>
+
+                <button
+                    type="button"
+                    onClick={() => setIsWeekPreviewOpen(prev => !prev)}
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-mono font-bold border transition-all ${isWeekPreviewOpen
+                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                        : 'bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                        }`}
+                    title="Afficher / masquer l'aperçu calendrier de la semaine"
+                >
+                    <Calendar size={14} />
+                    <span>Aperçu semaine</span>
+                </button>
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 md:px-6 py-6 custom-scrollbar">
+                {isWeekPreviewOpen && (
+                    <div className="mb-6 animate-in fade-in slide-in-from-top-2 duration-200">
+                        <HabitWeekOverview
+                            habits={habits}
+                            logs={logs}
+                            refDate={selectedDate}
+                            selectedDateStr={activeTab === 'daily' ? dateStr : ''}
+                            isDaySelectable={(day) => !day.isFuture}
+                            onSelectDay={(dateObj, day) => {
+                                if (day?.isFuture) return;
+                                setSelectedDate(dateObj);
+                                setActiveTab('daily');
+                            }}
+                            globalStartDate={globalStartDate}
+                            onClose={() => setIsWeekPreviewOpen(false)}
+                        />
+                    </div>
+                )}
 
                 {/* VUE QUOTIDIENNE */}
                 {activeTab === 'daily' && (
@@ -776,18 +814,22 @@ export default function HabitTracker({ data, updateData }) {
                                     Prévu pour Demain
                                 </h4>
                                 <div className="flex flex-wrap gap-3">
-                                    {tomorrowHabits.map(h => (
-                                        <div key={h.id} className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl px-4 py-2.5 flex items-center gap-2.5 opacity-75 hover:opacity-100 transition-opacity">
-                                            <DynamicIcon name={h.icon} size={16} className="text-zinc-500" />
-                                            <span className="font-medium text-zinc-700 dark:text-zinc-300 text-sm">{h.name}</span>
-                                            {h._isCatchupTomorrow && (
-                                                <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">Rattrapage</span>
-                                            )}
-                                            {getHabitImportance(h) > 1 && (
-                                                <span className="text-[10px] font-mono bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 px-1.5 py-0.5 rounded ml-1">x{getHabitImportance(h)}</span>
-                                            )}
-                                        </div>
-                                    ))}
+                                    {tomorrowHabits.map(h => {
+                                        const cMeta = getHabitColorMeta(h);
+                                        return (
+                                            <div key={h.id} className={`bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl px-4 py-2.5 flex items-center gap-2.5 opacity-75 hover:opacity-100 transition-opacity ${cMeta ? cMeta.borderLeftCls : ''}`}>
+                                                {cMeta && <span className={`w-2 h-2 rounded-full shrink-0 ${cMeta.dotCls}`} />}
+                                                <DynamicIcon name={h.icon} size={16} className="text-zinc-500" />
+                                                <span className="font-medium text-zinc-700 dark:text-zinc-300 text-sm">{h.name}</span>
+                                                {h._isCatchupTomorrow && (
+                                                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">Rattrapage</span>
+                                                )}
+                                                {getHabitImportance(h) > 1 && (
+                                                    <span className="text-[10px] font-mono bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 px-1.5 py-0.5 rounded ml-1">x{getHabitImportance(h)}</span>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             </div>
                         )}
@@ -1101,10 +1143,13 @@ export default function HabitTracker({ data, updateData }) {
                         <div className="bg-white dark:bg-[#111113] p-6 md:p-7 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                             <h3 className="font-bold text-lg mb-6 dark:text-white flex items-center gap-2.5"><Target size={18} /> Catalogue Habitudes</h3>
                             <div className="space-y-2.5 mb-6 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
-                                {activeHabitsForManagement.map(h => (
-                                    <div key={h.id} className="flex justify-between items-center p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all group">
+                                {activeHabitsForManagement.map(h => {
+                                    const cMeta = getHabitColorMeta(h);
+                                    return (
+                                    <div key={h.id} className={`flex justify-between items-center p-3.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-700 transition-all group ${cMeta ? cMeta.borderLeftCls : ''}`}>
                                         <div>
                                             <div className="font-semibold text-sm text-zinc-800 dark:text-zinc-200 flex flex-wrap items-center gap-2">
+                                                {cMeta && <span className={`w-2 h-2 rounded-full shrink-0 ${cMeta.dotCls}`} title={cMeta.label} />}
                                                 <DynamicIcon name={h.icon} size={16} className="text-zinc-400" />
                                                 <span>{h.name}</span>
                                                 {getHabitCycleDays(h) > 7 && (
@@ -1133,7 +1178,8 @@ export default function HabitTracker({ data, updateData }) {
                                             <button onClick={() => deleteHabit(h.id)} className="p-2 text-zinc-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all" title="Supprimer complètement"><Trash2 size={15} /></button>
                                         </div>
                                     </div>
-                                ))}
+                                    );
+                                })}
                             </div>
 
                             {/* COMPOSANT HABITCREATOR avec les props nécessaires */}
@@ -1154,6 +1200,7 @@ export default function HabitTracker({ data, updateData }) {
 }
 
 function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcessing, onToggle, colorClass, iconColor }) {
+    const colorMeta = getHabitColorMeta(habit);
     const isCatchup = Boolean(evalInfo?.isCatchupOnTarget);
     const dayInfo = evalInfo?.weekDays?.find(w => w.dateStr === dateStr);
     const isCompensated = !isDone && Boolean(dayInfo?.isCompensated);
@@ -1179,6 +1226,7 @@ function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcess
                         ? 'bg-white dark:bg-[#111113] border-amber-500/40 hover:border-amber-500'
                         : `bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 ${colorClass || ''}`
                 }
+                ${colorMeta ? colorMeta.borderLeftCls : ''}
             `}
         >
             <div className="flex items-center gap-4 relative z-10 min-w-0">
@@ -1195,6 +1243,9 @@ function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcess
                 </div>
                 <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                        {colorMeta && (
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${colorMeta.dotCls}`} title={colorMeta.label} />
+                        )}
                         <span className={`text-base font-semibold block transition-all truncate ${isDone || isCompensated ? 'text-zinc-400 dark:text-zinc-500 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
                             {habit.name}
                         </span>
@@ -1242,6 +1293,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
     const [catchup, setCatchup] = useState(false);
     const [cycleDays, setCycleDays] = useState(7);
     const [startDate, setStartDate] = useState(() => globalStartDate || todayISO);
+    const [color, setColor] = useState('');
 
     // Pré-remplir en mode édition ou réinitialiser proprement à l'annulation
     useEffect(() => {
@@ -1254,6 +1306,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
             setCatchup(isHabitCatchup(editingHabit));
             setCycleDays(getHabitCycleDays(editingHabit));
             setStartDate(getHabitExplicitStartDate(editingHabit) || globalStartDate || toLocalISO(editingHabit.created_at) || todayISO);
+            setColor(getHabitColor(editingHabit) || '');
         } else {
             setName('');
             setCategoryId('');
@@ -1263,6 +1316,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
             setCatchup(false);
             setCycleDays(7);
             setStartDate(globalStartDate || todayISO);
+            setColor('');
         }
     }, [editingHabit, todayISO, globalStartDate]);
 
@@ -1277,7 +1331,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
     const handleSubmit = (e) => {
         e.preventDefault();
         if (name) {
-            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup, cycleDays, startDate);
+            onAdd(name, categoryId, selectedDays, selectedIcon, importance, catchup, cycleDays, startDate, color);
             setName('');
             setCategoryId('');
             setSelectedDays([0, 1, 2, 3, 4, 5, 6]);
@@ -1286,6 +1340,7 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
             setCatchup(false);
             setCycleDays(7);
             setStartDate(globalStartDate || toLocalISO(new Date()));
+            setColor('');
         }
     };
 
@@ -1343,6 +1398,40 @@ function HabitCreator({ categories, onAdd, editingHabit, onCancelEdit, globalSta
                                 <button key={val} type="button" onClick={() => setImportance(val)} className={`w-7 h-7 rounded-md text-[10px] font-mono font-bold transition-all duration-150 shrink-0 ${importance === val ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]' : 'bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-white'}`}>x{val}</button>
                             ))}
                         </div>
+                    </div>
+                </div>
+                <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest block">Couleur (optionnel)</span>
+                        <span className="text-[11px] text-zinc-500">Repère visuel discret sur la carte et le calendrier.</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setColor('')}
+                            className={`px-2.5 py-1 rounded-lg border text-[10px] font-mono font-bold transition-all ${!color
+                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent'
+                                : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                }`}
+                        >
+                            Aucune
+                        </button>
+                        {HABIT_COLORS.map((c) => {
+                            const selected = color === c.id;
+                            return (
+                                <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => setColor(selected ? '' : c.id)}
+                                    title={c.label}
+                                    aria-label={`Couleur ${c.label}`}
+                                    className={`w-6 h-6 rounded-full transition-all flex items-center justify-center ${c.dotCls} ${selected
+                                        ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-white ring-offset-zinc-50 dark:ring-offset-[#09090b] scale-110'
+                                        : 'opacity-75 hover:opacity-100'
+                                        }`}
+                                />
+                            );
+                        })}
                     </div>
                 </div>
                 <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-3.5 rounded-xl space-y-3">

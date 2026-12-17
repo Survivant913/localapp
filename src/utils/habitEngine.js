@@ -71,6 +71,65 @@ export function getHabitExplicitStartDate(h) {
     return toLocalISO(h?.days_of_week?.startDate || h?.start_date) || null;
 }
 
+export const HABIT_COLORS = [
+    {
+        id: 'emerald',
+        label: 'Émeraude',
+        dotCls: 'bg-emerald-500',
+        borderLeftCls: 'border-l-4 border-l-emerald-500',
+        pillCls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+    },
+    {
+        id: 'sky',
+        label: 'Bleu',
+        dotCls: 'bg-sky-500',
+        borderLeftCls: 'border-l-4 border-l-sky-500',
+        pillCls: 'border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+    },
+    {
+        id: 'amber',
+        label: 'Ambre',
+        dotCls: 'bg-amber-500',
+        borderLeftCls: 'border-l-4 border-l-amber-500',
+        pillCls: 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+    },
+    {
+        id: 'violet',
+        label: 'Violet',
+        dotCls: 'bg-violet-500',
+        borderLeftCls: 'border-l-4 border-l-violet-500',
+        pillCls: 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300',
+    },
+    {
+        id: 'rose',
+        label: 'Rubis',
+        dotCls: 'bg-rose-500',
+        borderLeftCls: 'border-l-4 border-l-rose-500',
+        pillCls: 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+    },
+    {
+        id: 'teal',
+        label: 'Sarcelle',
+        dotCls: 'bg-teal-500',
+        borderLeftCls: 'border-l-4 border-l-teal-500',
+        pillCls: 'border-teal-500/35 bg-teal-500/10 text-teal-700 dark:text-teal-300',
+    },
+];
+
+const HABIT_COLOR_MAP = Object.fromEntries(HABIT_COLORS.map((c) => [c.id, c]));
+
+export function getHabitColor(h) {
+    if (!h || Array.isArray(h?.days_of_week)) return null;
+    const raw = h?.days_of_week?.color;
+    return raw && HABIT_COLOR_MAP[raw] ? raw : null;
+}
+
+export function getHabitColorMeta(colorOrHabit) {
+    if (!colorOrHabit) return null;
+    const id = typeof colorOrHabit === 'string' ? colorOrHabit : getHabitColor(colorOrHabit);
+    return id ? (HABIT_COLOR_MAP[id] || null) : null;
+}
+
 /**
  * Construit le Set des dates 'YYYY-MM-DD' complétées pour une habitude.
  */
@@ -551,4 +610,135 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
         }
     }
     return streak;
+}
+
+const WEEK_ACTIVE_STATUSES = new Set([
+    'done',
+    'due',
+    'upcoming',
+    'catchup',
+    'upcoming_catchup',
+    'deferred',
+    'compensated',
+    'missed',
+]);
+
+const WEEK_STATUS_SORT_ORDER = {
+    due: 0,
+    catchup: 1,
+    upcoming: 2,
+    upcoming_catchup: 3,
+    deferred: 4,
+    missed: 5,
+    done: 6,
+    compensated: 7,
+};
+
+/**
+ * Construit la grille calendrier 7 jours (Lun → Dim) contenant `refDate`
+ * avec les habitudes prévues, faites, rattrapables ou manquées pour chaque jour.
+ */
+export function buildHabitWeekCalendarGrid(
+    habits = [],
+    logs = null,
+    refDate = new Date(),
+    realToday = new Date(),
+    options = {}
+) {
+    const weekDays = getWeekDays(refDate);
+    const todayISO = toLocalISO(realToday) || toLocalISO(new Date());
+
+    // Précalcul par habitude et par jour (gère les cycles 10j/14j à cheval sur une semaine Lun->Dim)
+    const dayStatusMaps = (habits || []).map((habit) => {
+        const byDate = new Map();
+        for (const wd of weekDays) {
+            if (byDate.has(wd.dateStr)) continue;
+            const ev = evaluateHabitWeek(habit, logs, wd.dateObj, realToday, options);
+            for (const item of ev.weekDays || []) {
+                if (!byDate.has(item.dateStr)) {
+                    byDate.set(item.dateStr, item);
+                }
+            }
+        }
+        return { habit, byDate };
+    });
+
+    let totalSessions = 0;
+    let completedSessions = 0;
+
+    const days = weekDays.map((wd) => {
+        const items = [];
+        let doneCount = 0;
+        let plannedCount = 0;
+        let catchupCount = 0;
+        let missedCount = 0;
+
+        for (const { habit, byDate } of dayStatusMaps) {
+            const info = byDate.get(wd.dateStr);
+            if (!info || !WEEK_ACTIVE_STATUSES.has(info.status)) continue;
+
+            const colorId = getHabitColor(habit);
+            const isCompensated = info.status === 'compensated';
+            const isDone = info.status === 'done';
+            const isCatchup = info.status === 'catchup' || info.status === 'upcoming_catchup';
+            const isMissedOrDeferred = info.status === 'missed' || info.status === 'deferred';
+
+            if (!isCompensated) {
+                plannedCount += 1;
+                totalSessions += 1;
+            }
+            if (isDone) {
+                doneCount += 1;
+                completedSessions += 1;
+            }
+            if (isCatchup) catchupCount += 1;
+            if (isMissedOrDeferred) missedCount += 1;
+
+            items.push({
+                habit,
+                habitId: habit.id,
+                name: habit.name,
+                icon: habit.icon || '',
+                colorId,
+                colorMeta: getHabitColorMeta(colorId),
+                status: info.status,
+                isDone,
+                isCompensated,
+                isCatchupSlot: isCatchup,
+                importance: getHabitImportance(habit),
+                cycleDays: getHabitCycleDays(habit),
+            });
+        }
+
+        items.sort((a, b) => {
+            const diff = (WEEK_STATUS_SORT_ORDER[a.status] ?? 9) - (WEEK_STATUS_SORT_ORDER[b.status] ?? 9);
+            if (diff !== 0) return diff;
+            return (b.importance || 1) - (a.importance || 1);
+        });
+
+        return {
+            dateStr: wd.dateStr,
+            dateObj: wd.dateObj,
+            dayIndex: wd.dayIndex,
+            label: wd.label,
+            dayNum: wd.dateObj.getDate(),
+            monthLabel: wd.dateObj.toLocaleDateString('fr-FR', { month: 'short' }),
+            isToday: wd.dateStr === todayISO,
+            isPast: wd.dateStr < todayISO,
+            isFuture: wd.dateStr > todayISO,
+            doneCount,
+            plannedCount,
+            catchupCount,
+            missedCount,
+            items,
+        };
+    });
+
+    return {
+        weekStart: weekDays[0]?.dateStr || '',
+        weekEnd: weekDays[weekDays.length - 1]?.dateStr || '',
+        totalSessions,
+        completedSessions,
+        days,
+    };
 }

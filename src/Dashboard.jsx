@@ -24,8 +24,10 @@ import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
 import DashboardQuickModals from './DashboardQuickModals';
 import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
+import { HabitWeekCalendarModal } from './components/habits/HabitWeekOverview';
 import {
     getHabitImportance,
+    getHabitColorMeta,
     computeWeeklySummary,
     calculateHabitStreak,
     toLocalISO,
@@ -133,6 +135,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                         const isDone = habit.history?.some(d => toLocalISO(d) === todayStr);
                         const streak = calculateHabitStreak(habit, null, new Date(), { globalStartDate });
                         const isAnimating = animatingId === habit.id;
+                        const colorMeta = getHabitColorMeta(habit);
 
                         return (
                             <div 
@@ -143,6 +146,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                                         ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/50 opacity-50' 
                                         : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
                                     }
+                                    ${colorMeta ? colorMeta.borderLeftCls : ''}
                                     ${isAnimating ? 'scale-95 opacity-50' : 'scale-100'}
                                 `}
                             >
@@ -156,6 +160,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                                 {/* Infos */}
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-2">
+                                        {colorMeta && <span className={`w-2 h-2 rounded-full shrink-0 ${colorMeta.dotCls}`} title={colorMeta.label} />}
                                         <h3 className={`font-semibold text-sm truncate transition-colors ${isDone ? 'text-zinc-400 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
                                             {habit.name}
                                         </h3>
@@ -356,18 +361,22 @@ const HabitStrip = ({ habits, updateHabit, setView, globalStartDate = '' }) => {
                         Prévu demain
                     </h4>
                     <div className="flex flex-wrap gap-1.5">
-                        {tomorrowHabits.map(h => (
-                            <div key={h.id} className="flex items-center gap-1.5 px-2.5 py-1 bg-white dark:bg-[#141416] rounded-md border border-zinc-200 dark:border-zinc-800">
-                                <DynamicIcon name={h.icon} size={12} className="text-zinc-500" />
-                                <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">{h.name}</span>
-                                {h._isCatchupTomorrow && (
-                                    <span className="text-[8px] font-mono font-bold uppercase px-1 py-0.5 rounded bg-amber-500/15 text-amber-500">Ratt.</span>
-                                )}
-                                {getHabitImportance(h) > 1 && (
-                                    <span className="text-[9px] font-mono font-bold text-zinc-500 ml-0.5">x{getHabitImportance(h)}</span>
-                                )}
-                            </div>
-                        ))}
+                        {tomorrowHabits.map(h => {
+                            const cMeta = getHabitColorMeta(h);
+                            return (
+                                <div key={h.id} className={`flex items-center gap-1.5 px-2.5 py-1 bg-white dark:bg-[#141416] rounded-md border border-zinc-200 dark:border-zinc-800 ${cMeta ? cMeta.borderLeftCls : ''}`}>
+                                    {cMeta && <span className={`w-2 h-2 rounded-full shrink-0 ${cMeta.dotCls}`} title={cMeta.label} />}
+                                    <DynamicIcon name={h.icon} size={12} className="text-zinc-500" />
+                                    <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">{h.name}</span>
+                                    {h._isCatchupTomorrow && (
+                                        <span className="text-[8px] font-mono font-bold uppercase px-1 py-0.5 rounded bg-amber-500/15 text-amber-500">Ratt.</span>
+                                    )}
+                                    {getHabitImportance(h) > 1 && (
+                                        <span className="text-[9px] font-mono font-bold text-zinc-500 ml-0.5">x{getHabitImportance(h)}</span>
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
                 </div>
             )}
@@ -461,6 +470,7 @@ export default function Dashboard({ data, updateData, setView }) {
     const [actionTodoTab, setActionTodoTab] = useState('all'); // 'all' | 'due' | 'high'
     const [isGridEditMode, setIsGridEditMode] = useState(false);
     const [isGridModalOpen, setIsGridModalOpen] = useState(false);
+    const [isRoutinesWeekModalOpen, setIsRoutinesWeekModalOpen] = useState(false);
     const [draggedWidgetId, setDraggedWidgetId] = useState(null);
     const [dragOverWidgetId, setDragOverWidgetId] = useState(null);
 
@@ -470,6 +480,7 @@ export default function Dashboard({ data, updateData, setView }) {
     useEffect(() => {
         const onKey = (e) => {
             if (e.key !== 'Escape' || e.defaultPrevented) return;
+            if (isRoutinesWeekModalOpen) return;
             if (isGridModalOpen) {
                 e.preventDefault();
                 setIsGridModalOpen(false);
@@ -486,7 +497,7 @@ export default function Dashboard({ data, updateData, setView }) {
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [isGridModalOpen, reschedulingOpUid, isGridEditMode, quickModal, focusedProjectId]);
+    }, [isRoutinesWeekModalOpen, isGridModalOpen, reschedulingOpUid, isGridEditMode, quickModal, focusedProjectId]);
 
     const saveDashboardLayout = (nextLayout) => {
         const nextSettings = applyDashboardLayoutToSettings(mergedSettings, nextLayout);
@@ -1357,18 +1368,29 @@ export default function Dashboard({ data, updateData, setView }) {
             case 'routines':
                 return (
                     <div className={`bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 ${pad} relative overflow-hidden h-full`}>
-                        <div className="flex justify-between items-center mb-5 relative z-10">
+                        <div className="flex justify-between items-center gap-2 mb-5 relative z-10 flex-wrap">
                             <h3 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-widest">
                                 <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Activity size={16} strokeWidth={2.5}/></div>
                                 Routines
                             </h3>
-                            <button
-                                type="button"
-                                onClick={() => setView('habits')}
-                                className="px-2.5 py-1 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
-                            >
-                                Tracker
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsRoutinesWeekModalOpen(true)}
+                                    className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider transition-colors"
+                                    title="Aperçu calendrier de la semaine"
+                                >
+                                    <Calendar size={12} />
+                                    <span>Aperçu semaine</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setView('habits')}
+                                    className="px-2.5 py-1 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider"
+                                >
+                                    Tracker
+                                </button>
+                            </div>
                         </div>
                         <div className="relative z-10">
                             {habits.length === 0 ? (
@@ -2258,6 +2280,15 @@ export default function Dashboard({ data, updateData, setView }) {
                     })}
                 </div>
             )}
+
+            <HabitWeekCalendarModal
+                isOpen={isRoutinesWeekModalOpen}
+                onClose={() => setIsRoutinesWeekModalOpen(false)}
+                habits={habits}
+                logs={null}
+                globalStartDate={mergedSettings?.habitTrackerStartDate || ''}
+                onOpenTracker={() => setView('habits')}
+            />
         </div>
     );
 }
