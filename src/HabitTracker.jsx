@@ -5,7 +5,7 @@ import * as Icons from 'lucide-react';
 import {
     Plus, Trash2, Check, BarChart2,
     Settings, Target, ChevronLeft, ChevronRight, Loader2, List, CheckCircle2,
-    Edit2, RotateCcw, RefreshCw, AlertTriangle, Calendar, Lock
+    Edit2, RotateCcw, RefreshCw, AlertTriangle, Calendar, Lock, Flame
 } from 'lucide-react';
 import {
     FRENCH_WEEK_ORDER,
@@ -27,6 +27,7 @@ import {
     withForcedHabitStartDate,
 } from './utils/habitEngine';
 import { HabitWeekOverview } from './components/habits/HabitWeekOverview';
+import HabitStreakBadge from './components/habits/HabitStreakBadge';
 
 const PREMIUM_ICONS = [
     "Activity", "HeartPulse", "Dumbbell", "Bike", "Footprints", "GlassWater", "Apple", "Pill", "BedDouble",
@@ -120,6 +121,7 @@ export default function HabitTracker({ data, updateData }) {
     // NOUVEAU : ÉTAT D'ÉDITION & APERÇU SEMAINE
     const [editingHabit, setEditingHabit] = useState(null);
     const [isWeekPreviewOpen, setIsWeekPreviewOpen] = useState(false);
+    const [recentlyCheckedId, setRecentlyCheckedId] = useState(null);
 
     useEffect(() => {
         loadHabitData();
@@ -196,34 +198,38 @@ export default function HabitTracker({ data, updateData }) {
                 // SYNC HISTORY FOR DASHBOARD
                 if (targetHabit) {
                     const newHistory = (targetHabit.history || []).filter(d => toLocalISO(d) !== dateStr);
-                    const nextHabits = habits.map(h => h.id === habitId ? { ...h, history: newHistory } : h);
+                    const nextStreak = calculateHabitStreak({ ...targetHabit, history: newHistory }, newLogs, new Date(), { globalStartDate });
+                    const nextHabits = habits.map(h => h.id === habitId ? { ...h, history: newHistory, streak: nextStreak } : h);
                     setHabits(nextHabits);
                     syncAppHabits(nextHabits);
-                    await supabase.from('habits').update({ history: newHistory }).eq('id', habitId);
+                    await supabase.from('habits').update({ history: newHistory, streak: nextStreak }).eq('id', habitId);
                 }
             } else {
                 const alreadyLogged = logs.some(l => l.habit_id === habitId && toLocalISO(l.date) === dateStr);
+                const newEntry = alreadyLogged ? null : { id: Date.now(), habit_id: habitId, date: dateStr, completed: true };
+                const updatedLogs = newEntry ? [...logs, newEntry] : logs;
                 if (!alreadyLogged) {
-                    const tempId = Date.now();
-                    const newEntry = { id: tempId, habit_id: habitId, date: dateStr, completed: true };
-                    setLogs(prev => [...prev, newEntry]);
+                    setLogs(updatedLogs);
 
                     const { data: inserted } = await supabase.from('habit_logs').insert({
                         habit_id: habitId, date: dateStr, completed: true
                     }).select().single();
 
                     if (inserted) {
-                        setLogs(prev => prev.map(l => l.id === tempId ? inserted : l));
+                        setLogs(prev => prev.map(l => l.id === newEntry.id ? inserted : l));
                     }
                 }
 
                 // SYNC HISTORY FOR DASHBOARD
                 if (targetHabit) {
                     const newHistory = [...new Set([...(targetHabit.history || []).map(toLocalISO).filter(Boolean), dateStr])];
-                    const nextHabits = habits.map(h => h.id === habitId ? { ...h, history: newHistory } : h);
+                    const nextStreak = calculateHabitStreak({ ...targetHabit, history: newHistory }, updatedLogs, new Date(), { globalStartDate });
+                    const nextHabits = habits.map(h => h.id === habitId ? { ...h, history: newHistory, streak: nextStreak } : h);
                     setHabits(nextHabits);
                     syncAppHabits(nextHabits);
-                    await supabase.from('habits').update({ history: newHistory }).eq('id', habitId);
+                    setRecentlyCheckedId(habitId);
+                    setTimeout(() => setRecentlyCheckedId(prev => (prev === habitId ? null : prev)), 700);
+                    await supabase.from('habits').update({ history: newHistory, streak: nextStreak }).eq('id', habitId);
                 }
             }
         } catch (error) {
@@ -558,6 +564,15 @@ export default function HabitTracker({ data, updateData }) {
         return map;
     }, [weeklySummary]);
 
+    const streakByHabitId = useMemo(() => {
+        const map = {};
+        const today = new Date();
+        habits.forEach(h => {
+            map[h.id] = calculateHabitStreak(h, logs, today, { globalStartDate });
+        });
+        return map;
+    }, [habits, logs, globalStartDate]);
+
     const visibleHabits = useMemo(
         () => weeklySummary.evaluations.filter(ev => ev.isDueOnTarget).map(ev => ev.habit),
         [weeklySummary]
@@ -766,6 +781,8 @@ export default function HabitTracker({ data, updateData }) {
                                                     key={h.id}
                                                     habit={h}
                                                     evalInfo={evalByHabitId[h.id]}
+                                                    streak={streakByHabitId[h.id] || 0}
+                                                    justCompleted={recentlyCheckedId === h.id}
                                                     dateStr={dateStr}
                                                     isToday={isToday}
                                                     isDone={Boolean(evalByHabitId[h.id]?.isDoneOnTarget)}
@@ -794,6 +811,8 @@ export default function HabitTracker({ data, updateData }) {
                                                     key={h.id}
                                                     habit={h}
                                                     evalInfo={evalByHabitId[h.id]}
+                                                    streak={streakByHabitId[h.id] || 0}
+                                                    justCompleted={recentlyCheckedId === h.id}
                                                     dateStr={dateStr}
                                                     isToday={isToday}
                                                     isDone={Boolean(evalByHabitId[h.id]?.isDoneOnTarget)}
@@ -861,7 +880,14 @@ export default function HabitTracker({ data, updateData }) {
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">Meilleure Série Active</span>
-                                <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white mt-1.5">{stats.maxStreak}j</p>
+                                <div className="flex items-center gap-2 mt-1.5">
+                                    <Flame
+                                        size={19}
+                                        strokeWidth={2.4}
+                                        className={stats.maxStreak >= 7 ? 'text-amber-500 fill-amber-500/25' : stats.maxStreak >= 1 ? 'text-zinc-900 dark:text-white' : 'text-zinc-400'}
+                                    />
+                                    <p className="text-2xl font-mono font-bold text-zinc-900 dark:text-white tabular-nums">{stats.maxStreak}j</p>
+                                </div>
                             </div>
                             <div className="bg-white dark:bg-[#111113] p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800">
                                 <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
@@ -962,11 +988,16 @@ export default function HabitTracker({ data, updateData }) {
                                                     />
                                                 </div>
                                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
-                                                    <span>
-                                                        {hab.notStartedYet && hab.plannedSessions === 0
-                                                            ? `Démarre le ${new Date(`${hab.effectiveStart}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}`
-                                                            : `${hab.doneSessions}/${hab.plannedSessions} séances • Série ${hab.streak}j`}
-                                                    </span>
+                                                    <div className="flex items-center gap-2">
+                                                        <span>
+                                                            {hab.notStartedYet && hab.plannedSessions === 0
+                                                                ? `Démarre le ${new Date(`${hab.effectiveStart}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}`
+                                                                : `${hab.doneSessions}/${hab.plannedSessions} séances`}
+                                                        </span>
+                                                        {!hab.notStartedYet && hab.streak > 0 && (
+                                                            <HabitStreakBadge streak={hab.streak} catchup={hab.catchup} size="xs" />
+                                                        )}
+                                                    </div>
                                                     <div className="flex items-center gap-1.5">
                                                         {hab.cycleDays > 7 && (
                                                             <span className="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-500">
@@ -1199,7 +1230,7 @@ export default function HabitTracker({ data, updateData }) {
     );
 }
 
-function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcessing, onToggle, colorClass, iconColor }) {
+function HabitCard({ habit, evalInfo, streak = 0, justCompleted = false, dateStr, isToday = true, isDone, isProcessing, onToggle, colorClass, iconColor }) {
     const colorMeta = getHabitColorMeta(habit);
     const isCatchup = Boolean(evalInfo?.isCatchupOnTarget);
     const dayInfo = evalInfo?.weekDays?.find(w => w.dateStr === dateStr);
@@ -1272,8 +1303,16 @@ function HabitCard({ habit, evalInfo, dateStr, isToday = true, isDone, isProcess
                 </div>
             </div>
 
-            <div className={`relative z-10 w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${isDone ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]' : 'border-zinc-300 dark:border-zinc-700 text-transparent group-hover:border-zinc-500'}`}>
-                <Check size={14} strokeWidth={3} />
+            <div className="relative z-10 flex items-center gap-2.5 shrink-0">
+                <HabitStreakBadge
+                    streak={streak}
+                    catchup={isHabitCatchup(habit)}
+                    celebrate={justCompleted}
+                    size="sm"
+                />
+                <div className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${isDone ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]' : 'border-zinc-300 dark:border-zinc-700 text-transparent group-hover:border-zinc-500'}`}>
+                    <Check size={14} strokeWidth={3} />
+                </div>
             </div>
         </div>
     );

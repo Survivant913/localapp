@@ -548,6 +548,18 @@ export function computeWeeklySummary(habits = [], logs = null, targetDate = new 
     };
 }
 
+function countTrailingCompletedBeforeMiss(weekDays = [], todayISO, effectiveStartISO) {
+    let partial = 0;
+    for (let i = weekDays.length - 1; i >= 0; i--) {
+        const wd = weekDays[i];
+        if (wd.dateStr > todayISO) continue;
+        if (effectiveStartISO && wd.dateStr < effectiveStartISO) break;
+        if (wd.isDone) partial++;
+        else if (wd.status === 'deferred' || wd.status === 'missed') break;
+    }
+    return partial;
+}
+
 /**
  * Calcule la série (streak) actuelle d'une habitude.
  */
@@ -566,15 +578,7 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
         const curEval = evaluateHabitWeek(habit, logs, d, d, options);
         if (curEval.missedCount > 0) {
             // Série brisée dans le cycle courant : compter uniquement les jours complétés depuis le dernier échec non compensé
-            let partial = 0;
-            for (let i = curEval.weekDays.length - 1; i >= 0; i--) {
-                const wd = curEval.weekDays[i];
-                if (wd.dateStr > todayISO) continue;
-                if (effectiveStartISO && wd.dateStr < effectiveStartISO) break;
-                if (wd.isDone) partial++;
-                else if (wd.status === 'deferred' || wd.status === 'missed') break;
-            }
-            return partial;
+            return countTrailingCompletedBeforeMiss(curEval.weekDays, todayISO, effectiveStartISO);
         }
 
         let streak = curEval.rawDoneCount ?? curEval.doneCount;
@@ -588,6 +592,7 @@ export function calculateHabitStreak(habit, logs = null, realToday = new Date(),
             if (ev.missedCount === 0) {
                 streak += ev.rawDoneCount ?? ev.doneCount;
             } else {
+                streak += countTrailingCompletedBeforeMiss(ev.weekDays, todayISO, effectiveStartISO);
                 break;
             }
         }

@@ -25,9 +25,11 @@ import DashboardCalendar from './DashboardCalendar';
 import DashboardQuickModals from './DashboardQuickModals';
 import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
 import { HabitWeekCalendarModal } from './components/habits/HabitWeekOverview';
+import HabitStreakBadge from './components/habits/HabitStreakBadge';
 import {
     getHabitImportance,
     getHabitColorMeta,
+    isHabitCatchup,
     computeWeeklySummary,
     calculateHabitStreak,
     toLocalISO,
@@ -67,12 +69,15 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
     const [animatingId, setAnimatingId] = useState(null);
 
     const handleCheck = async (habit) => {
-        setAnimatingId(habit.id);
-
         const todayStr = toLocalISO(new Date());
         const newHistory = [...new Set([...(habit.history || []).map(toLocalISO).filter(Boolean), todayStr])];
         const { _isCatchupToday, ...cleanHabit } = habit;
-        updateHabit({ ...cleanHabit, history: newHistory });
+        const nextStreak = calculateHabitStreak({ ...cleanHabit, history: newHistory }, null, new Date(), { globalStartDate });
+        const nextHabitPayload = { ...cleanHabit, history: newHistory, streak: nextStreak };
+
+        setAnimatingId(habit.id);
+        setLocalHabits(prev => prev.map(h => h.id === habit.id ? { ...h, history: newHistory, streak: nextStreak } : h));
+        updateHabit(nextHabitPayload);
 
         try {
             const { data: existing } = await supabase
@@ -87,17 +92,14 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
         } catch (err) { console.error(err); }
 
         setTimeout(() => {
-            setLocalHabits(prev => {
-                const updated = prev.map(h => h.id === habit.id ? { ...h, history: newHistory } : h);
-                return updated.sort((a, b) => {
-                    const aDone = a.history?.some(d => toLocalISO(d) === todayStr);
-                    const bDone = b.history?.some(d => toLocalISO(d) === todayStr);
-                    if (aDone === bDone) return 0;
-                    return aDone ? 1 : -1;
-                });
-            });
+            setLocalHabits(prev => [...prev].sort((a, b) => {
+                const aDone = a.history?.some(d => toLocalISO(d) === todayStr);
+                const bDone = b.history?.some(d => toLocalISO(d) === todayStr);
+                if (aDone === bDone) return 0;
+                return aDone ? 1 : -1;
+            }));
             setAnimatingId(null);
-        }, 600);
+        }, 650);
     };
 
     const todayStr = toLocalISO(new Date());
@@ -105,6 +107,11 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
     const totalImp = localHabits.reduce((acc, h) => acc + getHabitImportance(h), 0);
     const completedImp = localHabits.filter(h => h.history?.some(d => toLocalISO(d) === todayStr)).reduce((acc, h) => acc + getHabitImportance(h), 0);
     const progress = totalImp > 0 ? (completedImp / totalImp) * 100 : 0;
+    const modalStreaks = localHabits.map(h => ({
+        id: h.id,
+        streak: calculateHabitStreak(h, null, new Date(), { globalStartDate }),
+    }));
+    const bestModalStreak = modalStreaks.reduce((m, s) => Math.max(m, s.streak), 0);
 
     return createPortal(
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6">
@@ -112,14 +119,19 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
             <div className="bg-white dark:bg-[#111113] rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 w-full max-w-md relative z-10 flex flex-col max-h-[90vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200">
                 
                 {/* En-tête */}
-                <div className="p-6 pb-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0">
+                <div className="p-6 pb-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 shrink-0">
                     <div>
                         <h2 className="text-xl font-bold text-zinc-900 dark:text-white tracking-tight">Routine du jour</h2>
                         <p className="text-xs font-mono text-zinc-500 dark:text-zinc-400 mt-1">{completedCount} / {localHabits.length} terminées</p>
                     </div>
-                    <button onClick={onClose} className="p-2 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-all">
-                        <X size={18} />
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {bestModalStreak > 0 && (
+                            <HabitStreakBadge streak={bestModalStreak} prefix="Top" size="sm" />
+                        )}
+                        <button onClick={onClose} className="p-2 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-all">
+                            <X size={18} />
+                        </button>
+                    </div>
                 </div>
 
                 {/* Jauge de progression */}
@@ -133,26 +145,32 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                 <div className="flex-1 overflow-y-auto p-6 pt-2 space-y-2.5 scrollbar-hide">
                     {localHabits.map((habit) => {
                         const isDone = habit.history?.some(d => toLocalISO(d) === todayStr);
-                        const streak = calculateHabitStreak(habit, null, new Date(), { globalStartDate });
+                        const streak = modalStreaks.find(s => s.id === habit.id)?.streak ?? 0;
                         const isAnimating = animatingId === habit.id;
                         const colorMeta = getHabitColorMeta(habit);
+                        const catchupEnabled = isHabitCatchup(habit);
 
                         return (
                             <div 
                                 key={habit.id}
                                 onClick={() => !isDone && handleCheck(habit)}
-                                className={`group relative p-3.5 rounded-xl border transition-all duration-200 flex items-center gap-4
-                                    ${isDone 
-                                        ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/50 opacity-50' 
-                                        : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
+                                className={`group relative p-3.5 rounded-xl border transition-all duration-200 flex items-center gap-3.5
+                                    ${isDone && !isAnimating
+                                        ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/50 opacity-65' 
+                                        : isAnimating
+                                            ? 'bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08] border-emerald-500/40 scale-[1.01]'
+                                            : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
                                     }
                                     ${colorMeta ? colorMeta.borderLeftCls : ''}
-                                    ${isAnimating ? 'scale-95 opacity-50' : 'scale-100'}
                                 `}
                             >
                                 {/* Checkbox / Icône */}
                                 <div className={`w-11 h-11 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-200 border
-                                    ${isDone ? 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-400' : 'bg-zinc-100 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b]'}
+                                    ${isAnimating
+                                        ? 'bg-emerald-500 border-emerald-500 text-white'
+                                        : isDone
+                                            ? 'bg-zinc-900 dark:bg-white border-zinc-900 dark:border-white text-white dark:text-[#09090b]'
+                                            : 'bg-zinc-100 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b]'}
                                 `}>
                                     {isDone ? <Check size={20} strokeWidth={3} /> : <DynamicIcon name={habit.icon} size={20} />}
                                 </div>
@@ -161,7 +179,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-2">
                                         {colorMeta && <span className={`w-2 h-2 rounded-full shrink-0 ${colorMeta.dotCls}`} title={colorMeta.label} />}
-                                        <h3 className={`font-semibold text-sm truncate transition-colors ${isDone ? 'text-zinc-400 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
+                                        <h3 className={`font-semibold text-sm truncate transition-colors ${isDone && !isAnimating ? 'text-zinc-400 line-through' : 'text-zinc-900 dark:text-zinc-100'}`}>
                                             {habit.name}
                                         </h3>
                                         {habit._isCatchupToday && !isDone && (
@@ -170,15 +188,23 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                                             </span>
                                         )}
                                     </div>
-                                    {streak > 0 && (
-                                        <div className="flex items-center gap-1.5 mt-1">
-                                            <div className={`w-1.5 h-1.5 rounded-full ${streak >= 3 ? 'bg-zinc-900 dark:bg-white' : 'bg-zinc-400 dark:bg-zinc-600'}`}></div>
-                                            <span className={`text-[10px] font-mono uppercase tracking-wider ${streak >= 3 ? 'text-zinc-900 dark:text-zinc-200' : 'text-zinc-500'}`}>
-                                                Série : {streak}j
-                                            </span>
-                                        </div>
-                                    )}
+                                    <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                                        {isDone
+                                            ? 'Validée aujourd\'hui'
+                                            : habit._isCatchupToday
+                                                ? 'Séance de rattrapage'
+                                                : catchupEnabled
+                                                    ? 'Série protégée par rattrapage'
+                                                    : 'Validation requise aujourd\'hui'}
+                                    </p>
                                 </div>
+
+                                <HabitStreakBadge
+                                    streak={streak}
+                                    catchup={catchupEnabled}
+                                    celebrate={isAnimating}
+                                    size="sm"
+                                />
                             </div>
                         );
                     })}
@@ -232,6 +258,20 @@ const HabitStrip = ({ habits, updateHabit, setView, globalStartDate = '' }) => {
     const catchupTodayCount = todayHabits.filter(h => h._isCatchupToday && !h.history?.some(d => toLocalISO(d) === todayStr)).length;
     const isAllDone = todayHabits.length > 0 && completedHabits.length === todayHabits.length;
 
+    const bestHabitStreak = useMemo(() => {
+        const list = Array.isArray(habits) ? habits : [];
+        let best = 0;
+        let bestCatchup = false;
+        for (const h of list) {
+            const s = calculateHabitStreak(h, null, new Date(), { globalStartDate });
+            if (s > best) {
+                best = s;
+                bestCatchup = isHabitCatchup(h);
+            }
+        }
+        return { streak: best, catchup: bestCatchup };
+    }, [habits, globalStartDate]);
+
     const [isFocusModalOpen, setIsFocusModalOpen] = useState(false);
 
     return (
@@ -259,6 +299,14 @@ const HabitStrip = ({ habits, updateHabit, setView, globalStartDate = '' }) => {
                                 <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500 border border-rose-500/30 flex items-center gap-1">
                                     <AlertTriangle size={9} /> {weeklySummary.totalMissedSessions} ratée(s)
                                 </span>
+                            )}
+                            {bestHabitStreak.streak > 0 && (
+                                <HabitStreakBadge
+                                    streak={bestHabitStreak.streak}
+                                    catchup={bestHabitStreak.catchup}
+                                    prefix="Top"
+                                    size="xs"
+                                />
                             )}
                             <button
                                 type="button"
