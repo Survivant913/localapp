@@ -4,6 +4,13 @@ import {
     Search, X, List, LayoutDashboard, PanelLeftClose, PanelLeftOpen,
     FolderInput, Copy, ChevronLeft, ChevronRight, Layers, Check, AlertCircle
 } from 'lucide-react';
+import { supabase } from './supabaseClient';
+import {
+    buildCleanTodoState,
+    filterAccessibleTodoLists,
+    filterAccessibleTodos,
+    normalizeTodoEmail,
+} from './utils/todoAccess';
 
 const PRIORITIES = {
     high: {
@@ -106,33 +113,27 @@ export default function TodoList({ data, updateData }) {
     const todoListsFromData = data?.todoLists || [];
     const todoListShares = data?.todo_list_shares || [];
 
-    const sharedListIds = useMemo(() => {
-        return todoListShares
-            .filter(s => s.user_email?.trim().toLowerCase() === currentEmail)
-            .map(s => String(s.list_id));
-    }, [todoListShares, currentEmail]);
-
     const allLists = useMemo(() => [
         { id: 'default', name: 'To-Do', color: 'zinc', user_id: currentUserId },
-        ...todoListsFromData.filter(
-            l =>
-                l.id !== 'default' &&
-                (!l.user_id || l.user_id === currentUserId || sharedListIds.includes(String(l.id)))
-        ),
-    ], [todoListsFromData, currentUserId, sharedListIds]);
+        ...filterAccessibleTodoLists({
+            todoLists: todoListsFromData,
+            todoListShares,
+            currentUserId,
+            currentEmail,
+        }).filter(l => String(l.id) !== 'default'),
+    ], [todoListsFromData, todoListShares, currentUserId, currentEmail]);
 
     const accessibleListIdsSet = useMemo(() => new Set(allLists.map(l => String(l.id))), [allLists]);
 
-    const accessibleTodos = useMemo(() => {
-        return todos.filter(t => {
-            if (!t) return false;
-            const lid = String(t.listId || t.list_id || 'default');
-            if (lid === 'default') {
-                return !t.user_id || !currentUserId || t.user_id === currentUserId;
-            }
-            return accessibleListIdsSet.has(lid);
-        });
-    }, [todos, accessibleListIdsSet, currentUserId]);
+    const accessibleTodos = useMemo(() => (
+        filterAccessibleTodos({
+            todos,
+            todoLists: allLists,
+            todoListShares,
+            currentUserId,
+            currentEmail,
+        })
+    ), [todos, allLists, todoListShares, currentUserId, currentEmail]);
 
     const isSharedWithMe = (listId) => {
         if (listId === 'default' || listId === '__all__') return false;
@@ -551,10 +552,32 @@ export default function TodoList({ data, updateData }) {
         setShareEmail('');
     };
 
-    const removeShare = (id) => {
+    const removeShare = async (shareOrId) => {
+        const shareObj = typeof shareOrId === 'object' && shareOrId !== null
+            ? shareOrId
+            : todoListShares.find(s => String(s.id) === String(shareOrId));
+        const shareId = shareObj?.id || shareOrId;
+        const targetEmail = normalizeTodoEmail(shareObj?.user_email);
+        const listId = shareObj?.list_id ?? activeListId;
+
+        if (shareId) {
+            try {
+                await supabase.from('todo_list_shares').delete().eq('id', shareId);
+                if (targetEmail && listId) {
+                    await supabase.from('todo_list_shares').delete().eq('list_id', listId).ilike('user_email', targetEmail);
+                }
+            } catch (err) {
+                console.error('Erreur retrait collaborateur To-Do:', err);
+            }
+        }
+
+        const nextShares = todoListShares.filter(s =>
+            String(s.id) !== String(shareId) &&
+            !(targetEmail && listId && String(s.list_id) === String(listId) && normalizeTodoEmail(s.user_email) === targetEmail)
+        );
         updateData(
-            { ...data, todo_list_shares: todoListShares.filter(s => s.id !== id) },
-            { table: 'todo_list_shares', id, action: 'delete' }
+            { ...data, todo_list_shares: nextShares },
+            { table: 'todo_list_shares', action: 'broadcast' }
         );
     };
 
@@ -1227,12 +1250,12 @@ export default function TodoList({ data, updateData }) {
                                     </div>
                                     <div className="space-y-2">
                                         <h4 className="text-[10px] font-mono font-bold text-zinc-500 uppercase tracking-wider">Membres invités</h4>
-                                        {todoListShares
+                                            {todoListShares
                                             .filter(s => String(s.list_id) === String(activeListId) && s.user_email?.trim().toLowerCase() !== currentEmail)
                                             .map(share => (
                                                 <div key={share.id} className="flex items-center justify-between px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b]">
                                                     <span className="text-xs font-mono">{share.user_email}</span>
-                                                    <button onClick={() => removeShare(share.id)} className="p-1 text-zinc-400 hover:text-rose-500" title="Retirer"><Trash2 size={13} /></button>
+                                                    <button onClick={() => removeShare(share)} className="p-1 text-zinc-400 hover:text-rose-500" title="Retirer"><Trash2 size={13} /></button>
                                                 </div>
                                             ))}
                                         {getShareCount(activeListId) === 0 && (
@@ -1246,25 +1269,38 @@ export default function TodoList({ data, updateData }) {
                                         Vous êtes invité sur cette liste. Vous pouvez la quitter à tout moment.
                                     </p>
                                     <button
-                                        onClick={() => {
+                                        onClick={async () => {
+                                            const leftListStr = String(activeListId);
                                             const myShare = todoListShares.find(
-                                                s => String(s.list_id) === String(activeListId) && s.user_email?.trim().toLowerCase() === currentEmail
+                                                s => String(s.list_id) === leftListStr && normalizeTodoEmail(s.user_email) === currentEmail
                                             );
-                                            if (myShare && window.confirm('Voulez-vous vraiment quitter cette liste ?')) {
-                                                const leftListStr = String(activeListId);
+                                            if (window.confirm('Voulez-vous vraiment quitter cette liste ?')) {
+                                                try {
+                                                    if (myShare?.id) {
+                                                        await supabase.from('todo_list_shares').delete().eq('id', myShare.id);
+                                                    }
+                                                    if (currentEmail) {
+                                                        await supabase.from('todo_list_shares').delete().eq('list_id', activeListId).ilike('user_email', currentEmail);
+                                                    }
+                                                } catch (err) {
+                                                    console.error('Erreur quitter liste To-Do:', err);
+                                                }
                                                 const newShares = todoListShares.filter(
-                                                    s => !(String(s.list_id) === leftListStr && s.user_email?.trim().toLowerCase() === currentEmail)
+                                                    s => !(String(s.list_id) === leftListStr && normalizeTodoEmail(s.user_email) === currentEmail)
                                                 );
                                                 const newLists = todoListsFromData.filter(
-                                                    l => !(String(l.id) === leftListStr && l.user_id && currentUserId && l.user_id !== currentUserId)
+                                                    l => !(String(l.id) === leftListStr && l.user_id && currentUserId && String(l.user_id) !== String(currentUserId))
                                                 );
-                                                const newTodos = todos.filter(t => String(t.listId || t.list_id || 'default') !== leftListStr);
+                                                const cleaned = buildCleanTodoState({
+                                                    todos,
+                                                    todoLists: newLists,
+                                                    todoListShares: newShares,
+                                                    currentUserId,
+                                                    currentEmail,
+                                                });
                                                 updateData(
-                                                    { ...data, todo_list_shares: newShares, todoLists: newLists, todos: newTodos },
-                                                    [
-                                                        { table: 'todo_list_shares', id: myShare.id, action: 'delete' },
-                                                        { table: 'todo_list_shares', action: 'broadcast' },
-                                                    ]
+                                                    { ...data, ...cleaned },
+                                                    { table: 'todo_list_shares', action: 'broadcast' }
                                                 );
                                                 setShowShareModal(false);
                                                 setActiveListId('default');

@@ -5,6 +5,8 @@ import {
     Calendar as CalendarIcon, X, List, Bell, Flag, FileText,
     Plus, AlertTriangle, ArrowUpRight, Search, Clock
 } from 'lucide-react';
+import { filterAccessibleTodoLists, hasTodoAccess, isTodoCompleted, parseStrictISODate } from './utils/todoAccess';
+import { hasProjectAccess, isProjectFinished } from './utils/projectHelpers';
 
 const RANGE_OPTIONS = [7, 14, 30];
 
@@ -66,17 +68,14 @@ export default function DashboardCalendar({ data, filter, updateData, setView, i
 
     // Listes accessibles pour filtrer les tâches partagées vs privées
     const accessibleListIds = useMemo(() => {
-        const sharedIds = new Set(
-            (data?.todo_list_shares || [])
-                .filter(s => s.user_email?.trim().toLowerCase() === currentEmail)
-                .map(s => String(s.list_id))
-        );
-        const ids = new Set(['default']);
-        (data?.todoLists || []).forEach(l => {
-            if (!l.user_id || l.user_id === currentUserId || sharedIds.has(String(l.id))) {
-                ids.add(String(l.id));
-            }
+        const cleanLists = filterAccessibleTodoLists({
+            todoLists: data?.todoLists || [],
+            todoListShares: data?.todo_list_shares || [],
+            currentUserId,
+            currentEmail,
         });
+        const ids = new Set(['default']);
+        cleanLists.forEach(l => ids.add(String(l.id)));
         return ids;
     }, [data?.todoLists, data?.todo_list_shares, currentEmail, currentUserId]);
 
@@ -156,49 +155,59 @@ export default function DashboardCalendar({ data, filter, updateData, setView, i
         });
 
         // 2. Projets (projects)
+        const projectShares = Array.isArray(data?.project_shares) ? data.project_shares : [];
         (data?.projects || []).forEach(p => {
-            if (!p.deadline || p.status === 'done') return;
+            if (!hasProjectAccess({ project: p, currentUserId, currentEmail, projectShares })) return;
+            if (isProjectFinished(p)) return;
+            const dlISO = parseStrictISODate(p.deadline);
+            if (!dlISO) return;
             const evt = {
                 id: `proj_${p.id}`,
                 type: 'project',
                 group: 'task',
                 label: 'Projet',
                 title: p.title,
-                date: p.deadline,
+                date: dlISO,
                 priority: p.priority,
                 targetView: 'projects',
                 icon: <FolderKanban size={14} />,
             };
             events.push(evt);
-            if (p.deadline < tStr) overdue.push(evt);
+            if (dlISO < tStr) overdue.push(evt);
         });
 
         // 3. Objectifs (goals)
         (data?.goals || []).forEach(g => {
             if (!g.deadline || g.status === 'completed' || g.status === 'done') return;
+            const dlISO = parseStrictISODate(g.deadline);
+            if (!dlISO) return;
             const evt = {
                 id: `goal_${g.id}`,
                 type: 'goal',
                 group: 'task',
                 label: 'Objectif',
                 title: g.title,
-                date: g.deadline,
+                date: dlISO,
                 priority: g.priority,
                 targetView: 'goals',
                 icon: <Flag size={14} />,
             };
             events.push(evt);
-            if (g.deadline < tStr) overdue.push(evt);
+            if (dlISO < tStr) overdue.push(evt);
         });
 
         // 4. Tâches To-Do (todos) avec cloisonnement de sécurité
         (data?.todos || []).forEach(t => {
-            const lid = String(t.listId || t.list_id || 'default');
-            if (lid === 'default' && t.user_id && currentUserId && t.user_id !== currentUserId) return;
-            if (!accessibleListIds.has(lid)) return;
+            if (!hasTodoAccess({
+                todo: t,
+                accessibleListIdsSet: accessibleListIds,
+                currentUserId,
+                currentEmail,
+            })) return;
 
-            if (!t.deadline && !t.scheduled_date) return;
-            let dStr = t.deadline;
+            const dlISO = parseStrictISODate(t.deadline);
+            if (!dlISO && !t.scheduled_date) return;
+            let dStr = dlISO;
             let schedTime = null;
             if (t.scheduled_date) {
                 const sd = new Date(t.scheduled_date);
@@ -209,24 +218,25 @@ export default function DashboardCalendar({ data, filter, updateData, setView, i
             }
             if (!dStr) return;
 
+            const completed = isTodoCompleted(t);
             const evt = {
                 id: `todo_${t.id}`,
                 rawId: t.id,
                 todoObj: t,
                 type: 'task',
                 group: 'task',
-                label: t.completed ? 'Terminée' : (t.status === 'doing' ? 'En cours' : 'Tâche'),
+                label: completed ? 'Terminée' : (t.status === 'doing' ? 'En cours' : 'Tâche'),
                 title: t.text,
                 date: dStr,
                 time: schedTime,
                 sortTime: schedTime || '88:00',
-                completed: Boolean(t.completed),
+                completed,
                 priority: t.priority || 'medium',
                 targetView: 'todo',
                 icon: <CheckSquare size={14} />,
             };
             events.push(evt);
-            if (!t.completed && dStr < tStr) overdue.push(evt);
+            if (!completed && dStr < tStr) overdue.push(evt);
         });
 
         // 5. Budget : Opérations planifiées
@@ -348,7 +358,7 @@ export default function DashboardCalendar({ data, filter, updateData, setView, i
                 financeNet: periodFinanceNet,
             },
         };
-    }, [data, offsetDays, rangeDays, filter, typeFilter, accountsList, accessibleListIds, currentUserId]);
+    }, [data, offsetDays, rangeDays, filter, typeFilter, accountsList, accessibleListIds, currentUserId, currentEmail]);
 
     const handlePrev = () => setOffsetDays(prev => prev - rangeDays);
     const handleNext = () => setOffsetDays(prev => prev + rangeDays);

@@ -19,7 +19,8 @@ import {
     hasProjectAccess,
     resolveProjectFundingState,
     toggleProjectStepInObjectives
-} from './utils/projectHelpers'; 
+} from './utils/projectHelpers';
+import { isTodoCompleted } from './utils/todoAccess'; 
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
 import DashboardQuickModals from './DashboardQuickModals';
@@ -1093,7 +1094,7 @@ export default function Dashboard({ data, updateData, setView }) {
     const tomorrowISO = addDaysISO(todayEngineISO, 1);
     const enrichedTodos = todos
         .filter(t => {
-            if (!t || t.completed) return false;
+            if (!t || isTodoCompleted(t)) return false;
             const lid = String(t.listId || t.list_id || 'default');
             if (lid === 'default' && t.user_id && currentUserId && t.user_id !== currentUserId) return false;
             return accessibleTodoListMap.has(lid);

@@ -1,5 +1,24 @@
 export const PROJECT_STATUSES = ['À faire', 'En cours', 'En pause', 'Terminé'];
 export const PROJECT_PRIORITIES = ['Haute', 'Moyenne', 'Basse'];
+
+const FINISHED_PROJECT_STATUSES = new Set([
+    'terminé',
+    'termine',
+    'done',
+    'completed',
+    'archived',
+    'archivé',
+    'archive',
+    'annulé',
+    'annule',
+    'cancelled',
+    'canceled',
+]);
+
+export const isProjectFinished = (project) => {
+    const status = String(project?.status || '').trim().toLowerCase();
+    return Boolean(status && FINISHED_PROJECT_STATUSES.has(status));
+};
 export const STEP_PRIORITIES = [
     { id: 'high', label: 'Haute' },
     { id: 'medium', label: 'Normale' },

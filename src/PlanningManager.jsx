@@ -14,6 +14,7 @@ import {
 import { fr } from 'date-fns/locale';
 import { supabase } from './supabaseClient';
 import { insertNotifications } from './utils/notificationRouting';
+import { isTodoCompleted } from './utils/todoAccess';
 
 const COLOR_STYLES = {
     blue: {
@@ -138,7 +139,7 @@ export default function PlanningManager({ data, updateData }) {
 
     const panelTodos = accessibleTodos
         .filter(t => {
-            if (t.completed) return false;
+            if (isTodoCompleted(t)) return false;
             const lid = String(t.listId || t.list_id || 'default');
             if (effectiveTodoListFilter !== '__all__' && lid !== String(effectiveTodoListFilter)) return false;
             const hasTimedSlot = isTodoTimed(t);

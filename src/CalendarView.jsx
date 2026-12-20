@@ -11,38 +11,66 @@ import {
   addDaysISO,
   toISODate,
 } from './utils/budgetEngine';
+import {
+  filterAccessibleTodoLists,
+  filterAccessibleTodos,
+  isTodoCompleted,
+  parseStrictISODate,
+} from './utils/todoAccess';
+import {
+  hasProjectAccess,
+  isProjectFinished,
+  isProjectOwner,
+} from './utils/projectHelpers';
 
 export default function CalendarView({ data }) {
     const [viewDate, setViewDate] = useState(new Date());
-    const [selectedDateDetails, setSelectedDateDetails] = useState(null);
+    const [selectedDay, setSelectedDay] = useState(null);
     const [calendarFilter, setCalendarFilter] = useState('total');
 
     // --- DONNÉES ---
-    const budget = data.budget || { transactions: [], recurring: [], scheduled: [], accounts: [] };
-    const accounts = budget.accounts || [];
-    const todos = data.todos || [];
-    const projects = data.projects || [];
+    const currentUserId = data?.profile?.id || null;
+    const currentEmail = data?.profile?.email || '';
+    const budget = data?.budget || { transactions: [], recurring: [], scheduled: [], accounts: [] };
+    const accounts = Array.isArray(budget.accounts) ? budget.accounts : [];
+    const effectiveCalendarFilter = (calendarFilter === 'total' || accounts.some(a => String(a.id) === String(calendarFilter)))
+        ? calendarFilter
+        : 'total';
+
+    const todoLists = data?.todoLists || [];
+    const todoListShares = data?.todo_list_shares || [];
+    const accessibleTodoLists = filterAccessibleTodoLists({
+        todoLists,
+        todoListShares,
+        currentUserId,
+        currentEmail,
+    });
+    const todoListMetaMap = new Map([['default', { name: 'To-Do', isShared: false }]]);
+    accessibleTodoLists.forEach((l) => {
+        if (!l || String(l.id) === 'default') return;
+        const isOwn = !l.user_id || !currentUserId || String(l.user_id) === String(currentUserId);
+        const isShared = !isOwn || todoListShares.some((s) => String(s.list_id) === String(l.id));
+        todoListMetaMap.set(String(l.id), { name: l.name || 'Liste', isShared });
+    });
+
+    const todos = filterAccessibleTodos({
+        todos: data?.todos || [],
+        todoLists: accessibleTodoLists,
+        todoListShares,
+        currentUserId,
+        currentEmail,
+    });
+    const projects = (data?.projects || []).filter((p) =>
+        hasProjectAccess({
+            project: p,
+            currentUserId,
+            currentEmail,
+            projectShares: data?.project_shares || [],
+        })
+    );
 
     // --- OUTILS ---
     const formatCurrency = (val) => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(val);
-    
-    // CORRECTION DATE : On force minuit locale pour éviter les décalages UTC
-    const parseLocalDate = (dateStr) => {
-        if (!dateStr) return new Date();
-        try {
-            if (dateStr instanceof Date) {
-                const d = new Date(dateStr);
-                d.setHours(0,0,0,0);
-                return d;
-            }
-            if (typeof dateStr === 'string') {
-                const d = new Date(dateStr);
-                d.setHours(0,0,0,0);
-                return d;
-            }
-            return new Date();
-        } catch (e) { return new Date(); }
-    };
 
     const isSameDay = (d1, d2) => {
         if (!d1 || !d2) return false;
@@ -51,25 +79,27 @@ export default function CalendarView({ data }) {
                d1.getDate() === d2.getDate();
     };
 
+    const budgetConfig = normalizeBudgetConfig({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) });
+
     // --- 1. INTELLIGENCE VISUELLE (FILTRAGE CORRIGÉ) ---
     const validAccountIds = (() => {
-        const hidden = new Set((data.profile?.settings?.hidden_accounts || []).map(String));
+        const hidden = new Set(budgetConfig.hiddenAccounts || []);
         return new Set(accounts.filter(a => a && a.id && !hidden.has(String(a.id))).map(a => String(a.id)));
     })();
 
     const checkFilter = (itemId, targetId = null) => {
-        if (calendarFilter === 'total') {
+        if (effectiveCalendarFilter === 'total') {
             return validAccountIds.has(String(itemId || '')) || (targetId ? validAccountIds.has(String(targetId)) : false);
         }
         // Comparaison souple String vs String
-        if (itemId && String(itemId) === String(calendarFilter)) return true;
-        if (targetId && String(targetId) === String(calendarFilter)) return true;
+        if (itemId && String(itemId) === String(effectiveCalendarFilter)) return true;
+        if (targetId && String(targetId) === String(effectiveCalendarFilter)) return true;
         return false;
     };
 
     const getContextDisplay = (item) => {
         // VUE GLOBALE
-        if (calendarFilter === 'total') {
+        if (effectiveCalendarFilter === 'total') {
             if (item.type === 'transfer') {
                 return { 
                     colorClass: 'text-blue-600 dark:text-blue-400', 
@@ -89,10 +119,10 @@ export default function CalendarView({ data }) {
 
         // VUE COMPTE SPÉCIFIQUE
         if (item.type === 'transfer') {
-            if (String(item.targetAccountId) === String(calendarFilter)) {
+            if (String(item.targetAccountId || item.target_account_id) === String(effectiveCalendarFilter)) {
                 return { colorClass: 'text-green-700 dark:text-green-400', bgClass: 'bg-green-100 dark:bg-green-900/30', borderClass: 'border-green-200 dark:border-green-800', icon: TrendingUp, sign: '+', label: 'Reçu', isExpense: false, isIncome: true };
             }
-            if (String(item.accountId) === String(calendarFilter)) {
+            if (String(item.accountId || item.account_id) === String(effectiveCalendarFilter)) {
                 return { colorClass: 'text-red-700 dark:text-red-400', bgClass: 'bg-red-100 dark:bg-red-900/30', borderClass: 'border-red-200 dark:border-red-800', icon: TrendingDown, sign: '-', label: 'Envoyé', isExpense: true, isIncome: false };
             }
         }
@@ -101,8 +131,7 @@ export default function CalendarView({ data }) {
         return { colorClass: 'text-red-700 dark:text-red-400', bgClass: 'bg-red-100 dark:bg-red-900/30', borderClass: 'border-red-200 dark:border-red-800', icon: TrendingDown, sign: '-', label: 'Dépense', isExpense: true, isIncome: false };
     };
 
-    const budgetConfig = normalizeBudgetConfig({ ...(data.profile?.settings || {}), ...(data.settings || {}) });
-    const calAccountFilter = calendarFilter === 'total' ? 'ALL' : calendarFilter;
+    const calAccountFilter = effectiveCalendarFilter === 'total' ? 'ALL' : effectiveCalendarFilter;
 
     // --- 2. CALCUL DU SOLDE ACTUEL (VIA BUDGET ENGINE) ---
     const currentBalance = calculateTotalBalance(accounts, budget.transactions, budgetConfig.hiddenAccounts, calAccountFilter);
@@ -119,7 +148,7 @@ export default function CalendarView({ data }) {
         const calculateImpact = (item) => {
             const amt = parseFloat(item.amount || 0);
             const disp = getContextDisplay(item);
-            if (calendarFilter === 'total') {
+            if (effectiveCalendarFilter === 'total') {
                 if (item.type === 'income') return amt;
                 if (item.type !== 'transfer') return -amt;
                 return 0;
@@ -184,8 +213,9 @@ export default function CalendarView({ data }) {
 
             // Transactions passées / jusqu'à aujourd'hui (Historique)
             if (dateISO <= todayISO) {
-                budget.transactions.forEach(t => {
-                    if (toISODate(t.date) === dateISO && checkFilter(t.accountId, t.targetAccountId)) {
+                (budget.transactions || []).forEach(t => {
+                    const txISO = parseStrictISODate(t?.date);
+                    if (txISO === dateISO && checkFilter(t.accountId || t.account_id, t.targetAccountId || t.target_account_id)) {
                         addEvent(t, 'transaction', 'history');
                     }
                 });
@@ -200,8 +230,30 @@ export default function CalendarView({ data }) {
             });
 
             const extras = [];
-            todos.forEach(t => { if (!t.completed && t.deadline && isSameDay(parseLocalDate(t.deadline), date)) extras.push({ type: 'todo', text: t.text }); });
-            projects.forEach(p => { if (p.deadline && p.status !== 'done' && isSameDay(parseLocalDate(p.deadline), date)) extras.push({ type: 'project', text: p.title }); });
+            todos.forEach(t => {
+                if (isTodoCompleted(t)) return;
+                const dlISO = parseStrictISODate(t.deadline);
+                if (!dlISO || dlISO !== dateISO) return;
+                const lid = String(t.listId || t.list_id || 'default');
+                const meta = todoListMetaMap.get(lid);
+                if (!meta) return;
+                extras.push({
+                    type: 'todo',
+                    text: t.text,
+                    metaLabel: meta.isShared ? `To-Do (Partagée · ${meta.name})` : `To-Do · ${meta.name}`,
+                });
+            });
+            projects.forEach(p => {
+                if (isProjectFinished(p)) return;
+                const dlISO = parseStrictISODate(p.deadline);
+                if (!dlISO || dlISO !== dateISO) return;
+                const isShared = !isProjectOwner(p, currentUserId);
+                extras.push({
+                    type: 'project',
+                    text: p.title,
+                    metaLabel: isShared ? `Projet partagé · ${p.status || 'Actif'}` : `Projet · ${p.status || 'Actif'}`,
+                });
+            });
 
             runningBalance += dailyChange;
             daysMap[d] = { date, events, dailyChange, extras, endBalance: Math.round(runningBalance * 100) / 100 };
@@ -210,13 +262,15 @@ export default function CalendarView({ data }) {
         return daysMap;
     })();
 
+    const selectedDateDetails = selectedDay !== null ? (dailyData[selectedDay] || null) : null;
+
     const changeMonth = (delta) => {
         const newDate = new Date(viewDate);
         // FIX : On force le jour à 1 pour éviter le bug du 30/31 (ex: 30 Janvier -> 30 Février qui devient 2 Mars)
         newDate.setDate(1); 
         newDate.setMonth(newDate.getMonth() + delta);
         setViewDate(newDate);
-        setSelectedDateDetails(null);
+        setSelectedDay(null);
     };
 
     // --- RENDU ---
@@ -237,7 +291,7 @@ export default function CalendarView({ data }) {
                 <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 w-full md:w-auto">
                     <div className="flex items-center justify-between w-full sm:w-auto bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl p-1">
                         <button onClick={() => changeMonth(-1)} className="p-2 hover:bg-white dark:hover:bg-zinc-900 rounded-lg transition-colors"><ChevronLeft size={18}/></button>
-                        <button onClick={() => setViewDate(new Date())} className="px-4 text-xs font-mono font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200">Aujourd'hui</button>
+                        <button onClick={() => { setViewDate(new Date()); setSelectedDay(null); }} className="px-4 text-xs font-mono font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200">Aujourd'hui</button>
                         <button onClick={() => changeMonth(1)} className="p-2 hover:bg-white dark:hover:bg-zinc-900 rounded-lg transition-colors"><ChevronRight size={18}/></button>
                     </div>
                     <h2 className="text-xl md:text-2xl font-bold capitalize text-zinc-900 dark:text-white text-center">
@@ -248,10 +302,10 @@ export default function CalendarView({ data }) {
                 <div className="flex items-center gap-3 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 px-4 py-2 rounded-xl w-full md:w-auto">
                     <Wallet size={18} className="text-zinc-700 dark:text-zinc-300 shrink-0"/>
                     <select 
-                        value={calendarFilter} 
+                        value={effectiveCalendarFilter} 
                         onChange={(e) => setCalendarFilter(e.target.value)} 
                         className="bg-transparent text-xs font-mono font-bold text-zinc-800 dark:text-white outline-none cursor-pointer w-full md:w-auto"
-                        style={{ colorScheme: 'dark' }}
+                        style={{ colorScheme: data?.settings?.theme === 'dark' ? 'dark' : 'light' }}
                     >
                         <option value="total" className="bg-white dark:bg-[#111113] text-zinc-900 dark:text-white">Vue Globale</option>
                         {accounts.map(acc => (
@@ -287,7 +341,7 @@ export default function CalendarView({ data }) {
                         return (
                             <div 
                                 key={d}
-                                onClick={() => setSelectedDateDetails(dayData)}
+                                onClick={() => setSelectedDay(d)}
                                 className={`
                                     bg-white dark:bg-[#111113] p-1.5 md:p-2.5 relative flex flex-col gap-1 md:gap-2 cursor-pointer transition-colors group min-h-[90px] md:min-h-[120px]
                                     ${isToday ? 'ring-inset ring-1 ring-zinc-900 dark:ring-white bg-zinc-50 dark:bg-[#141416]' : 'hover:bg-zinc-50 dark:hover:bg-[#141416]'}
@@ -344,7 +398,7 @@ export default function CalendarView({ data }) {
 
             {/* Modale Détail Journée */}
             {selectedDateDetails && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" onClick={() => setSelectedDateDetails(null)}>
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" onClick={() => setSelectedDay(null)}>
                     <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
                         <div className="p-6 border-b border-zinc-200 dark:border-zinc-800 flex justify-between items-start bg-zinc-50 dark:bg-[#09090b]">
                             <div>
@@ -357,7 +411,7 @@ export default function CalendarView({ data }) {
                                     </p>
                                 )}
                             </div>
-                            <button onClick={() => setSelectedDateDetails(null)} className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"><X size={18}/></button>
+                            <button onClick={() => setSelectedDay(null)} className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"><X size={18}/></button>
                         </div>
                         
                         <div className="p-6 space-y-3 max-h-[60vh] overflow-y-auto">
@@ -387,8 +441,13 @@ export default function CalendarView({ data }) {
                                     })}
                                     {selectedDateDetails.extras.map((ex, i) => (
                                         <div key={`ex-d-${i}`} className="flex items-center gap-3 p-3 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-dashed border-zinc-300 dark:border-zinc-700">
-                                            {ex.type === 'todo' ? <CheckSquare size={16} className="text-zinc-400"/> : <Target size={16} className="text-zinc-400"/>}
-                                            <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">{ex.text}</span>
+                                            {ex.type === 'todo' ? <CheckSquare size={16} className="text-zinc-400 shrink-0"/> : <Target size={16} className="text-zinc-400 shrink-0"/>}
+                                            <div className="min-w-0">
+                                                <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300 block truncate">{ex.text}</span>
+                                                {ex.metaLabel && (
+                                                    <span className="text-[10px] font-mono text-zinc-500 uppercase">{ex.metaLabel}</span>
+                                                )}
+                                            </div>
                                         </div>
                                     ))}
                                 </>

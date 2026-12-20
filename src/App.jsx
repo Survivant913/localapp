@@ -10,6 +10,7 @@ import {
   normalizeEmail,
   resolveProjectFundingState
 } from './utils/projectHelpers';
+import { buildCleanTodoState, hasTodoAccess } from './utils/todoAccess';
 import Login from './Login';
 import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
@@ -606,6 +607,8 @@ export default function App() {
  // --- GREFFE : ÉCOUTEUR TEMPS RÉEL JOURNAL (COLLABORATION) ---
  useEffect(() => {
     if (!session || !session.user) return;
+    const userId = session.user.id || dataRef.current?.profile?.id || null;
+    const userEmail = normalizeEmail(session.user.email || dataRef.current?.profile?.email || '');
 
     const journalChannel = supabase.channel('journal-sync-master', { config: { broadcast: { ack: false, self: false } } })
         .on('broadcast', { event: 'journal_sync' }, ({ payload }) => {
@@ -745,21 +748,15 @@ export default function App() {
                          supabase.from('todos').select('*')
                      ]);
                      if (listsRes.data && sharesRes.data && todosRes.data) {
-                         setData(prev => ({
-                             ...prev,
+                         const cleaned = buildCleanTodoState({
+                             todos: todosRes.data,
                              todoLists: listsRes.data,
-                             todo_list_shares: sharesRes.data,
-                             todos: todosRes.data
-                         }));
+                             todoListShares: sharesRes.data,
+                             currentUserId: userId,
+                             currentEmail: userEmail,
+                         });
+                         setData(prev => ({ ...prev, ...cleaned }));
                      }
-                }
-                else if (table === 'todo_lists') {
-                    const { data: newData } = await supabase.from('todo_lists').select('*');
-                    if (newData) setData(prev => ({ ...prev, todoLists: newData }));
-                }
-                else if (table === 'todos') {
-                    const { data: newData } = await supabase.from('todos').select('*');
-                    if (newData) setData(prev => ({ ...prev, todos: newData }));
                 }
                 else if (table === 'account_shares') {
                      const [accRes, shareRes, txRes, recRes, schedRes] = await Promise.all([
@@ -811,7 +808,10 @@ export default function App() {
                     if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     if (!currentTransactions.some(t => String(t.id) === String(payload.new.id))) currentTransactions.push({ ...payload.new, accountId: payload.new.account_id });
                 } else if (payload.eventType === 'UPDATE') {
-                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
+                    if (!validAccIds.has(String(payload.new.account_id))) {
+                        currentTransactions = currentTransactions.filter(t => String(t.id) !== String(payload.new.id));
+                        return { ...prev, budget: { ...prev.budget, transactions: currentTransactions } };
+                    }
                     const idx = currentTransactions.findIndex(t => String(t.id) === String(payload.new.id));
                     if (idx !== -1) currentTransactions[idx] = { ...payload.new, accountId: payload.new.account_id };
                     else currentTransactions.push({ ...payload.new, accountId: payload.new.account_id });
@@ -838,7 +838,10 @@ export default function App() {
                     if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     if (!currentRec.some(r => String(r.id) === String(payload.new.id))) currentRec.push(mapRec(payload.new));
                 } else if (payload.eventType === 'UPDATE') {
-                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
+                    if (!validAccIds.has(String(payload.new.account_id))) {
+                        currentRec = currentRec.filter(r => String(r.id) !== String(payload.new.id));
+                        return { ...prev, budget: { ...prev.budget, recurring: currentRec } };
+                    }
                     const idx = currentRec.findIndex(r => String(r.id) === String(payload.new.id));
                     if (idx !== -1) currentRec[idx] = mapRec(payload.new);
                     else currentRec.push(mapRec(payload.new));
@@ -861,7 +864,10 @@ export default function App() {
                     if (!validAccIds.has(String(payload.new.account_id))) return prev;
                     if (!currentSched.some(s => String(s.id) === String(payload.new.id))) currentSched.push(mapSched(payload.new));
                 } else if (payload.eventType === 'UPDATE') {
-                    if (!validAccIds.has(String(payload.new.account_id))) return prev;
+                    if (!validAccIds.has(String(payload.new.account_id))) {
+                        currentSched = currentSched.filter(s => String(s.id) !== String(payload.new.id));
+                        return { ...prev, budget: { ...prev.budget, scheduled: currentSched } };
+                    }
                     const idx = currentSched.findIndex(s => String(s.id) === String(payload.new.id));
                     if (idx !== -1) currentSched[idx] = mapSched(payload.new);
                     else currentSched.push(mapSched(payload.new));
@@ -891,26 +897,43 @@ export default function App() {
                           });
                       }
                       
-                      return { ...prev, todo_list_shares: currentShares, todoLists: currentLists, todos: currentTodos };
+                      const cleaned = buildCleanTodoState({
+                          todos: currentTodos,
+                          todoLists: currentLists,
+                          todoListShares: currentShares,
+                          currentUserId: userId,
+                          currentEmail: userEmail,
+                      });
+                      return { ...prev, ...cleaned };
                   });
               } else if (payload.eventType === 'DELETE') {
+                  if (payload.old?.id !== undefined) {
+                      setData(prev => {
+                          const nextShares = (prev.todo_list_shares || []).filter(s => String(s.id) !== String(payload.old.id));
+                          const cleaned = buildCleanTodoState({
+                              todos: prev.todos || [],
+                              todoLists: prev.todoLists || [],
+                              todoListShares: nextShares,
+                              currentUserId: userId,
+                              currentEmail: userEmail,
+                          });
+                          return { ...prev, ...cleaned };
+                      });
+                  }
                   const [listsRes, sharesRes, todosRes] = await Promise.all([
                       supabase.from('todo_lists').select('*'),
                       supabase.from('todo_list_shares').select('*'),
                       supabase.from('todos').select('*')
                   ]);
                   if (listsRes.data && sharesRes.data && todosRes.data) {
-                      setData(prev => ({
-                          ...prev,
+                      const cleaned = buildCleanTodoState({
+                          todos: todosRes.data,
                           todoLists: listsRes.data,
-                          todo_list_shares: sharesRes.data,
-                          todos: todosRes.data
-                      }));
-                  } else {
-                      setData(prev => ({
-                          ...prev,
-                          todo_list_shares: (prev.todo_list_shares || []).filter(s => String(s.id) !== String(payload.old.id))
-                      }));
+                          todoListShares: sharesRes.data,
+                          currentUserId: userId,
+                          currentEmail: userEmail,
+                      });
+                      setData(prev => ({ ...prev, ...cleaned }));
                   }
               }
           })
@@ -931,28 +954,50 @@ export default function App() {
                       currentTodos = currentTodos.filter(t => String(t.listId || t.list_id || 'default') !== delIdStr);
                       currentShares = currentShares.filter(s => String(s.list_id) !== delIdStr);
                   }
-                  return { ...prev, todoLists: currentLists, todos: currentTodos, todo_list_shares: currentShares };
+                  const cleaned = buildCleanTodoState({
+                      todos: currentTodos,
+                      todoLists: currentLists,
+                      todoListShares: currentShares,
+                      currentUserId: userId,
+                      currentEmail: userEmail,
+                  });
+                  return { ...prev, ...cleaned };
               });
           })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'todos' }, (payload) => {
             if (payload.eventType === 'DELETE') {
-                // BUG SUPABASE FIX: Les UPDATE peuvent envoyer un faux DELETE  cause du EXISTS dans RLS
+                // BUG SUPABASE FIX: Les UPDATE peuvent envoyer un faux DELETE à cause du EXISTS dans RLS
                 supabase.from('todos').select('*').eq('id', payload.old.id).single().then(({ data: existingTodo }) => {
-                    if (existingTodo) {
-                        setData(prev => {
-                            let currentTodos = [...(prev.todos || [])];
+                    setData(prev => {
+                        let currentTodos = [...(prev.todos || [])];
+                        if (existingTodo && hasTodoAccess({
+                            todo: existingTodo,
+                            todoLists: prev.todoLists || [],
+                            todoListShares: prev.todo_list_shares || [],
+                            currentUserId: userId,
+                            currentEmail: userEmail,
+                        })) {
                             const idx = currentTodos.findIndex(t => String(t.id) === String(existingTodo.id));
                             if (idx !== -1) currentTodos[idx] = existingTodo;
                             else currentTodos.push(existingTodo);
                             return { ...prev, todos: currentTodos };
-                        });
-                    } else {
-                        setData(prev => ({ ...prev, todos: (prev.todos || []).filter(t => String(t.id) !== String(payload.old.id)) }));
-                    }
+                        }
+                        return { ...prev, todos: currentTodos.filter(t => String(t.id) !== String(payload.old.id)) };
+                    });
                 });
             } else {
                 setData(prev => {
                     let currentTodos = [...(prev.todos || [])];
+                    const canAccess = hasTodoAccess({
+                        todo: payload.new,
+                        todoLists: prev.todoLists || [],
+                        todoListShares: prev.todo_list_shares || [],
+                        currentUserId: userId,
+                        currentEmail: userEmail,
+                    });
+                    if (!canAccess) {
+                        return { ...prev, todos: currentTodos.filter(t => String(t.id) !== String(payload.new.id)) };
+                    }
                     if (payload.eventType === 'INSERT') {
                         if (!currentTodos.some(t => String(t.id) === String(payload.new.id))) currentTodos.push(payload.new);
                     } else if (payload.eventType === 'UPDATE') {
@@ -1375,10 +1420,16 @@ export default function App() {
      
      const loadedTheme = localStorage.getItem('freelanceCockpitTheme') || profile?.settings?.theme || 'dark';
      
+     const cleanTodoInit = buildCleanTodoState({
+       todos: todos || [],
+       todoLists: todo_lists || [],
+       todoListShares: todo_list_shares || [],
+       currentUserId: userId,
+       currentEmail: userEmail,
+     });
+
      const newData = {
-       todos: todos || [], 
-       todoLists: todo_lists || [], 
-       todo_list_shares: todo_list_shares || [],
+       ...cleanTodoInit,
          project_shares: project_shares || [],
          venture_shares: venture_shares || [],
          notes: mappedNotes, projects: mappedProjects, events: events || [],
@@ -1457,6 +1508,30 @@ export default function App() {
        }))
        .filter(p => hasProjectAccess({ project: p, currentUserId: uid, currentEmail: email, projectShares: projSharesRes.data }));
      setData(prev => ({ ...prev, projects: mappedProjectsSync, project_shares: projSharesRes.data }));
+   }
+ };
+
+ const resyncTodoState = async () => {
+   try {
+     const [listsRes, sharesRes, todosRes] = await Promise.all([
+       supabase.from('todo_lists').select('*'),
+       supabase.from('todo_list_shares').select('*'),
+       supabase.from('todos').select('*')
+     ]);
+     if (listsRes.data && sharesRes.data && todosRes.data) {
+       const uid = session?.user?.id || dataRef.current?.profile?.id || null;
+       const email = session?.user?.email || dataRef.current?.profile?.email || '';
+       const cleaned = buildCleanTodoState({
+         todos: todosRes.data,
+         todoLists: listsRes.data,
+         todoListShares: sharesRes.data,
+         currentUserId: uid,
+         currentEmail: email,
+       });
+       setData(prev => ({ ...prev, ...cleaned }));
+     }
+   } catch (err) {
+     console.error('Erreur resync To-Do:', err);
    }
  };
 
@@ -1611,14 +1686,7 @@ export default function App() {
                     .select('id');
                 if (error) throw error;
                 if (!updatedRows || updatedRows.length === 0) {
-                    const [listsRes, sharesRes, todosRes] = await Promise.all([
-                        supabase.from('todo_lists').select('*'),
-                        supabase.from('todo_list_shares').select('*'),
-                        supabase.from('todos').select('*')
-                    ]);
-                    if (listsRes.data && sharesRes.data && todosRes.data) {
-                        setData(prev => ({ ...prev, todoLists: listsRes.data, todo_list_shares: sharesRes.data, todos: todosRes.data }));
-                    }
+                    await resyncTodoState();
                     continue;
                 }
             } else {
@@ -1638,14 +1706,7 @@ export default function App() {
                    .select('id');
                if (error) throw error;
                if (!delRows || delRows.length === 0) {
-                   const [listsRes, sharesRes, todosRes] = await Promise.all([
-                       supabase.from('todo_lists').select('*'),
-                       supabase.from('todo_list_shares').select('*'),
-                       supabase.from('todos').select('*')
-                   ]);
-                   if (listsRes.data && sharesRes.data && todosRes.data) {
-                       setData(prev => ({ ...prev, todoLists: listsRes.data, todo_list_shares: sharesRes.data, todos: todosRes.data }));
-                   }
+                   await resyncTodoState();
                    continue;
                }
            } else if (table && id) {
@@ -1677,6 +1738,8 @@ export default function App() {
        console.error("Erreur action DB immédiate", e);
        if (table === 'projects' || table === 'project_shares') {
          await resyncProjectsState();
+       } else if (['todos', 'todo_lists', 'todo_list_shares'].includes(table)) {
+         await resyncTodoState();
        }
      }
    }
@@ -1701,19 +1764,28 @@ export default function App() {
          phone_contact: data.profile?.phone_contact, iban: data.profile?.iban, 
          bic: data.profile?.bic, tva_number: data.profile?.tva_number, logo: data.profile?.logo
      });
-     await upsertInBatches('accounts', data.budget.accounts.filter(a => a && a.name && a.id).map(a => ({ id: a.id, user_id: a.user_id || user.id, name: a.name })), 50, a => a);
+     const accessibleBudgetAccounts = (data.budget.accounts || []).filter(a => a && a.name && a.id);
+     const validBudgetAccIds = new Set(accessibleBudgetAccounts.map(a => String(a.id)));
+     await upsertInBatches('accounts', accessibleBudgetAccounts.filter(a => !a.user_id || a.user_id === user.id).map(a => ({ id: a.id, user_id: a.user_id || user.id, name: a.name })), 50, a => a);
      // --- RETOUR DE LA CATEGORIE DANS LA SAUVEGARDE TRANSACTIONS ---
-     await upsertInBatches('transactions', data.budget.transactions, 50, t => ({ id: t.id, user_id: t.user_id || user.id, amount: t.amount, type: t.type, description: t.description, date: t.date, account_id: t.accountId || t.account_id, archived: t.archived, category: t.category || 'autre' }));
+     await upsertInBatches('transactions', (data.budget.transactions || []).filter(t => validBudgetAccIds.has(String(t.accountId || t.account_id))), 50, t => ({ id: t.id, user_id: t.user_id || user.id, amount: t.amount, type: t.type, description: t.description, date: t.date, account_id: t.accountId || t.account_id, archived: t.archived, category: t.category || 'autre' }));
      await upsertInBatches('clients', (data.clients || []).filter(c => !c.user_id || c.user_id === user.id), 50, c => ({ id: c.id, user_id: user.id, name: c.name, contact_person: c.contact_person, email: c.email, phone: c.phone, address: c.address, status: c.status }));
      await upsertInBatches('quotes', (data.quotes || []).filter(q => !q.user_id || q.user_id === user.id), 50, q => ({ id: q.id, user_id: user.id, number: q.number, client_id: q.client_id, client_name: q.client_name, client_address: q.client_address, date: q.date, due_date: q.dueDate || q.due_date || null, items: q.items, total: q.total, status: q.status, notes: q.notes }));
      await upsertInBatches('invoices', (data.invoices || []).filter(i => !i.user_id || i.user_id === user.id), 50, i => ({ id: i.id, user_id: user.id, number: i.number, client_id: i.client_id, client_name: i.client_name, client_address: i.client_address, date: i.date, due_date: i.dueDate || i.due_date || null, items: i.items, total: i.total, status: i.status, target_account_id: i.target_account_id || null, notes: i.notes }));
      await upsertInBatches('catalog_items', (data.catalog || []).filter(c => !c.user_id || c.user_id === user.id), 50, c => ({ id: c.id, user_id: user.id, name: c.name, price: c.price }));
-     const ownListsRaw = (data.todoLists || []).filter(l => !l.user_id || l.user_id === user.id);
+     const cleanTodoSave = buildCleanTodoState({
+         todos: data.todos || [],
+         todoLists: data.todoLists || [],
+         todoListShares: data.todo_list_shares || [],
+         currentUserId: user.id,
+         currentEmail: user.email || data.profile?.email || '',
+     });
+     const ownListsRaw = cleanTodoSave.todoLists.filter(l => !l.user_id || l.user_id === user.id);
      const listsToUpsert = ownListsRaw.some(l => l.id === 'default')
          ? ownListsRaw
          : [{ id: 'default', name: 'To-Do', color: 'zinc', user_id: user.id }, ...ownListsRaw];
      await upsertInBatches('todo_lists', listsToUpsert, 50, l => ({ id: l.id, user_id: l.user_id || user.id, name: l.name, color: l.color }));
-     await upsertInBatches('todos', (data.todos || []).filter(t => !t.user_id || t.user_id === user.id), 50, t => ({ id: t.id, user_id: t.user_id || user.id, text: t.text, completed: t.completed, status: t.status, priority: t.priority, deadline: t.deadline, scheduled_date: t.scheduled_date, duration_minutes: t.duration_minutes, list_id: t.list_id || t.listId || 'default' }));
+     await upsertInBatches('todos', cleanTodoSave.todos.filter(t => !t.user_id || t.user_id === user.id), 50, t => ({ id: t.id, user_id: t.user_id || user.id, text: t.text, completed: t.completed, status: t.status, priority: t.priority, deadline: t.deadline, scheduled_date: t.scheduled_date, duration_minutes: t.duration_minutes, list_id: t.list_id || t.listId || 'default' }));
      await upsertInBatches('notes', (data.notes || []).filter(n => !n.user_id || n.user_id === user.id), 50, n => ({ id: n.id, user_id: n.user_id || user.id, title: n.title, content: n.content, color: n.color, is_pinned: n.isPinned, linked_project_id: n.linkedProjectId, created_at: n.created_at || new Date().toISOString() }));
      const ownProjects = (data.projects || []).filter(p => !p.user_id || p.user_id === user.id);
      await upsertInBatches('projects', ownProjects, 50, p => ({ id: p.id, user_id: p.user_id || user.id, title: p.title, description: p.description, status: p.status, priority: p.priority, deadline: p.deadline, progress: p.progress, cost: p.cost, linked_account_id: p.linkedAccountId, objectives: p.objectives || [], internal_notes: p.notes }));
