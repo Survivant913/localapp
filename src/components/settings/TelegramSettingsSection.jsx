@@ -20,6 +20,7 @@ import {
     Flame,
     Wallet,
     FolderKanban,
+    Terminal,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import {
@@ -42,6 +43,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
     const [testingBriefing, setTestingBriefing] = useState(false);
     const [testingHabitEvening, setTestingHabitEvening] = useState(false);
     const [testingBudgetProjects, setTestingBudgetProjects] = useState(false);
+    const [settingUpWebhook, setSettingUpWebhook] = useState(false);
     const [statusFeedback, setStatusFeedback] = useState(null); // { type: 'ok' | 'error', text: string }
     const [showTutorial, setShowTutorial] = useState(false);
     const [botInfo, setBotInfo] = useState(null);
@@ -268,6 +270,49 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
             });
         } finally {
             setTestingBudgetProjects(false);
+        }
+    };
+
+    const handleSetupInteractiveBot = async () => {
+        setSettingUpWebhook(true);
+        setStatusFeedback(null);
+        try {
+            if (isValidTelegramChatId(chatIdClean)) {
+                const cleanCfg = normalizeTelegramSettings({ telegram: { ...cfg, chatId: chatIdClean } });
+                await onSaveTelegram(cleanCfg);
+            }
+            const { data: fnData, error: fnError } = await supabase.functions.invoke('telegram-dispatcher', {
+                body: { mode: 'setup_webhook' },
+            });
+            if (fnError) {
+                const rawMsg = String(fnError.message || fnError);
+                const friendly = /failed to send a request|non-2xx|404|not found/i.test(rawMsg)
+                    ? 'Fonction Edge `telegram-dispatcher` non à jour ou non joignable sur Supabase (re-déployez index.ts et exécutez le SQL).'
+                    : rawMsg;
+                setStatusFeedback({ type: 'error', text: friendly });
+                return;
+            }
+            if (!fnData?.ok) {
+                setStatusFeedback({
+                    type: 'error',
+                    text: fnData?.error || 'Impossible d’activer le bot interactif.',
+                });
+                return;
+            }
+            if (fnData?.username) {
+                setBotInfo({ username: fnData.username, link: `https://t.me/${fnData.username}` });
+            }
+            setStatusFeedback({
+                type: 'ok',
+                text: fnData?.message || 'Bot interactif activé ! Envoyez /menu ou n’importe quel message sur Telegram.',
+            });
+        } catch (err) {
+            setStatusFeedback({
+                type: 'error',
+                text: err?.message || 'Erreur inattendue lors de l’activation du bot interactif.',
+            });
+        } finally {
+            setSettingUpWebhook(false);
         }
     };
 
@@ -813,6 +858,54 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                         <span className="text-[11px] font-mono text-zinc-500">
                             Les échéances utilisent vos créneaux J-1 / jour J ci-dessus.
                         </span>
+                    </div>
+                </div>
+
+                {/* Assistant Interactif Bidirectionnel (/depense, /todo, /note, /rdv) */}
+                <div className="p-4 md:p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                            <Terminal size={16} className="text-sky-500 shrink-0" />
+                            <div>
+                                <p className="text-sm font-bold text-zinc-900 dark:text-white">
+                                    Assistant Interactif Telegram (Capture rapide)
+                                </p>
+                                <p className="text-xs text-zinc-500">
+                                    Ajoutez dépenses, revenus, tâches, notes ou RDV depuis Telegram par boutons guidés (catégorie, compte, date...).
+                                </p>
+                            </div>
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={handleSetupInteractiveBot}
+                            disabled={settingUpWebhook}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90 disabled:opacity-40"
+                        >
+                            {settingUpWebhook ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                            Activer / Synchroniser le Bot
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-400 pt-1">
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
+                            <b className="text-zinc-900 dark:text-white">/menu</b> ou <b>bonjour</b> → Boutons guidés
+                        </div>
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
+                            <b className="text-zinc-900 dark:text-white">dépense 24,50 carrefour</b> → Montant + catégorie
+                        </div>
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
+                            <b className="text-zinc-900 dark:text-white">revenu 1200 client</b> → Compte + catégorie
+                        </div>
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
+                            <b className="text-zinc-900 dark:text-white">tâche appeler demain</b> → Liste + priorité
+                        </div>
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
+                            <b className="text-zinc-900 dark:text-white">note Idée : ...</b> → Bloc-notes + couleur
+                        </div>
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
+                            <b className="text-zinc-900 dark:text-white">rdv Dentiste demain 14h</b> → Agenda
+                        </div>
                     </div>
                 </div>
 

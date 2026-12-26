@@ -1291,7 +1291,12 @@ async function fetchAllTransactions(supabaseAdmin: any) {
     return { data: all };
 }
 
-async function sendTelegramMessage(botToken: string, chatId: string, htmlText: string) {
+async function sendTelegramMessage(
+    botToken: string,
+    chatId: string,
+    htmlText: string,
+    extra: Record<string, unknown> = {}
+) {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1300,6 +1305,7 @@ async function sendTelegramMessage(botToken: string, chatId: string, htmlText: s
             text: htmlText,
             parse_mode: 'HTML',
             disable_web_page_preview: true,
+            ...extra,
         }),
     });
     const payload = await res.json().catch(() => ({}));
@@ -1309,6 +1315,356 @@ async function sendTelegramMessage(botToken: string, chatId: string, htmlText: s
     }
     return { ok: true, status: res.status, description: 'OK' };
 }
+
+async function editTelegramMessage(
+    botToken: string,
+    chatId: string,
+    messageId: number,
+    htmlText: string,
+    replyMarkup: Record<string, unknown> | null = { inline_keyboard: [] }
+) {
+    const body: Record<string, unknown> = {
+        chat_id: chatId,
+        message_id: messageId,
+        text: htmlText,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+    };
+    if (replyMarkup !== undefined && replyMarkup !== null) {
+        body.reply_markup = replyMarkup;
+    }
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    });
+    return res.ok;
+}
+
+async function answerCallbackQuery(botToken: string, callbackQueryId: string, text = '') {
+    await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            callback_query_id: callbackQueryId,
+            ...(text ? { text: text.slice(0, 180) } : {}),
+        }),
+    }).catch(() => {});
+}
+
+async function deriveWebhookSecret(botToken: string, seed: string): Promise<string> {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(botToken),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign']
+    );
+    const sig = await crypto.subtle.sign('HMAC', key, enc.encode(seed || 'thuban-webhook-v1'));
+    return Array.from(new Uint8Array(sig))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+        .slice(0, 48);
+}
+
+const DEFAULT_BOT_EXPENSE_CATEGORIES = [
+    'Courses & Supermarché', 'Restaurants & Gastronomie', 'Fast-food & Livraison (UberEats, Deliveroo)',
+    'Cafés, Bars & Soirées', 'Boulangerie & Commerces de bouche', 'Carburant & Énergie', 'VTC & Taxi',
+    'Transports en commun (Métro, Bus, Train)', 'Péages & Parking', 'Loyer & Charges', 'Électricité & Gaz',
+    'Internet, Fibre & Box', 'Forfait mobile', 'Logiciels, Cloud & Outils pro', 'Streaming vidéo (Netflix, Disney+, Prime)',
+    'Streaming musique (Spotify, Deezer, Apple)', 'Pharmacie & Médicaments', 'Médecin généraliste & Spécialiste',
+    'Soins dentaires & Orthodontie', 'Coiffeur, Barbier & Esthétique', 'Vêtements, Mode & Chaussures',
+    'High-Tech, Informatique & Téléphonie', 'Cadeaux, Anniversaires & Fêtes', 'Salle de sport & Fitness',
+    'Vacances, Hôtels & Billets de voyage', 'Impôt sur le revenu', 'Taxes diverses',
+    'Frais bancaires, Cartes & Cotisations', 'Autre dépense',
+];
+
+const DEFAULT_BOT_INCOME_CATEGORIES = [
+    'Salaire principal', "Salaire secondaire / Job d'appoint", 'Revenus Freelance / Micro-entreprise',
+    'Primes, Bonus & 13ème mois', 'Heures supplémentaires & Astreintes', 'CAF & Allocations familiales',
+    'APL & Aides au logement', "Ventes d'occasion (Vinted, Leboncoin, eBay)",
+    'Remboursements divers (Amis, Achats annulés)', 'Revenus locatifs & Airbnb',
+    "Dividendes d'actions & Intérêts livrets", 'Autre revenu',
+];
+
+const BOT_EXPENSE_KEYWORDS = [
+    { keys: ['carrefour', 'leclerc', 'auchan', 'lidl', 'intermarche', 'monoprix', 'franprix', 'picard', 'course', 'courses', 'supermarche'], match: 'courses' },
+    { keys: ['boulangerie', 'pain', 'croissant', 'patisserie'], match: 'boulangerie' },
+    { keys: ['mcdo', 'kfc', 'burger', 'pizza', 'kebab', 'uber eats', 'ubereats', 'deliveroo', 'fast food', 'snack'], match: 'fast-food' },
+    { keys: ['resto', 'restaurant', 'brasserie', 'sushi', 'bistro', 'diner', 'dejeuner'], match: 'restaurants' },
+    { keys: ['cafe', 'starbucks', 'bar', 'verre', 'biere', 'soiree'], match: 'cafes' },
+    { keys: ['essence', 'gazole', 'diesel', 'total', 'shell', 'carburant', 'plein', 'electrique', 'recharge'], match: 'carburant' },
+    { keys: ['uber', 'bolt', 'taxi', 'vtc', 'heetch'], match: 'vtc' },
+    { keys: ['sncf', 'tgv', 'train', 'metro', 'ratp', 'navigo', 'bus', 'tram', 'billet'], match: 'transports' },
+    { keys: ['peage', 'vinci', 'parking', 'stationnement'], match: 'peages' },
+    { keys: ['loyer', 'bail', 'charges'], match: 'loyer' },
+    { keys: ['edf', 'engie', 'electricite', 'gaz'], match: 'electricite' },
+    { keys: ['fibre', 'box', 'internet', 'freebox', 'livebox', 'bbox'], match: 'internet' },
+    { keys: ['forfait', 'mobile', 'sfr', 'orange', 'bouygues', 'sosh', 'red'], match: 'mobile' },
+    { keys: ['netflix', 'disney', 'prime video', 'canal', 'youtube'], match: 'streaming video' },
+    { keys: ['spotify', 'deezer', 'apple music'], match: 'streaming musique' },
+    { keys: ['chatgpt', 'openai', 'claude', 'adobe', 'figma', 'notion', 'supabase', 'vercel', 'cloud', 'logiciel', 'saas', 'hebergement', 'domaine'], match: 'logiciels' },
+    { keys: ['pharmacie', 'doliprane', 'medicament'], match: 'pharmacie' },
+    { keys: ['medecin', 'docteur', 'generaliste', 'specialiste', 'consultation'], match: 'medecin' },
+    { keys: ['dentiste', 'orthodontie'], match: 'soins dentaires' },
+    { keys: ['coiffeur', 'barbier', 'coupe'], match: 'coiffeur' },
+    { keys: ['zara', 'nike', 'adidas', 'vetement', 'chaussure', 'pull', 'pantalon'], match: 'vetements' },
+    { keys: ['apple', 'amazon', 'fnac', 'darty', 'pc', 'telephone', 'cable', 'clavier'], match: 'high-tech' },
+    { keys: ['cadeau', 'anniversaire', 'fleur'], match: 'cadeaux' },
+    { keys: ['sport', 'salle', 'basic fit', 'fitness', 'muscu'], match: 'salle de sport' },
+    { keys: ['hotel', 'airbnb', 'avion', 'vol', 'vacances', 'voyage'], match: 'vacances' },
+    { keys: ['impot', 'urssaf', 'fisc', 'taxe', 'amende'], match: 'impot' },
+    { keys: ['banque', 'frais bancaire', 'cotisation', 'carte'], match: 'frais bancaires' },
+];
+
+const BOT_INCOME_KEYWORDS = [
+    { keys: ['freelance', 'client', 'facture', 'mission', 'prestation', 'devis', 'virement client', 'ca'], match: 'freelance' },
+    { keys: ['salaire', 'paie', 'fiche de paie'], match: 'salaire principal' },
+    { keys: ['prime', 'bonus', '13eme'], match: 'primes' },
+    { keys: ['caf', 'allocation'], match: 'caf' },
+    { keys: ['apl'], match: 'apl' },
+    { keys: ['vinted', 'leboncoin', 'ebay', 'vente'], match: 'occasion' },
+    { keys: ['remboursement', 'ami', 'cpam', 'mutuelle'], match: 'remboursements' },
+    { keys: ['loyer recu', 'airbnb', 'locatif'], match: 'locatifs' },
+    { keys: ['dividende', 'interet', 'livret'], match: 'dividendes' },
+];
+
+const BOT_NOTE_COLORS = [
+    { id: 'bg-gray-100', label: 'Neutre' },
+    { id: 'bg-yellow-100', label: 'Ambre' },
+    { id: 'bg-blue-100', label: 'Bleu' },
+    { id: 'bg-green-100', label: 'Émeraude' },
+    { id: 'bg-red-100', label: 'Rubis' },
+    { id: 'bg-purple-100', label: 'Violet' },
+];
+
+const parseBotAmountInput = (rawText: string): number | null => {
+    const str = String(rawText ?? '').trim();
+    if (!str) return null;
+    const match = str.match(/(-?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d{1,2})?|-?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?)?/i);
+    if (!match) return null;
+    const numeric = Number(match[1].replace(/[\s\u00A0]/g, '').replace(',', '.'));
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+    return Math.round(numeric * 100) / 100;
+};
+
+const extractBotAmountAndLabel = (rawText: string) => {
+    const str = String(rawText ?? '').trim();
+    if (!str) return { amount: null as number | null, description: '' };
+    const match = str.match(/(?:^|\s)(-?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d{1,2})?|-?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?)?(?=\s|$)/i);
+    if (!match) return { amount: null as number | null, description: str };
+    const numeric = Number(match[1].replace(/[\s\u00A0]/g, '').replace(',', '.'));
+    if (!Number.isFinite(numeric) || numeric <= 0) return { amount: null as number | null, description: str };
+
+    const before = str.slice(0, match.index).trim();
+    const after = str.slice((match.index || 0) + match[0].length).trim();
+    let combined = `${before} ${after}`.trim()
+        .replace(/^(?:pour|de|du|des|d['’]|chez|au|aux|a|à)\s+/i, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    if (combined) combined = combined.charAt(0).toUpperCase() + combined.slice(1);
+    return { amount: Math.round(numeric * 100) / 100, description: combined };
+};
+
+const parseBotTimeInput = (rawText: string): string | null => {
+    const str = String(rawText ?? '').trim().toLowerCase();
+    const m = str.match(/\b([01]?\d|2[0-3])\s*(?:h|:)\s*([0-5]\d|\d)?\b/);
+    if (!m) return null;
+    return `${String(Number(m[1])).padStart(2, '0')}:${String(m[2] !== undefined ? Number(m[2]) : 0).padStart(2, '0')}`;
+};
+
+const parseBotDateInput = (rawText: string, todayISO: string, tomorrowISO: string): string | null => {
+    const raw = String(rawText ?? '').trim();
+    const norm = normalizeSearch(raw);
+    if (!norm) return null;
+    if (/\b(aujourd'hui|aujourdhui|auj)\b/.test(norm)) return todayISO;
+    if (/\b(demain)\b/.test(norm)) return tomorrowISO;
+
+    const isoMatch = raw.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+    if (isoMatch) {
+        const y = Number(isoMatch[1]);
+        const mo = Number(isoMatch[2]);
+        const d = Number(isoMatch[3]);
+        const dt = new Date(Date.UTC(y, mo - 1, d));
+        if (!Number.isNaN(dt.getTime()) && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d) {
+            return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+        }
+    }
+
+    const frMatch = raw.match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b/);
+    if (frMatch) {
+        const d = Number(frMatch[1]);
+        const mo = Number(frMatch[2]);
+        const baseYear = Number(todayISO.slice(0, 4));
+        const y = frMatch[3] ? Number(frMatch[3]) : baseYear;
+        const dt = new Date(Date.UTC(y, mo - 1, d));
+        if (!Number.isNaN(dt.getTime()) && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d) {
+            let cand = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            if (!frMatch[3] && cand < todayISO) {
+                cand = `${y + 1}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+            return cand;
+        }
+    }
+    return null;
+};
+
+const suggestBotCategories = (description: string, userCategories: string[] | undefined, txType: string): string[] => {
+    const fallback = txType === 'income' ? DEFAULT_BOT_INCOME_CATEGORIES : DEFAULT_BOT_EXPENSE_CATEGORIES;
+    const pool = Array.isArray(userCategories) && userCategories.length > 0 ? [...userCategories] : [...fallback];
+    const normDesc = normalizeSearch(description);
+    if (!normDesc) return pool;
+
+    const rules = txType === 'income' ? BOT_INCOME_KEYWORDS : BOT_EXPENSE_KEYWORDS;
+    const hints: string[] = [];
+    for (const rule of rules) {
+        if (rule.keys.some((k) => normDesc.includes(normalizeSearch(k)))) {
+            hints.push(normalizeSearch(rule.match));
+        }
+    }
+    const words = normDesc.split(/\s+/).filter((w) => w.length >= 3);
+
+    const scored = pool.map((cat, idx) => {
+        const normCat = normalizeSearch(cat);
+        let score = 0;
+        for (const h of hints) if (normCat.includes(h)) score += 100;
+        for (const w of words) if (normCat.includes(w)) score += 40;
+        return { cat, idx, score };
+    });
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+    return scored.map((s) => s.cat);
+};
+
+const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: string) => {
+    const text = String(rawText ?? '').trim();
+    const norm = normalizeSearch(text);
+    if (!text) return { intent: 'menu' as const };
+
+    if (/^\/(start|menu|aide|help)(?:@\w+)?$/i.test(text) || /^(?:bonjour|salut|hello|coucou|hey|aide|menu|help|\?)[\s!?.,:;]*$/i.test(norm)) {
+        return { intent: 'menu' as const };
+    }
+    if (/^\/(annuler|cancel|stop)(?:@\w+)?$/i.test(text) || /^(?:annuler|stop|abandonner|quitter)[\s!?.,:;]*$/i.test(norm)) {
+        return { intent: 'cancel' as const };
+    }
+    if (/^\/briefing(?:@\w+)?$/i.test(text) || /^(?:briefing|resume|recap|bonjour briefing)[\s!?.,:;]*$/i.test(norm)) {
+        return { intent: 'briefing' as const };
+    }
+    if (/^\/habitudes?(?:@\w+)?$/i.test(text) || /^(?:habitudes|rappel habitudes|series)[\s!?.,:;]*$/i.test(norm)) {
+        return { intent: 'habits' as const };
+    }
+
+    const expMatch = text.match(/^(?:\/d[eé]penses?(?:@\w+)?|(?:j['’]ai\s+)?(?:d[eé]pens[eé]r?|pay[eé]|achet[eé]|achat|frais))(?:\s+(.*))?$/is);
+    if (expMatch) {
+        const { amount, description } = extractBotAmountAndLabel(String(expMatch[1] || '').trim());
+        return { intent: 'flow' as const, flow: 'expense' as const, prefill: { amount, description } };
+    }
+
+    const incMatch = text.match(/^(?:\/revenus?(?:@\w+)?|(?:j['’]ai\s+)?(?:revenu|recette|encaiss[eé]|gagn[eé]|gain|salaire))(?:\s+(.*))?$/is);
+    if (incMatch) {
+        const { amount, description } = extractBotAmountAndLabel(String(incMatch[1] || '').trim());
+        return { intent: 'flow' as const, flow: 'income' as const, prefill: { amount, description } };
+    }
+
+    const todoMatch = text.match(/^(?:\/(?:todo|t[aâ]che)s?(?:@\w+)?|(?:nouvelle\s+)?(?:todo|to-do|t[aâ]che|rappelle[- ]moi(?:\s+d['’]|\s+de)?|[aà]\s+faire))(?:\s+(.*))?$/is);
+    if (todoMatch) {
+        let rest = String(todoMatch[1] || '').replace(/^[:\-\s]+/, '').trim();
+        const detectedDate = parseBotDateInput(rest, todayISO, tomorrowISO);
+        let priority: 'high' | 'medium' | 'low' | null = null;
+        if (/\b(urgent|urgente|haute|prioritaire)\b/i.test(normalizeSearch(rest))) priority = 'high';
+        else if (/\b(basse|faible)\b/i.test(normalizeSearch(rest))) priority = 'low';
+
+        if (detectedDate) {
+            rest = rest
+                .replace(/\b(?:aujourd['’]?hui|auj|demain)\b/gi, '')
+                .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, '')
+                .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/g, '');
+        }
+        rest = rest.replace(/\b(?:urgent|urgente|haute|prioritaire|basse|faible)\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+        if (rest) rest = rest.charAt(0).toUpperCase() + rest.slice(1);
+        return { intent: 'flow' as const, flow: 'todo' as const, prefill: { text: rest, deadline: detectedDate, priority } };
+    }
+
+    const noteMatch = text.match(/^(?:\/notes?(?:@\w+)?|(?:nouvelle\s+)?(?:note|id[eé]e|bloc[- ]?notes?))(?:\s+(.*))?$/is);
+    if (noteMatch) {
+        const rest = String(noteMatch[1] || '').replace(/^[:\-\s]+/, '').trim();
+        let title = '';
+        let content = '';
+        if (rest) {
+            if (rest.includes('\n')) {
+                const lines = rest.split('\n');
+                title = lines[0].trim();
+                content = lines.slice(1).join('\n').trim();
+            } else if (rest.includes(':')) {
+                const idx = rest.indexOf(':');
+                title = rest.slice(0, idx).trim();
+                content = rest.slice(idx + 1).trim();
+            } else {
+                title = rest;
+            }
+        }
+        if (title) title = title.charAt(0).toUpperCase() + title.slice(1);
+        return { intent: 'flow' as const, flow: 'note' as const, prefill: { title, content } };
+    }
+
+    const evMatch = text.match(/^(?:\/(?:rdv|events?|[eé]v[eéè]nements?)(?:@\w+)?|(?:nouvel(?:le)?\s+|nouveau\s+)?(?:rdv|rendez[- ]vous|[eé]v[eéè]nements?|r[eé]union))(?:\s+(.*))?$/is);
+    if (evMatch) {
+        let rest = String(evMatch[1] || '').replace(/^[:\-\s]+/, '').trim();
+        const detectedDate = parseBotDateInput(rest, todayISO, tomorrowISO);
+        const detectedTime = parseBotTimeInput(rest);
+        if (detectedDate) {
+            rest = rest
+                .replace(/\b(?:aujourd['’]?hui|auj|demain)\b/gi, '')
+                .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, '')
+                .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/g, '');
+        }
+        if (detectedTime) {
+            rest = rest.replace(/\b(?:[01]?\d|2[0-3])\s*(?:h|:)\s*(?:[0-5]\d|\d)?\b/gi, '');
+        }
+        rest = rest.replace(/\b(?:a|à)\s*$/i, '').replace(/\s{2,}/g, ' ').trim();
+        if (rest) rest = rest.charAt(0).toUpperCase() + rest.slice(1);
+        return { intent: 'flow' as const, flow: 'event' as const, prefill: { title: rest, dateISO: detectedDate, timeHHMM: detectedTime } };
+    }
+
+    return { intent: 'unknown' as const };
+};
+
+const localDateTimeToUTC = (dateISO: string, timeHHMM: string, timeZone: string): Date => {
+    const [y, m, d] = dateISO.split('-').map(Number);
+    const [hh, mm] = timeHHMM.split(':').map(Number);
+    const naiveUtc = Date.UTC(y, m - 1, d, hh, mm, 0);
+    const guess = new Date(naiveUtc);
+    const loc = getLocalDateAndMinutes(guess, timeZone);
+    const [ly, lm, ld] = loc.dateISO.split('-').map(Number);
+    const locAsUtc = Date.UTC(ly, lm - 1, ld, Math.floor(loc.minutesOfDay / 60), loc.minutesOfDay % 60, 0);
+    const offset1 = locAsUtc - naiveUtc;
+    const pass1 = new Date(naiveUtc - offset1);
+    const loc2 = getLocalDateAndMinutes(pass1, timeZone);
+    const [l2y, l2m, l2d] = loc2.dateISO.split('-').map(Number);
+    const loc2AsUtc = Date.UTC(l2y, l2m - 1, l2d, Math.floor(loc2.minutesOfDay / 60), loc2.minutesOfDay % 60, 0);
+    const offset2 = loc2AsUtc - pass1.getTime();
+    return new Date(naiveUtc - offset2);
+};
+
+const BOT_MAIN_MENU_MARKUP = {
+    inline_keyboard: [
+        [
+            { text: '+ Dépense', callback_data: 'm:exp' },
+            { text: '+ Revenu', callback_data: 'm:inc' },
+        ],
+        [
+            { text: '+ Tâche To-Do', callback_data: 'm:todo' },
+            { text: '+ Note', callback_data: 'm:note' },
+        ],
+        [
+            { text: '+ Événement', callback_data: 'm:ev' },
+            { text: 'Briefing', callback_data: 'm:brief' },
+        ],
+        [
+            { text: 'Habitudes du jour', callback_data: 'm:hab' },
+        ],
+    ],
+};
 
 Deno.serve(async (req: Request) => {
     if (req.method === 'OPTIONS') {
@@ -1339,7 +1695,984 @@ Deno.serve(async (req: Request) => {
     });
 
     const body = await req.json().catch(() => ({} as Record<string, unknown>));
+
+    // -------------------------------------------------------------------------
+    // MODE WEBHOOK TELEGRAM (Messages & Boutons Interactifs entrants)
+    // -------------------------------------------------------------------------
+    if (typeof body?.update_id === 'number') {
+        const webhookSecret = await deriveWebhookSecret(botToken, cronSecret || serviceRoleKey);
+        const providedWebhookSecret = String(req.headers.get('x-telegram-bot-api-secret-token') || '').trim();
+        if (!timingSafeEqual(providedWebhookSecret, webhookSecret)) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Secret webhook invalide.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const cb = body.callback_query as Record<string, any> | undefined;
+        const msgObj = (body.message || cb?.message) as Record<string, any> | undefined;
+        const chatId = String(msgObj?.chat?.id ?? cb?.from?.id ?? '').trim();
+        const messageId = Number(msgObj?.message_id || 0);
+        const cbData = cb?.data ? String(cb.data) : null;
+        const cbId = cb?.id ? String(cb.id) : null;
+        const incomingText = !cb && typeof (body.message as any)?.text === 'string'
+            ? String((body.message as any).text).trim()
+            : '';
+
+        if (cbId) {
+            await answerCallbackQuery(botToken, cbId);
+        }
+        if (!isValidChatId(chatId)) {
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+
+        // Identifier l'utilisateur propriétaire de ce Chat ID (sécurité stricte)
+        const { data: allProfiles } = await supabaseAdmin.from('profiles').select('id, settings');
+        const matchedProfile = (allProfiles || []).find((p: any) => {
+            const tg = p?.settings?.telegram;
+            return tg && tg.enabled === true && String(tg.chatId || '').trim() === chatId;
+        });
+
+        if (!matchedProfile) {
+            await sendTelegramMessage(
+                botToken,
+                chatId,
+                '<b>Accès non connecté</b>\nRenseignez votre Chat ID (<code>' + escapeHtml(chatId) + '</code>) et activez Telegram dans Paramètres sur votre site.'
+            );
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+
+        const userId = String(matchedProfile.id);
+        const profSettings = (matchedProfile.settings as Record<string, any>) || {};
+        const tgCfg = profSettings.telegram || {};
+        const tz = safeTimezone(tgCfg.timezone);
+
+        const { data: authUserRes } = await supabaseAdmin.auth.admin.getUserById(userId);
+        const userEmail = normalizeEmail(authUserRes?.user?.email || '');
+
+        const { data: existingSession } = await supabaseAdmin
+            .from('telegram_bot_sessions')
+            .select('chat_id, user_id, flow, step, draft, last_update_id')
+            .eq('chat_id', chatId)
+            .maybeSingle();
+
+        if (existingSession && Number(existingSession.last_update_id || 0) >= Number(body.update_id)) {
+            return new Response(JSON.stringify({ ok: true, duplicate: true }), { status: 200, headers: JSON_HEADERS });
+        }
+
+        const saveSession = async (flow: string | null, step: string | null, draft: Record<string, any> = {}) => {
+            await supabaseAdmin.from('telegram_bot_sessions').upsert({
+                chat_id: chatId,
+                user_id: userId,
+                flow,
+                step,
+                draft,
+                last_update_id: Number(body.update_id),
+                updated_at: new Date().toISOString(),
+            });
+        };
+
+        const reply = async (html: string, markup: Record<string, unknown> | null = undefined, preferEdit = false) => {
+            if (preferEdit && messageId > 0) {
+                const okEdit = await editTelegramMessage(botToken, chatId, messageId, html, markup ?? { inline_keyboard: [] });
+                if (okEdit) return;
+            }
+            await sendTelegramMessage(botToken, chatId, html, markup ? { reply_markup: markup } : {});
+        };
+
+        const nowHook = new Date();
+        const todayISO = getLocalDateAndMinutes(nowHook, tz).dateISO;
+        const tomorrowISO = addDaysISO(todayISO, 1);
+
+        const sendMenu = async (intro = '<b>Assistant Thuban OS</b>\nChoisissez une action ou écrivez directement (ex : <i>dépense 24,50 resto</i>) :') => {
+            await saveSession(null, null, {});
+            await reply(intro, BOT_MAIN_MENU_MARKUP, false);
+        };
+
+        const sendCategoryPrompt = async (flowType: 'expense' | 'income', draft: Record<string, any>, pageIdx = 0, preferEdit = false) => {
+            const cats: string[] = Array.isArray(draft.categoryOptions) ? draft.categoryOptions : [];
+            const perPage = 6;
+            const totalPages = Math.max(1, Math.ceil(cats.length / perPage));
+            const safePage = Math.min(Math.max(0, pageIdx), totalPages - 1);
+            const slice = cats.slice(safePage * perPage, (safePage + 1) * perPage);
+
+            const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+            for (let i = 0; i < slice.length; i++) {
+                const absIdx = safePage * perPage + i;
+                const prefix = safePage === 0 && i === 0 ? '★ ' : '';
+                rows.push([{ text: `${prefix}${slice[i]}`, callback_data: `cat:${absIdx}` }]);
+            }
+            const navRow: Array<{ text: string; callback_data: string }> = [];
+            if (safePage > 0) navRow.push({ text: '← Précédent', callback_data: `catp:${safePage - 1}` });
+            if (safePage < totalPages - 1) navRow.push({ text: 'Suivant →', callback_data: `catp:${safePage + 1}` });
+            if (navRow.length > 0) rows.push(navRow);
+            rows.push([{ text: 'Annuler', callback_data: 'm:cancel' }]);
+
+            const lbl = flowType === 'income' ? 'Revenu' : 'Dépense';
+            await saveSession(flowType, 'category', { ...draft, catPage: safePage });
+            await reply(
+                `<b>${lbl} : ${escapeHtml(formatEuroSigned(draft.amount))}</b> · ${escapeHtml(draft.description)}\nCompte : <b>${escapeHtml(draft.accountName)}</b>\n\nChoisissez la <b>catégorie</b> (ou tapez un mot-clé) :`,
+                { inline_keyboard: rows },
+                preferEdit
+            );
+        };
+
+        const advanceTxFlow = async (flowType: 'expense' | 'income', draftInput: Record<string, any>, preferEdit = false) => {
+            const d = { ...draftInput };
+            if (!d.amount || Number(d.amount) <= 0) {
+                await saveSession(flowType, 'amount', d);
+                const lbl = flowType === 'income' ? 'revenu' : 'dépense';
+                await reply(
+                    `<b>Nouveau ${lbl}</b>\nQuel est le <b>montant (€)</b> ?`,
+                    { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                    preferEdit
+                );
+                return;
+            }
+            if (!d.description) {
+                await saveSession(flowType, 'desc', d);
+                await reply(
+                    `Montant : <b>${escapeHtml(formatEuroSigned(d.amount))}</b>\nQuelle est la <b>description / libellé</b> ?`,
+                    { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                    preferEdit
+                );
+                return;
+            }
+            if (!d.accountId) {
+                const [accRes, shRes] = await Promise.all([
+                    supabaseAdmin.from('accounts').select('id, user_id, name'),
+                    supabaseAdmin.from('account_shares').select('account_id, user_email'),
+                ]);
+                const sharedIds = new Set(
+                    (shRes.data || []).filter((s: any) => userEmail && normalizeEmail(s.user_email) === userEmail).map((s: any) => String(s.account_id))
+                );
+                const accs = (accRes.data || []).filter((a: any) => a && (!a.user_id || String(a.user_id) === userId || sharedIds.has(String(a.id))));
+                if (accs.length === 0) {
+                    await saveSession(null, null, {});
+                    await reply('Aucun compte bancaire trouvé. Créez d’abord un compte dans Budget & Finance.', BOT_MAIN_MENU_MARKUP, preferEdit);
+                    return;
+                }
+                if (accs.length === 1) {
+                    d.accountId = accs[0].id;
+                    d.accountName = accs[0].name || 'Compte';
+                } else {
+                    const accOptions = accs.slice(0, 12).map((a: any) => ({ id: a.id, name: String(a.name || 'Compte') }));
+                    d.accountOptions = accOptions;
+                    await saveSession(flowType, 'account', d);
+                    const rows = accOptions.map((a, idx) => [{ text: a.name, callback_data: `acc:${idx}` }]);
+                    rows.push([{ text: 'Annuler', callback_data: 'm:cancel' }]);
+                    await reply(
+                        `<b>${escapeHtml(formatEuroSigned(d.amount))}</b> · ${escapeHtml(d.description)}\nSur quel <b>compte</b> enregistrer ?`,
+                        { inline_keyboard: rows },
+                        preferEdit
+                    );
+                    return;
+                }
+            }
+            if (!d.category) {
+                const userCats = profSettings?.budgetCategories?.[flowType];
+                const ranked = suggestBotCategories(d.description, userCats, flowType);
+                d.categoryOptions = ranked;
+                await sendCategoryPrompt(flowType, d, 0, preferEdit);
+                return;
+            }
+            await saveSession(flowType, 'confirm', d);
+            const lbl = flowType === 'income' ? 'Revenu' : 'Dépense';
+            await reply(
+                `<b>Confirmer ce ${lbl} ?</b>\n` +
+                `• Montant : <b>${escapeHtml(formatEuroSigned(flowType === 'expense' ? -Math.abs(d.amount) : d.amount))}</b>\n` +
+                `• Libellé : <b>${escapeHtml(d.description)}</b>\n` +
+                `• Compte : <b>${escapeHtml(d.accountName)}</b>\n` +
+                `• Catégorie : <b>${escapeHtml(d.category)}</b>`,
+                {
+                    inline_keyboard: [
+                        [{ text: 'Confirmer et enregistrer', callback_data: 'ok:save' }],
+                        [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                    ],
+                },
+                preferEdit
+            );
+        };
+
+        const advanceTodoFlow = async (draftInput: Record<string, any>, preferEdit = false) => {
+            const d = { ...draftInput };
+            if (!d.text) {
+                await saveSession('todo', 'text', d);
+                await reply(
+                    '<b>Nouvelle tâche To-Do</b>\nQuel est l’<b>intitulé</b> de la tâche ?',
+                    { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                    preferEdit
+                );
+                return;
+            }
+            if (!d.listId) {
+                const [listsRes, shRes] = await Promise.all([
+                    supabaseAdmin.from('todo_lists').select('id, user_id, name'),
+                    supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
+                ]);
+                const sharedIds = new Set(
+                    (shRes.data || []).filter((s: any) => userEmail && normalizeEmail(s.user_email) === userEmail).map((s: any) => String(s.list_id))
+                );
+                const listOpts: Array<{ id: string; name: string }> = [{ id: 'default', name: 'To-Do (Perso)' }];
+                for (const l of listsRes.data || []) {
+                    const lid = String(l.id);
+                    if (lid === 'default') continue;
+                    if (String(l.user_id) === userId || sharedIds.has(lid)) {
+                        listOpts.push({ id: lid, name: String(l.name || 'Liste') });
+                    }
+                }
+                if (listOpts.length === 1) {
+                    d.listId = 'default';
+                    d.listName = 'To-Do (Perso)';
+                } else {
+                    d.listOptions = listOpts.slice(0, 12);
+                    await saveSession('todo', 'list', d);
+                    const rows = d.listOptions.map((l: any, idx: number) => [{ text: l.name, callback_data: `lst:${idx}` }]);
+                    rows.push([{ text: 'Annuler', callback_data: 'm:cancel' }]);
+                    await reply(
+                        `<b>Tâche :</b> ${escapeHtml(d.text)}\nDans quelle <b>liste</b> l’ajouter ?`,
+                        { inline_keyboard: rows },
+                        preferEdit
+                    );
+                    return;
+                }
+            }
+            if (!d.priority) {
+                await saveSession('todo', 'priority', d);
+                await reply(
+                    `<b>Tâche :</b> ${escapeHtml(d.text)}\nListe : <b>${escapeHtml(d.listName)}</b>\n\nQuelle <b>priorité</b> ?`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: 'Haute', callback_data: 'pri:high' },
+                                { text: 'Moyenne', callback_data: 'pri:medium' },
+                                { text: 'Basse', callback_data: 'pri:low' },
+                            ],
+                            [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                        ],
+                    },
+                    preferEdit
+                );
+                return;
+            }
+            if (d.deadline === undefined) {
+                await saveSession('todo', 'deadline', d);
+                await reply(
+                    `<b>Tâche :</b> ${escapeHtml(d.text)}\nQuelle <b>échéance</b> ? (boutons ci-dessous ou tapez <code>JJ/MM</code>)`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: 'Aujourd’hui', callback_data: 'due:today' },
+                                { text: 'Demain', callback_data: 'due:tomorrow' },
+                            ],
+                            [{ text: 'Sans date', callback_data: 'due:none' }],
+                            [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                        ],
+                    },
+                    preferEdit
+                );
+                return;
+            }
+            await saveSession('todo', 'confirm', d);
+            const priLabel = d.priority === 'high' ? 'Haute' : (d.priority === 'low' ? 'Basse' : 'Moyenne');
+            await reply(
+                `<b>Confirmer cette tâche ?</b>\n` +
+                `• Intitulé : <b>${escapeHtml(d.text)}</b>\n` +
+                `• Liste : <b>${escapeHtml(d.listName)}</b>\n` +
+                `• Priorité : <b>${priLabel}</b>\n` +
+                `• Échéance : <b>${escapeHtml(d.deadline || 'Aucune')}</b>`,
+                {
+                    inline_keyboard: [
+                        [{ text: 'Ajouter la tâche', callback_data: 'ok:save' }],
+                        [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                    ],
+                },
+                preferEdit
+            );
+        };
+
+        const advanceNoteFlow = async (draftInput: Record<string, any>, preferEdit = false) => {
+            const d = { ...draftInput };
+            if (!d.title) {
+                await saveSession('note', 'title', d);
+                await reply(
+                    '<b>Nouvelle Note</b>\nQuel est le <b>titre</b> de la note ?',
+                    { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                    preferEdit
+                );
+                return;
+            }
+            if (d.content === undefined || d.content === '') {
+                if (d.allowEmptyContent !== true) {
+                    await saveSession('note', 'content', d);
+                    await reply(
+                        `<b>Note : ${escapeHtml(d.title)}</b>\nÉcrivez le <b>contenu</b> de la note :`,
+                        {
+                            inline_keyboard: [
+                                [{ text: 'Laisser le contenu vide', callback_data: 'step:emptycontent' }],
+                                [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                            ],
+                        },
+                        preferEdit
+                    );
+                    return;
+                }
+            }
+            if (!d.color) {
+                await saveSession('note', 'color', d);
+                await reply(
+                    `<b>Note : ${escapeHtml(d.title)}</b>\nChoisissez une <b>couleur</b> :`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: 'Neutre', callback_data: 'ncolor:0' },
+                                { text: 'Ambre', callback_data: 'ncolor:1' },
+                                { text: 'Bleu', callback_data: 'ncolor:2' },
+                            ],
+                            [
+                                { text: 'Émeraude', callback_data: 'ncolor:3' },
+                                { text: 'Rubis', callback_data: 'ncolor:4' },
+                                { text: 'Violet', callback_data: 'ncolor:5' },
+                            ],
+                            [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                        ],
+                    },
+                    preferEdit
+                );
+                return;
+            }
+            await saveSession('note', 'confirm', d);
+            const colorLbl = BOT_NOTE_COLORS.find((c) => c.id === d.color)?.label || 'Neutre';
+            await reply(
+                `<b>Confirmer cette note ?</b>\n` +
+                `• Titre : <b>${escapeHtml(d.title)}</b>\n` +
+                `• Couleur : <b>${colorLbl}</b>` +
+                (d.content ? `\n• Aperçu : ${escapeHtml(String(d.content).slice(0, 140))}` : ''),
+                {
+                    inline_keyboard: [
+                        [{ text: 'Enregistrer', callback_data: 'ok:save' }],
+                        [{ text: 'Épingler + Enregistrer', callback_data: 'ok:savepin' }],
+                        [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                    ],
+                },
+                preferEdit
+            );
+        };
+
+        const advanceEventFlow = async (draftInput: Record<string, any>, preferEdit = false) => {
+            const d = { ...draftInput };
+            if (!d.title) {
+                await saveSession('event', 'title', d);
+                await reply(
+                    '<b>Nouvel Événement Agenda</b>\nQuel est le <b>titre</b> de l’événement ?',
+                    { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                    preferEdit
+                );
+                return;
+            }
+            if (!d.dateISO) {
+                await saveSession('event', 'date', d);
+                await reply(
+                    `<b>Événement : ${escapeHtml(d.title)}</b>\nPour quel <b>jour</b> ? (boutons ou tapez <code>JJ/MM</code>)`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: 'Aujourd’hui', callback_data: 'evday:today' },
+                                { text: 'Demain', callback_data: 'evday:tomorrow' },
+                            ],
+                            [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                        ],
+                    },
+                    preferEdit
+                );
+                return;
+            }
+            if (!d.timeHHMM && d.isAllDay !== true) {
+                await saveSession('event', 'time', d);
+                await reply(
+                    `<b>Événement : ${escapeHtml(d.title)}</b> (${escapeHtml(d.dateISO)})\nÀ quelle <b>heure</b> ? (boutons ou tapez ex : <code>14h30</code>)`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: '09:00', callback_data: 'evtime:09:00' },
+                                { text: '10:00', callback_data: 'evtime:10:00' },
+                                { text: '14:00', callback_data: 'evtime:14:00' },
+                            ],
+                            [
+                                { text: '16:00', callback_data: 'evtime:16:00' },
+                                { text: '18:00', callback_data: 'evtime:18:00' },
+                                { text: 'Journée entière', callback_data: 'evtime:allday' },
+                            ],
+                            [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                        ],
+                    },
+                    preferEdit
+                );
+                return;
+            }
+            if (d.isAllDay !== true && !d.durationMin) {
+                await saveSession('event', 'duration', d);
+                await reply(
+                    `<b>${escapeHtml(d.title)}</b> · ${escapeHtml(d.dateISO)} à <b>${escapeHtml(d.timeHHMM)}</b>\nQuelle <b>durée</b> ?`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: '30 min', callback_data: 'evdur:30' },
+                                { text: '1 h', callback_data: 'evdur:60' },
+                                { text: '2 h', callback_data: 'evdur:120' },
+                            ],
+                            [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                        ],
+                    },
+                    preferEdit
+                );
+                return;
+            }
+            await saveSession('event', 'confirm', d);
+            await reply(
+                `<b>Confirmer cet événement ?</b>\n` +
+                `• Titre : <b>${escapeHtml(d.title)}</b>\n` +
+                `• Date : <b>${escapeHtml(d.dateISO)}</b>\n` +
+                `• Horaire : <b>${d.isAllDay ? 'Journée entière' : `${escapeHtml(d.timeHHMM)} (${d.durationMin} min)`}</b>`,
+                {
+                    inline_keyboard: [
+                        [{ text: 'Ajouter à l’Agenda', callback_data: 'ok:save' }],
+                        [{ text: 'Annuler', callback_data: 'm:cancel' }],
+                    ],
+                },
+                preferEdit
+            );
+        };
+
+        const runImmediateSummary = async (kind: 'briefing' | 'habits') => {
+            await saveSession(null, null, {});
+            if (kind === 'habits') {
+                const min366dDate = new Date(nowHook.getTime() - 366 * 24 * 3600_000).toISOString().slice(0, 10);
+                const [habRes, habLogRes] = await Promise.all([
+                    supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week').eq('user_id', userId),
+                    supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', userId).gte('date', min366dDate),
+                ]);
+                const built = buildHabitEveningReminderHtml({
+                    userId,
+                    timezone: tz,
+                    now: nowHook,
+                    eveningConfig: { ...normalizeHabitEveningReminder(tgCfg.habitEveningReminder), onlyIfPending: false },
+                    globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+                    habits: habRes.data || [],
+                    habitLogs: habLogRes.data || [],
+                });
+                await reply(built.message, null, false);
+                return;
+            }
+
+            const hMinus48 = new Date(nowHook.getTime() - 48 * 3600_000).toISOString();
+            const hPlus48 = new Date(nowHook.getTime() + 48 * 3600_000).toISOString();
+            const dMinus30 = new Date(nowHook.getTime() - 30 * 24 * 3600_000).toISOString().slice(0, 10);
+            const [
+                evRes, epRes, accRes, accShRes, txRes, sbRes, schedRes, recRes,
+                tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
+            ] = await Promise.all([
+                supabaseAdmin.from('calendar_events').select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status').gte('start_time', hMinus48).lte('start_time', hPlus48),
+                supabaseAdmin.from('event_participants').select('event_id, user_email, status'),
+                supabaseAdmin.from('accounts').select('id, user_id, name'),
+                supabaseAdmin.from('account_shares').select('account_id, user_email'),
+                fetchAllTransactions(supabaseAdmin),
+                supabaseAdmin.from('safety_bases').select('user_id, account_id, amount'),
+                supabaseAdmin.from('scheduled').select('id, account_id, date, status'),
+                supabaseAdmin.from('recurring').select('id, account_id, next_due_date, end_date'),
+                supabaseAdmin.from('todos').select('id, user_id, text, completed, status, deadline, scheduled_date, list_id').neq('completed', true),
+                supabaseAdmin.from('todo_lists').select('id, user_id, name'),
+                supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
+                supabaseAdmin.from('projects').select('id, user_id, title, status, deadline, progress, objectives'),
+                supabaseAdmin.from('project_shares').select('project_id, user_email'),
+                supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week'),
+                supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').gte('date', dMinus30),
+            ]);
+            const msg = buildMorningBriefingHtml({
+                userId,
+                userEmail,
+                timezone: tz,
+                now: nowHook,
+                briefingConfig: tgCfg.morningBriefing,
+                globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+                calendarEvents: evRes.data || [],
+                eventParticipants: epRes.data || [],
+                accounts: accRes.data || [],
+                accountShares: accShRes.data || [],
+                transactions: txRes.data || [],
+                safetyBases: sbRes.data || [],
+                scheduled: schedRes.data || [],
+                recurring: recRes.data || [],
+                todos: tdRes.data || [],
+                todoLists: tdListRes.data || [],
+                todoListShares: tdShRes.data || [],
+                projects: projRes.data || [],
+                projectShares: projShRes.data || [],
+                habits: habRes.data || [],
+                habitLogs: habLogRes.data || [],
+            });
+            await reply(msg, null, false);
+        };
+
+        // A. TRAITEMENT D'UN CLIC SUR BOUTON (callback_query)
+        if (cbData) {
+            if (cbData === 'm:cancel') {
+                await saveSession(null, null, {});
+                await reply('Action annulée.', null, true);
+                await sendMenu();
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:exp') {
+                await advanceTxFlow('expense', {}, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:inc') {
+                await advanceTxFlow('income', {}, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:todo') {
+                await advanceTodoFlow({}, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:note') {
+                await advanceNoteFlow({}, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:ev') {
+                await advanceEventFlow({}, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:brief') {
+                await reply('Chargement du briefing...', null, true);
+                await runImmediateSummary('briefing');
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:hab') {
+                await reply('Vérification des habitudes...', null, true);
+                await runImmediateSummary('habits');
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            const curFlow = existingSession?.flow || null;
+            const curStep = existingSession?.step || null;
+            const curDraft = (existingSession?.draft && typeof existingSession.draft === 'object') ? { ...existingSession.draft } : {};
+
+            if (!curFlow) {
+                await sendMenu('Session expirée. Choisissez une nouvelle action :');
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if ((curFlow === 'expense' || curFlow === 'income') && cbData.startsWith('acc:')) {
+                const idx = Number(cbData.slice(4));
+                const opt = Array.isArray(curDraft.accountOptions) ? curDraft.accountOptions[idx] : null;
+                if (opt) {
+                    curDraft.accountId = opt.id;
+                    curDraft.accountName = opt.name;
+                    await advanceTxFlow(curFlow, curDraft, true);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if ((curFlow === 'expense' || curFlow === 'income') && cbData.startsWith('catp:')) {
+                const nextPage = Number(cbData.slice(5)) || 0;
+                await sendCategoryPrompt(curFlow, curDraft, nextPage, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if ((curFlow === 'expense' || curFlow === 'income') && cbData.startsWith('cat:')) {
+                const idx = Number(cbData.slice(4));
+                const chosen = Array.isArray(curDraft.categoryOptions) ? curDraft.categoryOptions[idx] : null;
+                if (chosen) {
+                    curDraft.category = chosen;
+                    await advanceTxFlow(curFlow, curDraft, true);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'todo' && cbData.startsWith('lst:')) {
+                const idx = Number(cbData.slice(4));
+                const opt = Array.isArray(curDraft.listOptions) ? curDraft.listOptions[idx] : null;
+                if (opt) {
+                    curDraft.listId = opt.id;
+                    curDraft.listName = opt.name;
+                    await advanceTodoFlow(curDraft, true);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'todo' && cbData.startsWith('pri:')) {
+                const p = cbData.slice(4);
+                if (['high', 'medium', 'low'].includes(p)) {
+                    curDraft.priority = p;
+                    await advanceTodoFlow(curDraft, true);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'todo' && cbData.startsWith('due:')) {
+                const dKey = cbData.slice(4);
+                curDraft.deadline = dKey === 'today' ? todayISO : (dKey === 'tomorrow' ? tomorrowISO : null);
+                await advanceTodoFlow(curDraft, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'note' && cbData === 'step:emptycontent') {
+                curDraft.content = '';
+                curDraft.allowEmptyContent = true;
+                await advanceNoteFlow(curDraft, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'note' && cbData.startsWith('ncolor:')) {
+                const idx = Number(cbData.slice(7));
+                const cMeta = BOT_NOTE_COLORS[idx] || BOT_NOTE_COLORS[0];
+                curDraft.color = cMeta.id;
+                await advanceNoteFlow(curDraft, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'event' && cbData.startsWith('evday:')) {
+                curDraft.dateISO = cbData === 'evday:tomorrow' ? tomorrowISO : todayISO;
+                await advanceEventFlow(curDraft, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'event' && cbData.startsWith('evtime:')) {
+                const tVal = cbData.slice(7);
+                if (tVal === 'allday') {
+                    curDraft.isAllDay = true;
+                    curDraft.timeHHMM = '09:00';
+                    curDraft.durationMin = 60;
+                } else {
+                    curDraft.isAllDay = false;
+                    curDraft.timeHHMM = tVal;
+                }
+                await advanceEventFlow(curDraft, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'event' && cbData.startsWith('evdur:')) {
+                curDraft.durationMin = Math.max(15, Number(cbData.slice(6)) || 60);
+                await advanceEventFlow(curDraft, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if ((cbData === 'ok:save' || cbData === 'ok:savepin') && curStep === 'confirm') {
+                // Réinitialiser la session AVANT insertion pour empêcher tout double enregistrement sur double-tap
+                await saveSession(null, null, {});
+
+                if (curFlow === 'expense' || curFlow === 'income') {
+                    const row = {
+                        id: Date.now(),
+                        user_id: userId,
+                        account_id: curDraft.accountId,
+                        amount: Math.round(Number(curDraft.amount) * 100) / 100,
+                        type: curFlow,
+                        description: String(curDraft.description || 'Opération'),
+                        date: `${todayISO}T12:00:00.000Z`,
+                        archived: false,
+                        category: String(curDraft.category || (curFlow === 'income' ? 'Autre revenu' : 'Autre dépense')),
+                    };
+                    const { error: insErr } = await supabaseAdmin.from('transactions').insert(row);
+                    if (insErr) {
+                        await reply(`Erreur lors de l’enregistrement : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, true);
+                    } else {
+                        const lbl = curFlow === 'income' ? 'Revenu enregistré' : 'Dépense enregistrée';
+                        await reply(
+                            `<b>${lbl}</b>\n${escapeHtml(formatEuroSigned(curFlow === 'expense' ? -row.amount : row.amount))} · ${escapeHtml(row.description)}\nCompte : ${escapeHtml(curDraft.accountName)} (${escapeHtml(row.category)})`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:cancel' }]] },
+                            true
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+
+                if (curFlow === 'todo') {
+                    const lid = String(curDraft.listId || 'default');
+                    if (lid === 'default') {
+                        await supabaseAdmin
+                            .from('todo_lists')
+                            .upsert({ id: 'default', name: 'To-Do', color: 'zinc', user_id: userId }, { onConflict: 'id', ignoreDuplicates: true });
+                    }
+                    const row = {
+                        id: Date.now(),
+                        user_id: userId,
+                        text: String(curDraft.text || 'Tâche'),
+                        completed: false,
+                        status: 'todo',
+                        priority: curDraft.priority || 'medium',
+                        deadline: curDraft.deadline || null,
+                        list_id: lid,
+                    };
+                    const { error: insErr } = await supabaseAdmin.from('todos').insert(row);
+                    if (insErr) {
+                        await reply(`Erreur lors de l’ajout : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, true);
+                    } else {
+                        await reply(
+                            `<b>Tâche ajoutée à To-Do</b>\n${escapeHtml(row.text)} (${escapeHtml(curDraft.listName || 'To-Do')})`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:cancel' }]] },
+                            true
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+
+                if (curFlow === 'note') {
+                    const isPinned = cbData === 'ok:savepin';
+                    const row = {
+                        id: Date.now(),
+                        user_id: userId,
+                        title: String(curDraft.title || 'Sans titre'),
+                        content: String(curDraft.content || ''),
+                        color: String(curDraft.color || 'bg-gray-100'),
+                        is_pinned: isPinned,
+                        created_at: new Date().toISOString(),
+                    };
+                    const { error: insErr } = await supabaseAdmin.from('notes').insert(row);
+                    if (insErr) {
+                        await reply(`Erreur lors de l’ajout : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, true);
+                    } else {
+                        await reply(
+                            `<b>Note enregistrée</b>${isPinned ? ' (épinglée)' : ''}\n${escapeHtml(row.title)}`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:cancel' }]] },
+                            true
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+
+                if (curFlow === 'event') {
+                    const startDt = localDateTimeToUTC(curDraft.dateISO, curDraft.timeHHMM || '09:00', tz);
+                    const durMs = (Number(curDraft.durationMin) || 60) * 60_000;
+                    const endDt = new Date(startDt.getTime() + durMs);
+                    const row = {
+                        id: Date.now(),
+                        user_id: userId,
+                        title: String(curDraft.title || 'Événement'),
+                        start_time: startDt.toISOString(),
+                        end_time: endDt.toISOString(),
+                        color: 'blue',
+                        is_all_day: Boolean(curDraft.isAllDay),
+                        status: 'accepted',
+                        organizer_email: userEmail || null,
+                    };
+                    const { error: insErr } = await supabaseAdmin.from('calendar_events').insert(row);
+                    if (insErr) {
+                        await reply(`Erreur lors de l’ajout : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, true);
+                    } else {
+                        await reply(
+                            `<b>Événement ajouté à l’Agenda</b>\n${escapeHtml(row.title)} · ${escapeHtml(curDraft.dateISO)} (${curDraft.isAllDay ? 'Journée entière' : escapeHtml(curDraft.timeHHMM)})`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:cancel' }]] },
+                            true
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+            }
+
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+
+        // B. TRAITEMENT D'UN MESSAGE TEXTE LIBRE / COMMANDE
+        const parsedIntent = parseNaturalBotInput(incomingText, todayISO, tomorrowISO);
+        if (parsedIntent.intent === 'cancel') {
+            await sendMenu('Action annulée. Choisissez une nouvelle action :');
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'menu') {
+            await sendMenu();
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'briefing') {
+            await runImmediateSummary('briefing');
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'habits') {
+            await runImmediateSummary('habits');
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'flow') {
+            if (parsedIntent.flow === 'expense' || parsedIntent.flow === 'income') {
+                await advanceTxFlow(parsedIntent.flow, parsedIntent.prefill, false);
+            } else if (parsedIntent.flow === 'todo') {
+                await advanceTodoFlow(parsedIntent.prefill, false);
+            } else if (parsedIntent.flow === 'note') {
+                await advanceNoteFlow(parsedIntent.prefill, false);
+            } else if (parsedIntent.flow === 'event') {
+                await advanceEventFlow(parsedIntent.prefill, false);
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+
+        // C. RÉPONSE À UNE QUESTION EN COURS DANS LA SESSION ACTIVE
+        const curFlow = existingSession?.flow || null;
+        const curStep = existingSession?.step || null;
+        const curDraft = (existingSession?.draft && typeof existingSession.draft === 'object') ? { ...existingSession.draft } : {};
+
+        if (curFlow && curStep && incomingText) {
+            if ((curFlow === 'expense' || curFlow === 'income') && curStep === 'amount') {
+                const amt = parseBotAmountInput(incomingText);
+                if (!amt) {
+                    await reply('Montant invalide. Exemple : <code>24,50</code>');
+                } else {
+                    curDraft.amount = amt;
+                    await advanceTxFlow(curFlow, curDraft, false);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if ((curFlow === 'expense' || curFlow === 'income') && curStep === 'desc') {
+                curDraft.description = incomingText.charAt(0).toUpperCase() + incomingText.slice(1);
+                await advanceTxFlow(curFlow, curDraft, false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if ((curFlow === 'expense' || curFlow === 'income') && curStep === 'category') {
+                const cats: string[] = Array.isArray(curDraft.categoryOptions) ? curDraft.categoryOptions : [];
+                const reRanked = suggestBotCategories(incomingText, cats, curFlow);
+                curDraft.categoryOptions = reRanked;
+                await sendCategoryPrompt(curFlow, curDraft, 0, false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'todo' && curStep === 'text') {
+                curDraft.text = incomingText.charAt(0).toUpperCase() + incomingText.slice(1);
+                await advanceTodoFlow(curDraft, false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (curFlow === 'todo' && curStep === 'deadline') {
+                const dt = parseBotDateInput(incomingText, todayISO, tomorrowISO);
+                if (!dt) {
+                    await reply('Date non reconnue. Utilisez les boutons ou écrivez par ex : <code>demain</code> ou <code>28/12</code>.');
+                } else {
+                    curDraft.deadline = dt;
+                    await advanceTodoFlow(curDraft, false);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'note' && curStep === 'title') {
+                curDraft.title = incomingText.charAt(0).toUpperCase() + incomingText.slice(1);
+                await advanceNoteFlow(curDraft, false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (curFlow === 'note' && curStep === 'content') {
+                curDraft.content = incomingText;
+                await advanceNoteFlow(curDraft, false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+
+            if (curFlow === 'event' && curStep === 'title') {
+                curDraft.title = incomingText.charAt(0).toUpperCase() + incomingText.slice(1);
+                await advanceEventFlow(curDraft, false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (curFlow === 'event' && curStep === 'date') {
+                const dt = parseBotDateInput(incomingText, todayISO, tomorrowISO);
+                if (!dt) {
+                    await reply('Date non reconnue. Tapez par exemple <code>aujourd’hui</code>, <code>demain</code> ou <code>28/12</code>.');
+                } else {
+                    curDraft.dateISO = dt;
+                    await advanceEventFlow(curDraft, false);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (curFlow === 'event' && curStep === 'time') {
+                const tm = parseBotTimeInput(incomingText);
+                if (!tm) {
+                    await reply('Heure non reconnue. Exemple : <code>14h30</code> ou <code>09:00</code>.');
+                } else {
+                    curDraft.isAllDay = false;
+                    curDraft.timeHHMM = tm;
+                    await advanceEventFlow(curDraft, false);
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+        }
+
+        // D. MESSAGE INCONNU HORS SESSION -> AFFICHER LE MENU GUIDÉ
+        await sendMenu(
+            '<b>Je n’ai pas compris votre demande.</b>\nChoisissez directement une action ci-dessous, ou écrivez par exemple :\n• <i>dépense 24,50 carrefour</i>\n• <i>tâche appeler client demain</i>\n• <i>note Idée produit</i>\n• <i>rdv dentiste demain 14h30</i>'
+        );
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+    }
+
     const mode = String(body?.mode || 'cron');
+
+    // -------------------------------------------------------------------------
+    // MODE 0B : CONFIGURATION DU WEBHOOK & MENU COMMANDES TELEGRAM (JWT requis)
+    // -------------------------------------------------------------------------
+    if (mode === 'setup_webhook') {
+        const authHeader = req.headers.get('Authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(JSON.stringify({ ok: false, error: 'Authentification requise.' }), { status: 401, headers: JSON_HEADERS });
+        }
+        const { data: authRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authRes?.user) {
+            return new Response(JSON.stringify({ ok: false, error: 'Session invalide.' }), { status: 401, headers: JSON_HEADERS });
+        }
+
+        const { error: sessErr } = await supabaseAdmin.from('telegram_bot_sessions').select('chat_id').limit(1);
+        if (sessErr) {
+            return new Response(
+                JSON.stringify({
+                    ok: false,
+                    error: 'Table `telegram_bot_sessions` manquante : exécutez d’abord le script SQL dans Supabase SQL Editor.',
+                }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        const webhookSecret = await deriveWebhookSecret(botToken, cronSecret || serviceRoleKey);
+        const webhookUrl = `${supabaseUrl.replace(/\/$/, '')}/functions/v1/telegram-dispatcher`;
+
+        const [whRes, cmdRes, meRes] = await Promise.all([
+            fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    url: webhookUrl,
+                    secret_token: webhookSecret,
+                    allowed_updates: ['message', 'callback_query'],
+                }),
+            }).then((r) => r.json()).catch(() => ({ ok: false, description: 'Erreur réseau setWebhook' })),
+            fetch(`https://api.telegram.org/bot${botToken}/setMyCommands`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    commands: [
+                        { command: 'menu', description: 'Afficher les boutons guidés' },
+                        { command: 'depense', description: 'Ajouter une dépense' },
+                        { command: 'revenu', description: 'Ajouter un revenu' },
+                        { command: 'todo', description: 'Ajouter une tâche To-Do' },
+                        { command: 'note', description: 'Ajouter une note' },
+                        { command: 'rdv', description: 'Ajouter un événement Agenda' },
+                        { command: 'briefing', description: 'Recevoir le briefing du jour' },
+                        { command: 'habitudes', description: 'Voir les habitudes du jour' },
+                        { command: 'annuler', description: 'Annuler l’action en cours' },
+                    ],
+                }),
+            }).then((r) => r.json()).catch(() => ({ ok: false })),
+            fetch(`https://api.telegram.org/bot${botToken}/getMe`).then((r) => r.json()).catch(() => ({ ok: false })),
+        ]);
+
+        if (!whRes?.ok) {
+            return new Response(
+                JSON.stringify({ ok: false, error: `Échec setWebhook Telegram : ${whRes?.description || 'Erreur inconnue'}` }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        const username = String(meRes?.result?.username || '').trim();
+        return new Response(
+            JSON.stringify({
+                ok: true,
+                username,
+                commandsSynced: Boolean(cmdRes?.ok),
+                message: 'Bot interactif connecté ! Envoyez /menu ou n’importe quel message sur Telegram.',
+            }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
 
     // -------------------------------------------------------------------------
     // MODE 0 : INFOS PUBLIQUES DU BOT (@username / lien t.me, JWT utilisateur requis)

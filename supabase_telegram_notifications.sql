@@ -28,6 +28,20 @@ CREATE INDEX IF NOT EXISTS idx_telegram_dispatch_log_sent_at
 
 ALTER TABLE public.telegram_dispatch_log ENABLE ROW LEVEL SECURITY;
 
+-- 1B. Table de session conversationnelle pour le bot interactif (/depense, /todo, /note, /rdv)
+CREATE TABLE IF NOT EXISTS public.telegram_bot_sessions (
+    chat_id text NOT NULL,
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    flow text,
+    step text,
+    draft jsonb NOT NULL DEFAULT '{}'::jsonb,
+    last_update_id bigint NOT NULL DEFAULT 0,
+    updated_at timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now()),
+    CONSTRAINT telegram_bot_sessions_pkey PRIMARY KEY (chat_id)
+);
+
+ALTER TABLE public.telegram_bot_sessions ENABLE ROW LEVEL SECURITY;
+
 -- 2. Extensions requises pour planifier les vérifications chaque minute
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 CREATE EXTENSION IF NOT EXISTS pg_net;
