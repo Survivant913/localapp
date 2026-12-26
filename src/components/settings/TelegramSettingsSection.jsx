@@ -18,6 +18,8 @@ import {
     Copy,
     Sun,
     Flame,
+    Wallet,
+    FolderKanban,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import {
@@ -39,6 +41,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
     const [testing, setTesting] = useState(false);
     const [testingBriefing, setTestingBriefing] = useState(false);
     const [testingHabitEvening, setTestingHabitEvening] = useState(false);
+    const [testingBudgetProjects, setTestingBudgetProjects] = useState(false);
     const [statusFeedback, setStatusFeedback] = useState(null); // { type: 'ok' | 'error', text: string }
     const [showTutorial, setShowTutorial] = useState(false);
     const [botInfo, setBotInfo] = useState(null);
@@ -205,6 +208,69 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
         }
     };
 
+    const toggleBudgetAlertOption = (key) => {
+        patchField({
+            budgetAlertOptions: {
+                ...cfg.budgetAlertOptions,
+                [key]: !cfg.budgetAlertOptions[key],
+            },
+        });
+    };
+
+    const handleTestBudgetProjects = async () => {
+        if (!isValidTelegramChatId(chatIdClean)) {
+            setStatusFeedback({
+                type: 'error',
+                text: 'Saisissez un Chat ID valide (un nombre, obtenu via @userinfobot) avant de vérifier Budget & Projets.',
+            });
+            return;
+        }
+        setTestingBudgetProjects(true);
+        setStatusFeedback(null);
+        try {
+            const cleanCfg = normalizeTelegramSettings({ telegram: { ...cfg, chatId: chatIdClean } });
+            await onSaveTelegram(cleanCfg);
+
+            const { data: fnData, error: fnError } = await supabase.functions.invoke('telegram-dispatcher', {
+                body: {
+                    mode: 'budget_projects_test',
+                    chatId: chatIdClean,
+                    timezone: cleanCfg.timezone,
+                    notifyBudget: cleanCfg.notifyBudget,
+                    budgetAlertOptions: cleanCfg.budgetAlertOptions,
+                    notifyProjects: cleanCfg.notifyProjects,
+                },
+            });
+
+            if (fnError) {
+                const rawMsg = String(fnError.message || fnError);
+                const friendly = /failed to send a request|non-2xx|404|not found/i.test(rawMsg)
+                    ? 'Fonction Edge `telegram-dispatcher` non à jour ou non joignable sur Supabase (re-déployez index.ts).'
+                    : rawMsg;
+                setStatusFeedback({ type: 'error', text: friendly });
+                return;
+            }
+            if (!fnData?.ok) {
+                setStatusFeedback({
+                    type: 'error',
+                    text: fnData?.error || 'Échec de l’envoi du contrôle Budget & Projets.',
+                });
+                return;
+            }
+            setStatusFeedback({
+                type: 'ok',
+                text: 'Contrôle Budget & Projets envoyé ! Vérifiez Telegram sur votre téléphone.',
+            });
+        } catch (err) {
+            setStatusFeedback({
+                type: 'error',
+                text: err?.message || 'Erreur inattendue lors du test Budget & Projets.',
+            });
+        } finally {
+            setTestingBudgetProjects(false);
+        }
+    };
+
     const handleSaveOnly = async () => {
         if (cfg.enabled && !isValidTelegramChatId(chatIdClean)) {
             setStatusFeedback({
@@ -312,6 +378,18 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
             label: 'Nouveaux messages',
             desc: 'Messages directs, groupes de discussion et chats Workspace',
             icon: MessageSquare,
+        },
+        {
+            key: 'notifyBudget',
+            label: 'Alertes Budget & Finance',
+            desc: 'Passages sous seuil de sécurité et échéances planifiées / récurrentes',
+            icon: Wallet,
+        },
+        {
+            key: 'notifyProjects',
+            label: 'Échéances Projets & Étapes',
+            desc: 'Projets et sous-étapes arrivant à échéance (J-1 / jour J)',
+            icon: FolderKanban,
         },
     ];
 
@@ -432,7 +510,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                     <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5 text-xs font-bold text-zinc-800 dark:text-zinc-100">
-                                <Calendar size={14} /> Échéances To-Do & Journées entières
+                                <Calendar size={14} /> Échéances (To-Do, Budget, Projets & Journées)
                             </span>
                             <span className="text-[10px] font-mono uppercase text-zinc-500">
                                 Multi-choix
@@ -681,6 +759,60 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             {testingHabitEvening ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
                             Tester le Rappel Habitudes
                         </button>
+                    </div>
+                </div>
+
+                {/* Alertes Budget & Projets */}
+                <div className="p-4 md:p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                            <Wallet size={16} className="text-emerald-500 shrink-0" />
+                            <div>
+                                <p className="text-sm font-bold text-zinc-900 dark:text-white">
+                                    Alertes Budget & Échéances Projets
+                                </p>
+                                <p className="text-xs text-zinc-500">
+                                    Détection automatique des comptes sous seuil de sécurité, opérations dues et étapes de projets.
+                                </p>
+                            </div>
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={handleTestBudgetProjects}
+                            disabled={testingBudgetProjects || !chatIdClean || chatIdInvalid}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-zinc-900 dark:text-white text-xs font-mono font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40"
+                        >
+                            {testingBudgetProjects ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                            Vérifier Budget & Projets
+                        </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        {[
+                            { key: 'safetyThreshold', label: 'Alerte passage sous seuil de sécurité' },
+                            { key: 'dueOperations', label: 'Opérations planifiées & récurrentes dues' },
+                        ].map((opt) => {
+                            const active = Boolean(cfg.budgetAlertOptions[opt.key]);
+                            return (
+                                <button
+                                    key={opt.key}
+                                    type="button"
+                                    onClick={() => toggleBudgetAlertOption(opt.key)}
+                                    disabled={!cfg.notifyBudget}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors disabled:opacity-40 ${
+                                        active
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                            : 'bg-white dark:bg-[#111113] text-zinc-500 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                    }`}
+                                >
+                                    {opt.label}
+                                </button>
+                            );
+                        })}
+                        <span className="text-[11px] font-mono text-zinc-500">
+                            Les échéances utilisent vos créneaux J-1 / jour J ci-dessus.
+                        </span>
                     </div>
                 </div>
 

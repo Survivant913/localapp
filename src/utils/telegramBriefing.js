@@ -12,7 +12,11 @@ import {
     normalizeEmail,
 } from './projectHelpers.js';
 import { filterAccessibleTodos, isTodoCompleted } from './todoAccess.js';
-import { normalizeHabitEveningReminder, normalizeMorningBriefing } from './telegramConfig.js';
+import {
+    normalizeBudgetAlertOptions,
+    normalizeHabitEveningReminder,
+    normalizeMorningBriefing,
+} from './telegramConfig.js';
 
 const escapeHtml = (value) =>
     String(value ?? '')
@@ -629,4 +633,267 @@ export function buildHabitEveningReminderMessage({
         message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
     }
     return { shouldSend, message, stats, todayISO };
+}
+
+/**
+ * Évalue les alertes Budget (passage sous seuil de sécurité, échéances planifiées/récurrentes)
+ * et les échéances Projets / Étapes avec isolation stricte des accès collaboratifs.
+ */
+export function evaluateBudgetAndProjectAlerts({
+    userId,
+    userEmail,
+    timezone = 'Europe/Paris',
+    now = new Date(),
+    notifyBudget = true,
+    budgetAlertOptions,
+    notifyProjects = true,
+    recurringMeta = {},
+    accounts = [],
+    accountShares = [],
+    transactions = [],
+    safetyBases = [],
+    scheduled = [],
+    recurring = [],
+    projects = [],
+    projectShares = [],
+}) {
+    const cleanEmail = normalizeEmail(userEmail);
+    const todayISO = getLocalParts(now, timezone).dateISO;
+    const tomorrowISO = addDaysISO(todayISO, 1);
+    const bOpts = normalizeBudgetAlertOptions(budgetAlertOptions);
+
+    const safetyBreaches = [];
+    const budgetDueToday = [];
+    const budgetDueTomorrow = [];
+    const projectDueToday = [];
+    const projectDueTomorrow = [];
+    const projectOverdue = [];
+
+    // 1. BUDGET
+    if (notifyBudget) {
+        const sharedAccIds = new Set(
+            (accountShares || [])
+                .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+                .map((s) => String(s.account_id))
+        );
+        const accessibleAccounts = (accounts || []).filter(
+            (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === String(userId) || sharedAccIds.has(String(a.id)))
+        );
+        const accById = new Map(accessibleAccounts.map((a) => [String(a.id), a]));
+
+        if (bOpts.safetyThreshold) {
+            const safetyByAcc = new Map();
+            for (const sb of safetyBases || []) {
+                if (!sb || (sb.user_id && String(sb.user_id) !== String(userId))) continue;
+                const val = Number(sb.amount) || 0;
+                if (val > 0) safetyByAcc.set(String(sb.account_id), val);
+            }
+
+            const normalizedTx = (transactions || [])
+                .filter((t) => accById.has(String(t.accountId || t.account_id)))
+                .map((t) => ({
+                    ...t,
+                    accountId: t.accountId || t.account_id,
+                    dateISO: resolveTxDateISO(t.date, timezone),
+                }))
+                .filter((t) => t.dateISO && t.dateISO <= todayISO);
+
+            for (const [accId, safetyAmount] of safetyByAcc.entries()) {
+                const acc = accById.get(accId);
+                if (!acc) continue;
+
+                const accTx = normalizedTx.filter((t) => String(t.accountId) === accId);
+                const balance = calculateAccountBalance(
+                    accTx.map((t) => ({ ...t, date: t.dateISO })),
+                    acc.id,
+                    todayISO
+                );
+                if (balance >= safetyAmount) continue;
+
+                let latestTx = null;
+                for (const t of accTx) {
+                    if (!latestTx) {
+                        latestTx = t;
+                    } else if (t.dateISO > latestTx.dateISO || (t.dateISO === latestTx.dateISO && Number(t.id || 0) > Number(latestTx.id || 0))) {
+                        latestTx = t;
+                    }
+                }
+                if (latestTx && latestTx.type === 'income') continue;
+
+                const deficit = Math.round((balance - safetyAmount) * 100) / 100;
+                safetyBreaches.push({
+                    accountId: accId,
+                    accountName: String(acc.name || 'Compte'),
+                    balance,
+                    safetyAmount,
+                    deficit,
+                    dispatchKey: `budget-safety:${accId}:${safetyAmount}:${latestTx?.id || '0'}`,
+                });
+            }
+        }
+
+        if (bOpts.dueOperations) {
+            for (const s of scheduled || []) {
+                const accId = String(s.accountId || s.account_id || '');
+                if (!accById.has(accId)) continue;
+                if (String(s.status || '').toLowerCase() === 'completed') continue;
+                const dISO = resolveTxDateISO(s.date, timezone);
+                if (!dISO) continue;
+                const item = {
+                    kind: 'scheduled',
+                    id: s.id,
+                    dateISO: dISO,
+                    amount: Number(s.amount) || 0,
+                    type: String(s.type || 'expense'),
+                    description: String(s.description || 'Opération planifiée'),
+                    accountName: String(accById.get(accId)?.name || 'Compte'),
+                };
+                if (dISO === todayISO) budgetDueToday.push(item);
+                else if (dISO === tomorrowISO) budgetDueTomorrow.push(item);
+            }
+
+            for (const r of recurring || []) {
+                const accId = String(r.accountId || r.account_id || '');
+                if (!accById.has(accId)) continue;
+                if (recurringMeta?.[r.id]?.paused) continue;
+                const dISO = resolveTxDateISO(r.next_due_date || r.nextDueDate, timezone);
+                if (!dISO) continue;
+                const endISO = r.end_date || r.endDate ? resolveTxDateISO(r.end_date || r.endDate, timezone) : '';
+                if (endISO && dISO > endISO) continue;
+                const item = {
+                    kind: 'recurring',
+                    id: r.id,
+                    dateISO: dISO,
+                    amount: Number(r.amount) || 0,
+                    type: String(r.type || 'expense'),
+                    description: String(r.description || 'Échéance récurrente'),
+                    accountName: String(accById.get(accId)?.name || 'Compte'),
+                };
+                if (dISO === todayISO) budgetDueToday.push(item);
+                else if (dISO === tomorrowISO) budgetDueTomorrow.push(item);
+            }
+        }
+    }
+
+    // 2. PROJETS & ÉTAPES
+    if (notifyProjects) {
+        for (const p of projects || []) {
+            if (!hasProjectAccess({ project: p, currentUserId: userId, currentEmail: cleanEmail, projectShares })) continue;
+            if (isProjectFinished(p)) continue;
+
+            const pTitle = String(p.title || 'Projet');
+            const progress = Number(p.progress) || 0;
+
+            if (p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline).trim())) {
+                const dISO = String(p.deadline).trim().slice(0, 10);
+                if (dISO < todayISO) {
+                    const meta = getDeadlineMeta(dISO, p.status, todayISO);
+                    projectOverdue.push({ kind: 'project', projectId: p.id, title: pTitle, progress, dateISO: dISO, label: meta.label });
+                } else if (dISO === todayISO) {
+                    projectDueToday.push({ kind: 'project', projectId: p.id, title: pTitle, progress, dateISO: dISO });
+                } else if (dISO === tomorrowISO) {
+                    projectDueTomorrow.push({ kind: 'project', projectId: p.id, title: pTitle, progress, dateISO: dISO });
+                }
+            }
+
+            const steps = flattenProjectSteps(extractObjectiveItems(p.objectives || []));
+            const stepsToday = [];
+            const stepsTomorrow = [];
+            for (const s of steps) {
+                if (s.completed || !s.dueDate || !/^\d{4}-\d{2}-\d{2}/.test(String(s.dueDate).trim())) continue;
+                const dISO = String(s.dueDate).trim().slice(0, 10);
+                if (dISO === todayISO) stepsToday.push(s.displayText);
+                else if (dISO === tomorrowISO) stepsTomorrow.push(s.displayText);
+                else if (dISO < todayISO) {
+                    const meta = getDeadlineMeta(dISO, '', todayISO);
+                    projectOverdue.push({ kind: 'step', projectId: p.id, title: `${pTitle} › ${s.displayText}`, dateISO: dISO, label: meta.label });
+                }
+            }
+
+            if (stepsToday.length > 0) {
+                projectDueToday.push({ kind: 'steps', projectId: p.id, title: pTitle, stepNames: stepsToday, dateISO: todayISO });
+            }
+            if (stepsTomorrow.length > 0) {
+                projectDueTomorrow.push({ kind: 'steps', projectId: p.id, title: pTitle, stepNames: stepsTomorrow, dateISO: tomorrowISO });
+            }
+        }
+    }
+
+    return {
+        todayISO,
+        tomorrowISO,
+        safetyBreaches,
+        budgetDueToday,
+        budgetDueTomorrow,
+        projectDueToday,
+        projectDueTomorrow,
+        projectOverdue,
+    };
+}
+
+/**
+ * Formate un aperçu en direct des alertes Budget & Projets pour le bouton Test Paramètres.
+ */
+export function buildBudgetAndProjectsSummaryHtml(evalResult) {
+    const {
+        todayISO,
+        safetyBreaches,
+        budgetDueToday,
+        budgetDueTomorrow,
+        projectDueToday,
+        projectDueTomorrow,
+        projectOverdue,
+    } = evalResult;
+
+    const blocks = [`<b>CONTRÔLE BUDGET & PROJETS — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+
+    const bLines = ['<b>BUDGET & SÉCURITÉ</b>'];
+    if (safetyBreaches.length === 0) {
+        bLines.push('• Tous vos comptes surveillés sont au-dessus de leur seuil de sécurité.');
+    } else {
+        for (const sb of safetyBreaches) {
+            bLines.push(
+                `• <b>[Sous seuil]</b> ${escapeHtml(sb.accountName)} : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b> (seuil ${escapeHtml(formatEuroSigned(sb.safetyAmount))})`
+            );
+        }
+    }
+
+    const totalBudgetOps = budgetDueToday.length + budgetDueTomorrow.length;
+    if (totalBudgetOps === 0) {
+        bLines.push('• Aucune opération planifiée ou récurrente due aujourd’hui ou demain.');
+    } else {
+        for (const op of budgetDueToday.slice(0, 5)) {
+            const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
+            bLines.push(`• <b>[Aujourd’hui]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
+        }
+        for (const op of budgetDueTomorrow.slice(0, 5)) {
+            const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
+            bLines.push(`• <b>[Demain]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
+        }
+    }
+    blocks.push(bLines.join('\n'));
+
+    const pLines = ['<b>PROJETS & ÉTAPES</b>'];
+    if (projectOverdue.length === 0 && projectDueToday.length === 0 && projectDueTomorrow.length === 0) {
+        pLines.push('• Aucune échéance projet en retard, aujourd’hui ou demain.');
+    } else {
+        for (const o of projectOverdue.slice(0, 4)) {
+            pLines.push(`• <b>[${escapeHtml(o.label)}]</b> ${escapeHtml(o.title)}`);
+        }
+        for (const p of projectDueToday.slice(0, 4)) {
+            const desc = p.kind === 'steps' ? `${p.title} (${p.stepNames.length} étape(s) : ${p.stepNames.slice(0, 2).join(', ')})` : `${p.title} (${p.progress}%)`;
+            pLines.push(`• <b>[Aujourd’hui]</b> ${escapeHtml(desc)}`);
+        }
+        for (const p of projectDueTomorrow.slice(0, 4)) {
+            const desc = p.kind === 'steps' ? `${p.title} (${p.stepNames.length} étape(s) : ${p.stepNames.slice(0, 2).join(', ')})` : `${p.title} (${p.progress}%)`;
+            pLines.push(`• <b>[Demain]</b> ${escapeHtml(desc)}`);
+        }
+    }
+    blocks.push(pLines.join('\n'));
+
+    let msg = blocks.join('\n\n');
+    if (msg.length > 3950) {
+        msg = `${msg.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
+    }
+    return msg;
 }

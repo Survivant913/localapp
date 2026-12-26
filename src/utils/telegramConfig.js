@@ -78,6 +78,11 @@ export const DEFAULT_HABIT_EVENING_REMINDER = {
     includeStreakRisk: true,
 };
 
+export const DEFAULT_BUDGET_ALERT_OPTIONS = {
+    safetyThreshold: true,
+    dueOperations: true,
+};
+
 export const DEFAULT_TELEGRAM_SETTINGS = {
     enabled: false,
     chatId: '',
@@ -89,6 +94,9 @@ export const DEFAULT_TELEGRAM_SETTINGS = {
     notifyTodos: true,
     notifyInvites: true,
     notifyMessages: true,
+    notifyBudget: true,
+    notifyProjects: true,
+    budgetAlertOptions: { ...DEFAULT_BUDGET_ALERT_OPTIONS },
     morningBriefing: { ...DEFAULT_MORNING_BRIEFING, sections: { ...DEFAULT_MORNING_BRIEFING.sections } },
     habitEveningReminder: { ...DEFAULT_HABIT_EVENING_REMINDER },
     timezone: 'Europe/Paris',
@@ -186,6 +194,14 @@ export function normalizeHabitEveningReminder(raw) {
     };
 }
 
+export function normalizeBudgetAlertOptions(raw) {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    return {
+        safetyThreshold: obj.safetyThreshold !== undefined ? Boolean(obj.safetyThreshold) : DEFAULT_BUDGET_ALERT_OPTIONS.safetyThreshold,
+        dueOperations: obj.dueOperations !== undefined ? Boolean(obj.dueOperations) : DEFAULT_BUDGET_ALERT_OPTIONS.dueOperations,
+    };
+}
+
 export function formatLeadOffsetLabel(offsetMin) {
     const match = TELEGRAM_LEAD_OPTIONS.find((o) => o.value === offsetMin);
     if (match) return match.shortLabel;
@@ -215,6 +231,9 @@ export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null
             'deadlineReminders' in settings ||
             'morningBriefing' in settings ||
             'habitEveningReminder' in settings ||
+            'budgetAlertOptions' in settings ||
+            'notifyBudget' in settings ||
+            'notifyProjects' in settings ||
             'notifyEvents' in settings
         )
             ? settings
@@ -236,6 +255,9 @@ export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null
         notifyTodos: raw.notifyTodos !== undefined ? Boolean(raw.notifyTodos) : DEFAULT_TELEGRAM_SETTINGS.notifyTodos,
         notifyInvites: raw.notifyInvites !== undefined ? Boolean(raw.notifyInvites) : DEFAULT_TELEGRAM_SETTINGS.notifyInvites,
         notifyMessages: raw.notifyMessages !== undefined ? Boolean(raw.notifyMessages) : DEFAULT_TELEGRAM_SETTINGS.notifyMessages,
+        notifyBudget: raw.notifyBudget !== undefined ? Boolean(raw.notifyBudget) : DEFAULT_TELEGRAM_SETTINGS.notifyBudget,
+        notifyProjects: raw.notifyProjects !== undefined ? Boolean(raw.notifyProjects) : DEFAULT_TELEGRAM_SETTINGS.notifyProjects,
+        budgetAlertOptions: normalizeBudgetAlertOptions(raw.budgetAlertOptions),
         morningBriefing: normalizeMorningBriefing(raw.morningBriefing),
         habitEveningReminder: normalizeHabitEveningReminder(raw.habitEveningReminder),
         timezone,
@@ -247,6 +269,7 @@ export function mergeTelegramIntoSettings(baseSettings = {}, telegramPatch = {})
     const mergedRaw = {
         ...current,
         ...telegramPatch,
+        ...(telegramPatch.budgetAlertOptions ? { budgetAlertOptions: normalizeBudgetAlertOptions(telegramPatch.budgetAlertOptions) } : {}),
         ...(telegramPatch.morningBriefing ? { morningBriefing: normalizeMorningBriefing(telegramPatch.morningBriefing) } : {}),
         ...(telegramPatch.habitEveningReminder ? { habitEveningReminder: normalizeHabitEveningReminder(telegramPatch.habitEveningReminder) } : {}),
     };
