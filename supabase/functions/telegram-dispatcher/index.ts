@@ -283,7 +283,22 @@ const evaluateHabitCycleBriefing = (habit: any, doneSet: Set<string>, targetISO:
             else if (isScheduled) status = ds < realTodayISO ? 'missed' : (ds === realTodayISO ? 'due' : 'upcoming');
             days.push({ dateStr: ds, isActiveDay: active, isScheduled, isDone, isCatchupSlot: false, status });
         }
-        return { cycleDays, cycleStart, cycleEnd, catchup: false, catchupPendingCount: 0, weekDays: days };
+        const targetCount = days.filter((d) => d.isScheduled || d.isDone).length;
+        const rawDoneCount = days.filter((d) => d.isDone).length;
+        const missedCount = days.filter((d) => d.status === 'missed').length;
+        return {
+            cycleDays,
+            cycleStart,
+            cycleEnd,
+            effectiveStart,
+            scheduledDays,
+            catchup: false,
+            targetCount,
+            rawDoneCount,
+            missedCount,
+            catchupPendingCount: 0,
+            weekDays: days,
+        };
     }
 
     let backlog = 0;
@@ -328,6 +343,7 @@ const evaluateHabitCycleBriefing = (habit: any, doneSet: Set<string>, targetISO:
         days.push({ dateStr: ds, isActiveDay: active, isScheduled, isDone, isCatchupSlot, status });
     }
 
+    const unrecoverableMissedCount = Math.max(0, backlog);
     const laterComp = days.filter((d) => d.isDone && !d.isScheduled).length;
     let avail = laterComp;
     for (const d of days) {
@@ -339,8 +355,214 @@ const evaluateHabitCycleBriefing = (habit: any, doneSet: Set<string>, targetISO:
             avail--;
         }
     }
+    const targetCount = days.filter((d) => d.isScheduled).length;
+    const rawDoneCount = days.filter((d) => d.isDone).length;
     const catchupPendingCount = days.filter((d) => d.isCatchupSlot && !d.isDone && d.dateStr >= realTodayISO).length;
-    return { cycleDays, cycleStart, cycleEnd, catchup: true, catchupPendingCount, weekDays: days };
+    return {
+        cycleDays,
+        cycleStart,
+        cycleEnd,
+        effectiveStart,
+        scheduledDays,
+        catchup: true,
+        targetCount,
+        rawDoneCount,
+        missedCount: unrecoverableMissedCount,
+        catchupPendingCount,
+        weekDays: days,
+    };
+};
+
+const normalizeHabitEveningReminder = (raw: any) => {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    return {
+        enabled: Boolean(obj.enabled),
+        time: normalizeTimeHHMM(obj.time, '20:30'),
+        onlyIfPending: obj.onlyIfPending !== undefined ? Boolean(obj.onlyIfPending) : true,
+        includeCatchup: obj.includeCatchup !== undefined ? Boolean(obj.includeCatchup) : true,
+        includeStreakRisk: obj.includeStreakRisk !== undefined ? Boolean(obj.includeStreakRisk) : true,
+    };
+};
+
+const countTrailingCompletedBeforeMissBriefing = (weekDays: any[], todayISO: string, effectiveStart: string): number => {
+    let partial = 0;
+    for (let i = weekDays.length - 1; i >= 0; i--) {
+        const wd = weekDays[i];
+        if (wd.dateStr > todayISO) continue;
+        if (effectiveStart && wd.dateStr < effectiveStart) break;
+        if (wd.isDone) partial++;
+        else if (wd.status === 'deferred' || wd.status === 'missed') break;
+    }
+    return partial;
+};
+
+const calculateHabitStreakBriefing = (habit: any, doneSet: Set<string>, todayISO: string, globalStartDate: string): number => {
+    if (doneSet.size === 0) return 0;
+    const curEval = evaluateHabitCycleBriefing(habit, doneSet, todayISO, todayISO, globalStartDate);
+    const effectiveStart = curEval.effectiveStart;
+    if (effectiveStart && todayISO < effectiveStart) return 0;
+
+    if (curEval.catchup) {
+        if (curEval.missedCount > 0) {
+            return countTrailingCompletedBeforeMissBriefing(curEval.weekDays, todayISO, effectiveStart);
+        }
+        let streak = curEval.rawDoneCount;
+        for (let c = 1; c <= 52; c++) {
+            const prevRefISO = addDaysISO(curEval.cycleStart, -((c - 1) * curEval.cycleDays + 1));
+            if (effectiveStart && prevRefISO < effectiveStart) break;
+            const ev = evaluateHabitCycleBriefing(habit, doneSet, prevRefISO, todayISO, globalStartDate);
+            if (ev.targetCount === 0 && ev.rawDoneCount === 0) break;
+            if (ev.missedCount === 0) {
+                streak += ev.rawDoneCount;
+            } else {
+                streak += countTrailingCompletedBeforeMissBriefing(ev.weekDays, todayISO, effectiveStart);
+                break;
+            }
+        }
+        return streak;
+    }
+
+    let streak = doneSet.has(todayISO) ? 1 : 0;
+    for (let i = 1; i <= 365; i++) {
+        const checkISO = addDaysISO(todayISO, -i);
+        if (effectiveStart && checkISO < effectiveStart) break;
+        const dayIdx = new Date(`${checkISO}T12:00:00Z`).getUTCDay();
+        if (doneSet.has(checkISO)) streak++;
+        else if (curEval.scheduledDays.includes(dayIdx)) break;
+    }
+    return streak;
+};
+
+const buildHabitEveningReminderHtml = (params: {
+    userId: string;
+    timezone: string;
+    now: Date;
+    eveningConfig: any;
+    globalHabitStartDate: string;
+    habits: any[];
+    habitLogs: any[];
+}) => {
+    const { userId, timezone, now, eveningConfig, globalHabitStartDate, habits, habitLogs } = params;
+    const cfg = normalizeHabitEveningReminder(eveningConfig);
+    const todayISO = getLocalDateAndMinutes(now, timezone).dateISO;
+
+    const userHabits = (habits || []).filter(
+        (h) => h && !h.is_archived && (!h.user_id || String(h.user_id) === userId)
+    );
+    const logsByHabit = new Map<string, Set<string>>();
+    for (const l of habitLogs || []) {
+        if (!l || l.completed === false) continue;
+        if (l.user_id && String(l.user_id) !== userId) continue;
+        const dISO = resolveDateISOInTZ(l.date, timezone);
+        if (!dISO) continue;
+        const hk = String(l.habit_id);
+        if (!logsByHabit.has(hk)) logsByHabit.set(hk, new Set());
+        logsByHabit.get(hk)!.add(dISO);
+    }
+
+    const pendingDue: Array<{ name: string; streak: number; cycleDays: number; breaksTonight: boolean }> = [];
+    const pendingCatchup: Array<{ name: string; streak: number; cycleDays: number; isLastCycleDay: boolean }> = [];
+    let doneTodayCount = 0;
+    let totalDueTodayCount = 0;
+
+    for (const h of userHabits) {
+        const doneSet = logsByHabit.get(String(h.id)) || new Set<string>();
+        if (Array.isArray(h.history)) {
+            for (const item of h.history) {
+                const ds = resolveDateISOInTZ(item, timezone);
+                if (ds) doneSet.add(ds);
+            }
+        }
+
+        const ev = evaluateHabitCycleBriefing(h, doneSet, todayISO, todayISO, globalHabitStartDate);
+        const wdToday = ev.weekDays.find((d) => d.dateStr === todayISO);
+        if (!wdToday || !wdToday.isActiveDay) continue;
+
+        if (wdToday.isDone) {
+            doneTodayCount += 1;
+            if (wdToday.isScheduled || wdToday.isCatchupSlot) totalDueTodayCount += 1;
+            continue;
+        }
+
+        const isDue = wdToday.status === 'due';
+        const isCatchup = wdToday.status === 'catchup';
+        if (!isDue && !isCatchup) continue;
+        totalDueTodayCount += 1;
+
+        const streak = calculateHabitStreakBriefing(h, doneSet, todayISO, globalHabitStartDate);
+        const isLastCycleDay = todayISO === ev.cycleEnd;
+        const hasLaterCatchup = ev.catchup && ev.weekDays.some((d) => d.dateStr > todayISO && !d.isScheduled && !d.isDone);
+        const breaksTonight = streak > 0 && (!ev.catchup || isLastCycleDay || !hasLaterCatchup);
+
+        if (isDue) {
+            pendingDue.push({ name: String(h.name || 'Habitude'), streak, cycleDays: ev.cycleDays, breaksTonight });
+        } else {
+            pendingCatchup.push({ name: String(h.name || 'Habitude'), streak, cycleDays: ev.cycleDays, isLastCycleDay });
+        }
+    }
+
+    const activeCatchups = cfg.includeCatchup ? pendingCatchup : [];
+    const totalPending = pendingDue.length + activeCatchups.length;
+    const shouldSend = totalPending > 0 || !cfg.onlyIfPending;
+    const headerDate = formatFrDayHeader(todayISO);
+
+    if (userHabits.length === 0) {
+        return {
+            shouldSend: !cfg.onlyIfPending,
+            message: `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n• Aucune habitude active configurée.`,
+        };
+    }
+
+    if (totalPending === 0) {
+        return {
+            shouldSend,
+            message:
+                `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n` +
+                `• Toutes les habitudes prévues aujourd’hui sont validées (<b>${doneTodayCount}/${totalDueTodayCount}</b>).\n` +
+                `• Aucune série en danger ce soir.`,
+        };
+    }
+
+    const lines = [
+        `<b>RAPPEL HABITUDES — ${escapeHtml(headerDate)} (${escapeHtml(cfg.time)})</b>`,
+        '',
+        `• Progression du jour : <b>${doneTodayCount}/${totalDueTodayCount}</b> validée(s)`,
+        `• Restantes ce soir : <b>${totalPending}</b>`,
+    ];
+
+    if (pendingDue.length > 0) {
+        lines.push('', `<b>À VALIDER AVANT MINUIT (${pendingDue.length})</b>`);
+        for (const item of pendingDue.slice(0, 8)) {
+            let meta = '';
+            if (cfg.includeStreakRisk && item.streak > 0) {
+                meta = item.breaksTonight
+                    ? ` — série en cours : <b>${item.streak}</b> <i>(risque de casse)</i>`
+                    : ` — série : <b>${item.streak}</b> <i>(rattrapable cycle ${item.cycleDays} j)</i>`;
+            }
+            lines.push(`• <b>${escapeHtml(item.name)}</b>${meta}`);
+        }
+        if (pendingDue.length > 8) {
+            lines.push(`• <i>+ ${pendingDue.length - 8} autre(s) habitude(s)</i>`);
+        }
+    }
+
+    if (activeCatchups.length > 0) {
+        lines.push('', `<b>RATTRAPAGE DISPONIBLE AUJOURD’HUI (${activeCatchups.length})</b>`);
+        for (const item of activeCatchups.slice(0, 6)) {
+            const streakPart = cfg.includeStreakRisk && item.streak > 0 ? ` · série : <b>${item.streak}</b>` : '';
+            const urgencyPart = item.isLastCycleDay ? ' — <i>dernier jour du cycle !</i>' : ` — cycle ${item.cycleDays} j`;
+            lines.push(`• <b>${escapeHtml(item.name)}</b>${urgencyPart}${streakPart}`);
+        }
+        if (activeCatchups.length > 6) {
+            lines.push(`• <i>+ ${activeCatchups.length - 6} autre(s) rattrapage(s)</i>`);
+        }
+    }
+
+    let message = lines.join('\n');
+    if (message.length > 3950) {
+        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
+    }
+    return { shouldSend, message };
 };
 
 const flattenIncompleteProjectSteps = (objectives: any[]) => {
@@ -1049,6 +1271,78 @@ Deno.serve(async (req: Request) => {
     }
 
     // -------------------------------------------------------------------------
+    // MODE 1C : TEST RAPPEL HABITUDES FIN DE JOURNÉE (JWT utilisateur requis)
+    // -------------------------------------------------------------------------
+    if (mode === 'habit_evening_test') {
+        const authHeader = req.headers.get('Authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Authentification requise.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const { data: authRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authRes?.user) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Session expirée ou invalide.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const user = authRes.user;
+        const { data: prof } = await supabaseAdmin
+            .from('profiles')
+            .select('settings')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        const profSettings = (prof?.settings as Record<string, any> | null) || {};
+        const tgCfg = profSettings.telegram || {};
+        const targetChatId = String(body?.chatId ?? tgCfg.chatId ?? '').trim();
+        const tz = safeTimezone(body?.timezone ?? tgCfg.timezone);
+        const eveningCfg = normalizeHabitEveningReminder(body?.habitEveningConfig ?? tgCfg.habitEveningReminder);
+
+        if (!isValidChatId(targetChatId)) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Chat ID Telegram invalide (format numérique attendu).' }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        const nowTest = new Date();
+        const min366dDate = new Date(nowTest.getTime() - 366 * 24 * 3600_000).toISOString().slice(0, 10);
+        const [habRes, habLogRes] = await Promise.all([
+            supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week').eq('user_id', user.id),
+            supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', user.id).gte('date', min366dDate),
+        ]);
+
+        const built = buildHabitEveningReminderHtml({
+            userId: String(user.id),
+            timezone: tz,
+            now: nowTest,
+            eveningConfig: eveningCfg,
+            globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+            habits: habRes.data || [],
+            habitLogs: habLogRes.data || [],
+        });
+
+        const tgRes = await sendTelegramMessage(botToken, targetChatId, built.message);
+        if (!tgRes.ok) {
+            return new Response(
+                JSON.stringify({ ok: false, error: tgRes.description }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        return new Response(
+            JSON.stringify({ ok: true, message: 'Rappel Habitudes envoyé sur Telegram.' }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // MODE 2 : CRON AUTOMATIQUE (x-cron-secret requis)
     // -------------------------------------------------------------------------
     const providedCronSecret = String(req.headers.get('x-cron-secret') || '').trim();
@@ -1113,6 +1407,7 @@ Deno.serve(async (req: Request) => {
     const users = enabledProfiles.map((p: any) => {
         const tg = p.settings.telegram;
         const morningBriefing = normalizeMorningBriefing(tg.morningBriefing);
+        const habitEveningReminder = normalizeHabitEveningReminder(tg.habitEveningReminder);
         return {
             id: String(p.id),
             email: userEmailById.get(String(p.id)) || '',
@@ -1125,6 +1420,7 @@ Deno.serve(async (req: Request) => {
             notifyInvites: tg.notifyInvites !== false,
             notifyMessages: tg.notifyMessages !== false,
             morningBriefing,
+            habitEveningReminder,
             globalHabitStartDate: String(p.settings?.habitTrackerStartDate || ''),
             timezone: safeTimezone(tg.timezone),
         };
@@ -1142,6 +1438,15 @@ Deno.serve(async (req: Request) => {
         const targetEnd = Math.min(1439, targetMin + 15);
         return tzLoc.minutesOfDay >= targetMin && tzLoc.minutesOfDay <= targetEnd;
     });
+    const needHabitEvening = users.some((u) => {
+        if (!u.habitEveningReminder.enabled) return false;
+        const tzLoc = getLocalDateAndMinutes(now, u.timezone);
+        const targetMin = parseMorningMinutes(u.habitEveningReminder.time);
+        const targetEnd = Math.min(1439, targetMin + 15);
+        return tzLoc.minutesOfDay >= targetMin && tzLoc.minutesOfDay <= targetEnd;
+    });
+    const isoMinus366dDate = new Date(nowMs - 366 * 24 * 3600_000).toISOString().slice(0, 10);
+    const needHabitsData = needBriefing || needHabitEvening;
     const needEvents = needBriefing || users.some((u) => u.notifyEvents || u.notifyInvites);
     const needTodos = needBriefing || users.some((u) => u.notifyTodos || u.notifyInvites);
     const needInvites = users.some((u) => u.notifyInvites);
@@ -1317,11 +1622,11 @@ Deno.serve(async (req: Request) => {
         needBriefing
             ? supabaseAdmin.from('recurring').select('id, account_id, next_due_date, end_date')
             : Promise.resolve({ data: [] }),
-        needBriefing
+        needHabitsData
             ? supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week')
             : Promise.resolve({ data: [] }),
-        needBriefing
-            ? supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').gte('date', isoMinus30dDate)
+        needHabitsData
+            ? supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').gte('date', needHabitEvening ? isoMinus366dDate : isoMinus30dDate)
             : Promise.resolve({ data: [] }),
     ]);
 
@@ -1811,6 +2116,29 @@ Deno.serve(async (req: Request) => {
                         habitLogs: habitLogsRes.data || [],
                     });
                     await claimAndSend(user.id, user.chatId, key, htmlMsg);
+                }
+            }
+        }
+
+        // F. RAPPEL HABITUDES FIN DE JOURNÉE (cron)
+        if (user.habitEveningReminder.enabled) {
+            const targetMin = parseMorningMinutes(user.habitEveningReminder.time);
+            const targetEnd = Math.min(1439, targetMin + 15);
+            if (localNow.minutesOfDay >= targetMin && localNow.minutesOfDay <= targetEnd) {
+                const key = `habit-evening:${localNow.dateISO}:${user.habitEveningReminder.time}`;
+                if (!sentKeysSet.has(`${user.id}::${key}`)) {
+                    const built = buildHabitEveningReminderHtml({
+                        userId: user.id,
+                        timezone: user.timezone,
+                        now,
+                        eveningConfig: user.habitEveningReminder,
+                        globalHabitStartDate: user.globalHabitStartDate,
+                        habits: habitsRes.data || [],
+                        habitLogs: habitLogsRes.data || [],
+                    });
+                    if (built.shouldSend) {
+                        await claimAndSend(user.id, user.chatId, key, built.message);
+                    }
                 }
             }
         }

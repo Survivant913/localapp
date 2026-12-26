@@ -2,7 +2,7 @@
 // Réutilise exactement la logique Finance, Agenda, To-Do, Projets et Habitudes.
 
 import { calculateAccountBalance, toISODate } from './budgetEngine.js';
-import { addDaysISO, evaluateHabitWeek } from './habitEngine.js';
+import { addDaysISO, calculateHabitStreak, evaluateHabitWeek } from './habitEngine.js';
 import {
     extractObjectiveItems,
     flattenProjectSteps,
@@ -12,7 +12,7 @@ import {
     normalizeEmail,
 } from './projectHelpers.js';
 import { filterAccessibleTodos, isTodoCompleted } from './todoAccess.js';
-import { normalizeMorningBriefing } from './telegramConfig.js';
+import { normalizeHabitEveningReminder, normalizeMorningBriefing } from './telegramConfig.js';
 
 const escapeHtml = (value) =>
     String(value ?? '')
@@ -480,4 +480,153 @@ export function buildMorningBriefingMessage({
         message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
     }
     return { message, stats, todayISO, yesterdayISO };
+}
+
+/**
+ * Construit le rappel Habitudes de fin de journée avec séries en cours,
+ * risque de casse et créneaux de rattrapage actifs.
+ */
+export function buildHabitEveningReminderMessage({
+    userId,
+    timezone = 'Europe/Paris',
+    now = new Date(),
+    eveningConfig,
+    globalHabitStartDate = '',
+    habits = [],
+    habitLogs = [],
+}) {
+    const cfg = normalizeHabitEveningReminder(eveningConfig);
+    const todayISO = getLocalParts(now, timezone).dateISO;
+    const todayRef = new Date(`${todayISO}T12:00:00`);
+
+    const userHabits = (habits || []).filter(
+        (h) => h && !h.is_archived && (!h.user_id || String(h.user_id) === String(userId))
+    );
+    const userLogs = (habitLogs || []).filter(
+        (l) => l && l.completed !== false && (!l.user_id || String(l.user_id) === String(userId))
+    );
+
+    const pendingDue = [];
+    const pendingCatchup = [];
+    let doneTodayCount = 0;
+    let totalDueTodayCount = 0;
+
+    for (const h of userHabits) {
+        const ev = evaluateHabitWeek(h, userLogs, todayRef, todayRef, { globalStartDate: globalHabitStartDate });
+        const wdToday = ev.weekDays.find((d) => d.dateStr === todayISO);
+        if (!wdToday || !wdToday.isActiveDay) continue;
+
+        const isDue = wdToday.status === 'due';
+        const isCatchup = wdToday.status === 'catchup';
+        const isDone = Boolean(wdToday.isDone);
+
+        if (isDone) {
+            doneTodayCount += 1;
+            if (wdToday.isScheduled || wdToday.isCatchupSlot) totalDueTodayCount += 1;
+            continue;
+        }
+
+        if (!isDue && !isCatchup) continue;
+        totalDueTodayCount += 1;
+
+        const streak = calculateHabitStreak(h, userLogs, todayRef, { globalStartDate: globalHabitStartDate });
+        const isLastCycleDay = todayISO === ev.cycleEnd;
+        const hasRemainingCatchupSlotsLater = ev.catchup && ev.weekDays.some(
+            (d) => d.dateStr > todayISO && !d.isScheduled && !d.isDone
+        );
+        const breaksTonight = streak > 0 && (!ev.catchup || isLastCycleDay || !hasRemainingCatchupSlotsLater);
+
+        if (isDue) {
+            pendingDue.push({
+                name: String(h.name || 'Habitude'),
+                streak,
+                catchup: ev.catchup,
+                cycleDays: ev.cycleDays,
+                breaksTonight,
+            });
+        } else if (isCatchup) {
+            pendingCatchup.push({
+                name: String(h.name || 'Habitude'),
+                streak,
+                cycleDays: ev.cycleDays,
+                isLastCycleDay,
+            });
+        }
+    }
+
+    const activeCatchups = cfg.includeCatchup ? pendingCatchup : [];
+    const totalPending = pendingDue.length + activeCatchups.length;
+    const shouldSend = totalPending > 0 || !cfg.onlyIfPending;
+
+    const headerDate = formatFrDayHeader(todayISO);
+    const stats = {
+        totalActiveHabits: userHabits.length,
+        doneTodayCount,
+        totalDueTodayCount,
+        pendingDueCount: pendingDue.length,
+        pendingCatchupCount: activeCatchups.length,
+        totalPending,
+    };
+
+    if (userHabits.length === 0) {
+        return {
+            shouldSend: !cfg.onlyIfPending,
+            message: `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n• Aucune habitude active configurée.`,
+            stats,
+            todayISO,
+        };
+    }
+
+    if (totalPending === 0) {
+        return {
+            shouldSend,
+            message:
+                `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n` +
+                `• Toutes les habitudes prévues aujourd’hui sont validées (<b>${doneTodayCount}/${totalDueTodayCount}</b>).\n` +
+                `• Aucune série en danger ce soir.`,
+            stats,
+            todayISO,
+        };
+    }
+
+    const lines = [
+        `<b>RAPPEL HABITUDES — ${escapeHtml(headerDate)} (${escapeHtml(cfg.time)})</b>`,
+        '',
+        `• Progression du jour : <b>${doneTodayCount}/${totalDueTodayCount}</b> validée(s)`,
+        `• Restantes ce soir : <b>${totalPending}</b>`,
+    ];
+
+    if (pendingDue.length > 0) {
+        lines.push('', `<b>À VALIDER AVANT MINUIT (${pendingDue.length})</b>`);
+        for (const item of pendingDue.slice(0, 8)) {
+            let meta = '';
+            if (cfg.includeStreakRisk && item.streak > 0) {
+                meta = item.breaksTonight
+                    ? ` — série en cours : <b>${item.streak}</b> <i>(risque de casse)</i>`
+                    : ` — série : <b>${item.streak}</b> <i>(rattrapable cycle ${item.cycleDays} j)</i>`;
+            }
+            lines.push(`• <b>${escapeHtml(item.name)}</b>${meta}`);
+        }
+        if (pendingDue.length > 8) {
+            lines.push(`• <i>+ ${pendingDue.length - 8} autre(s) habitude(s)</i>`);
+        }
+    }
+
+    if (activeCatchups.length > 0) {
+        lines.push('', `<b>RATTRAPAGE DISPONIBLE AUJOURD’HUI (${activeCatchups.length})</b>`);
+        for (const item of activeCatchups.slice(0, 6)) {
+            const streakPart = cfg.includeStreakRisk && item.streak > 0 ? ` · série : <b>${item.streak}</b>` : '';
+            const urgencyPart = item.isLastCycleDay ? ' — <i>dernier jour du cycle !</i>' : ` — cycle ${item.cycleDays} j`;
+            lines.push(`• <b>${escapeHtml(item.name)}</b>${urgencyPart}${streakPart}`);
+        }
+        if (activeCatchups.length > 6) {
+            lines.push(`• <i>+ ${activeCatchups.length - 6} autre(s) rattrapage(s)</i>`);
+        }
+    }
+
+    let message = lines.join('\n');
+    if (message.length > 3950) {
+        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
+    }
+    return { shouldSend, message, stats, todayISO };
 }

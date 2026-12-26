@@ -17,6 +17,7 @@ import {
     ExternalLink,
     Copy,
     Sun,
+    Flame,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import {
@@ -37,6 +38,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
     const [savedFeedback, setSavedFeedback] = useState(false);
     const [testing, setTesting] = useState(false);
     const [testingBriefing, setTestingBriefing] = useState(false);
+    const [testingHabitEvening, setTestingHabitEvening] = useState(false);
     const [statusFeedback, setStatusFeedback] = useState(null); // { type: 'ok' | 'error', text: string }
     const [showTutorial, setShowTutorial] = useState(false);
     const [botInfo, setBotInfo] = useState(null);
@@ -139,6 +141,67 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
             });
         } finally {
             setTestingBriefing(false);
+        }
+    };
+
+    const patchHabitEvening = (patch) => {
+        patchField({
+            habitEveningReminder: {
+                ...cfg.habitEveningReminder,
+                ...patch,
+            },
+        });
+    };
+
+    const handleTestHabitEvening = async () => {
+        if (!isValidTelegramChatId(chatIdClean)) {
+            setStatusFeedback({
+                type: 'error',
+                text: 'Saisissez un Chat ID valide (un nombre, obtenu via @userinfobot) avant de tester le rappel habitudes.',
+            });
+            return;
+        }
+        setTestingHabitEvening(true);
+        setStatusFeedback(null);
+        try {
+            const cleanCfg = normalizeTelegramSettings({ telegram: { ...cfg, chatId: chatIdClean } });
+            await onSaveTelegram(cleanCfg);
+
+            const { data: fnData, error: fnError } = await supabase.functions.invoke('telegram-dispatcher', {
+                body: {
+                    mode: 'habit_evening_test',
+                    chatId: chatIdClean,
+                    timezone: cleanCfg.timezone,
+                    habitEveningConfig: cleanCfg.habitEveningReminder,
+                },
+            });
+
+            if (fnError) {
+                const rawMsg = String(fnError.message || fnError);
+                const friendly = /failed to send a request|non-2xx|404|not found/i.test(rawMsg)
+                    ? 'Fonction Edge `telegram-dispatcher` non à jour ou non joignable sur Supabase (re-déployez index.ts).'
+                    : rawMsg;
+                setStatusFeedback({ type: 'error', text: friendly });
+                return;
+            }
+            if (!fnData?.ok) {
+                setStatusFeedback({
+                    type: 'error',
+                    text: fnData?.error || 'Échec de l’envoi du Rappel Habitudes.',
+                });
+                return;
+            }
+            setStatusFeedback({
+                type: 'ok',
+                text: 'Rappel Habitudes envoyé ! Vérifiez Telegram sur votre téléphone.',
+            });
+        } catch (err) {
+            setStatusFeedback({
+                type: 'error',
+                text: err?.message || 'Erreur inattendue lors du test Habitudes.',
+            });
+        } finally {
+            setTestingHabitEvening(false);
         }
     };
 
@@ -539,6 +602,85 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                                 Activez au moins un bloc pour personnaliser le contenu du briefing.
                             </p>
                         )}
+                    </div>
+                </div>
+
+                {/* Rappel Habitudes Fin de Journée */}
+                <div className="p-4 md:p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                            <Flame size={16} className="text-orange-500 shrink-0" />
+                            <div>
+                                <p className="text-sm font-bold text-zinc-900 dark:text-white">
+                                    Rappel Habitudes en fin de journée
+                                </p>
+                                <p className="text-xs text-zinc-500">
+                                    Alerte avant minuit s’il reste des habitudes non cochées ou un rattrapage qui protège votre série.
+                                </p>
+                            </div>
+                        </div>
+
+                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                            <span className="text-[11px] font-mono font-bold uppercase text-zinc-600 dark:text-zinc-300">
+                                {cfg.habitEveningReminder.enabled ? 'Activé' : 'Désactivé'}
+                            </span>
+                            <div className="relative inline-flex items-center">
+                                <input
+                                    type="checkbox"
+                                    checked={cfg.habitEveningReminder.enabled}
+                                    onChange={(e) => patchHabitEvening({ enabled: e.target.checked })}
+                                    className="sr-only peer"
+                                />
+                                <div className="w-10 h-5 bg-slate-300 dark:bg-zinc-800 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                            </div>
+                        </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-200">
+                            <Clock size={13} />
+                            <span>Heure du rappel :</span>
+                            <input
+                                type="time"
+                                value={cfg.habitEveningReminder.time}
+                                onChange={(e) => patchHabitEvening({ time: e.target.value })}
+                                className="bg-transparent font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                            />
+                        </label>
+
+                        <div className="flex flex-wrap gap-2">
+                            {[
+                                { key: 'onlyIfPending', label: 'Uniquement s’il en reste' },
+                                { key: 'includeCatchup', label: 'Inclure rattrapages' },
+                                { key: 'includeStreakRisk', label: 'Afficher séries en danger' },
+                            ].map((opt) => {
+                                const active = Boolean(cfg.habitEveningReminder[opt.key]);
+                                return (
+                                    <button
+                                        key={opt.key}
+                                        type="button"
+                                        onClick={() => patchHabitEvening({ [opt.key]: !active })}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors ${
+                                            active
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'bg-white dark:bg-[#111113] text-zinc-500 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={handleTestHabitEvening}
+                            disabled={testingHabitEvening || !chatIdClean || chatIdInvalid}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-zinc-900 dark:text-white text-xs font-mono font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 ml-auto"
+                        >
+                            {testingHabitEvening ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                            Tester le Rappel Habitudes
+                        </button>
                     </div>
                 </div>
 
