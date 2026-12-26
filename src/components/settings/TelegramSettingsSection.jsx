@@ -1103,10 +1103,6 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             {showTutorial ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                         </button>
                     </div>
-
-                    <p className="text-[11px] font-mono text-zinc-500">
-                        Le Token du bot reste stocké uniquement dans Supabase Secrets.
-                    </p>
                 </div>
 
                 {showTutorial && (
