@@ -1,0 +1,624 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cron-secret',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+const JSON_HEADERS = {
+    ...corsHeaders,
+    'Content-Type': 'application/json',
+};
+
+const normalizeEmail = (email: unknown): string =>
+    String(email ?? '').trim().toLowerCase();
+
+const isValidChatId = (raw: unknown): boolean =>
+    /^-?\d{5,20}$/.test(String(raw ?? '').trim());
+
+const escapeHtml = (value: unknown): string =>
+    String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+const timingSafeEqual = (a: string, b: string): boolean => {
+    if (!a || !b || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+        diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    }
+    return diff === 0;
+};
+
+const safeTimezone = (tz: unknown): string => {
+    const candidate = String(tz ?? '').trim() || 'Europe/Paris';
+    try {
+        new Intl.DateTimeFormat('fr-FR', { timeZone: candidate }).format(new Date());
+        return candidate;
+    } catch {
+        return 'Europe/Paris';
+    }
+};
+
+const getLocalDateAndMinutes = (date: Date, timeZone: string): { dateISO: string; timeStr: string; minutesOfDay: number } => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(date);
+
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const dateISO = `${map.year}-${map.month}-${map.day}`;
+    const hour = Number(map.hour ?? 0);
+    const minute = Number(map.minute ?? 0);
+    return {
+        dateISO,
+        timeStr: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+        minutesOfDay: hour * 60 + minute,
+    };
+};
+
+const formatDateTimeFr = (date: Date, timeZone: string): string => {
+    return new Intl.DateTimeFormat('fr-FR', {
+        timeZone,
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    }).format(date);
+};
+
+const formatRemainingLabel = (diffMs: number): string => {
+    const mins = Math.max(0, Math.round(diffMs / 60000));
+    if (mins <= 1) return 'dans moins d\'1 min';
+    if (mins < 60) return `dans ${mins} min`;
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `dans ${hours} h ${String(rem).padStart(2, '0')}` : `dans ${hours} h`;
+};
+
+const hasInvitedEmail = (invitedStr: unknown, targetEmail: string): boolean => {
+    if (!invitedStr || !targetEmail) return false;
+    return String(invitedStr)
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .includes(targetEmail);
+};
+
+async function sendTelegramMessage(botToken: string, chatId: string, htmlText: string) {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            chat_id: chatId,
+            text: htmlText,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+        }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || !payload?.ok) {
+        const desc = String(payload?.description || `HTTP ${res.status}`);
+        return { ok: false, status: res.status, description: desc };
+    }
+    return { ok: true, status: res.status, description: 'OK' };
+}
+
+Deno.serve(async (req: Request) => {
+    if (req.method === 'OPTIONS') {
+        return new Response('ok', { headers: corsHeaders });
+    }
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+    const botToken = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
+    const cronSecret = Deno.env.get('TELEGRAM_CRON_SECRET') ?? '';
+
+    if (!supabaseUrl || !serviceRoleKey) {
+        return new Response(
+            JSON.stringify({ ok: false, error: 'Variables SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY manquantes.' }),
+            { status: 500, headers: JSON_HEADERS }
+        );
+    }
+
+    if (!botToken) {
+        return new Response(
+            JSON.stringify({ ok: false, error: 'Secret TELEGRAM_BOT_TOKEN non configuré dans Supabase Edge Functions.' }),
+            { status: 500, headers: JSON_HEADERS }
+        );
+    }
+
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const body = await req.json().catch(() => ({} as Record<string, unknown>));
+    const mode = String(body?.mode || 'cron');
+
+    // -------------------------------------------------------------------------
+    // MODE 1 : TEST MANUEL DEPUIS PARAMÈTRES (JWT utilisateur requis)
+    // -------------------------------------------------------------------------
+    if (mode === 'test') {
+        const authHeader = req.headers.get('Authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Authentification requise pour tester Telegram.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const { data: authRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authRes?.user) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Session expirée ou invalide.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const user = authRes.user;
+        const { data: prof } = await supabaseAdmin
+            .from('profiles')
+            .select('settings')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        const tgCfg = (prof?.settings as Record<string, any> | null)?.telegram || {};
+        const targetChatId = String(body?.chatId ?? tgCfg.chatId ?? '').trim();
+        const tz = safeTimezone(body?.timezone ?? tgCfg.timezone);
+
+        if (!isValidChatId(targetChatId)) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Chat ID Telegram invalide (format numérique attendu).' }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        const nowLabel = formatDateTimeFr(new Date(), tz);
+        const testMsg =
+            `<b>Thuban OS — Test Telegram</b>\n` +
+            `Connexion réussie pour <b>${escapeHtml(user.email || 'utilisateur')}</b>.\n` +
+            `Heure locale (${escapeHtml(tz)}) : <code>${escapeHtml(nowLabel)}</code>`;
+
+        const tgRes = await sendTelegramMessage(botToken, targetChatId, testMsg);
+        if (!tgRes.ok) {
+            let hint = tgRes.description;
+            if (/chat not found|bot was blocked|user is deactivated/i.test(tgRes.description)) {
+                hint = `${tgRes.description} — Vérifiez que vous avez bien envoyé /start à votre bot sur Telegram et vérifiez le Chat ID.`;
+            }
+            return new Response(
+                JSON.stringify({ ok: false, error: hint }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        return new Response(
+            JSON.stringify({ ok: true, message: 'Message test envoyé sur Telegram.' }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // MODE 2 : CRON AUTOMATIQUE (x-cron-secret requis)
+    // -------------------------------------------------------------------------
+    const providedCronSecret = String(req.headers.get('x-cron-secret') || '').trim();
+    if (!cronSecret || !timingSafeEqual(providedCronSecret, cronSecret)) {
+        return new Response(
+            JSON.stringify({ ok: false, error: 'x-cron-secret invalide ou manquant.' }),
+            { status: 401, headers: JSON_HEADERS }
+        );
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const isoMinus48h = new Date(nowMs - 48 * 3600_000).toISOString();
+    const isoPlus48h = new Date(nowMs + 48 * 3600_000).toISOString();
+    const isoMinus15m = new Date(nowMs - 15 * 60_000).toISOString();
+    const isoMinus10m = new Date(nowMs - 10 * 60_000).toISOString();
+    const isoMinus30d = new Date(nowMs - 30 * 24 * 3600_000).toISOString();
+
+    // 1. Récupérer les utilisateurs ayant activé Telegram
+    const { data: profiles, error: profErr } = await supabaseAdmin
+        .from('profiles')
+        .select('id, settings');
+
+    if (profErr) {
+        return new Response(
+            JSON.stringify({ ok: false, error: `Lecture profiles échouée : ${profErr.message}` }),
+            { status: 500, headers: JSON_HEADERS }
+        );
+    }
+
+    const enabledProfiles = (profiles || []).filter((p: any) => {
+        const tg = p?.settings?.telegram;
+        return tg && tg.enabled === true && isValidChatId(tg.chatId);
+    });
+
+    if (enabledProfiles.length === 0) {
+        return new Response(
+            JSON.stringify({ ok: true, checkedUsers: 0, sent: 0 }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
+
+    // 2. Cartographier auth.users pour obtenir l'email exact de chaque compte
+    const userEmailById = new Map<string, string>();
+    let page = 1;
+    while (true) {
+        const { data: usersPage, error: usersErr } = await supabaseAdmin.auth.admin.listUsers({
+            page,
+            perPage: 1000,
+        });
+        if (usersErr || !usersPage?.users?.length) break;
+        for (const u of usersPage.users) {
+            if (u?.id && u?.email) {
+                userEmailById.set(String(u.id), normalizeEmail(u.email));
+            }
+        }
+        if (usersPage.users.length < 1000) break;
+        page += 1;
+    }
+
+    const users = enabledProfiles.map((p: any) => {
+        const tg = p.settings.telegram;
+        const leadRaw = Number(tg.leadMinutes);
+        return {
+            id: String(p.id),
+            email: userEmailById.get(String(p.id)) || '',
+            chatId: String(tg.chatId).trim(),
+            leadMinutes: Number.isFinite(leadRaw) && leadRaw > 0 ? Math.min(1440, Math.round(leadRaw)) : 15,
+            notifyEvents: tg.notifyEvents !== false,
+            notifyTodos: tg.notifyTodos !== false,
+            notifyInvites: tg.notifyInvites !== false,
+            notifyMessages: tg.notifyMessages === true,
+            timezone: safeTimezone(tg.timezone),
+        };
+    });
+
+    const userIds = users.map((u) => u.id);
+
+    // 3. Charger les logs récents + données sources en parallèle
+    const needEvents = users.some((u) => u.notifyEvents);
+    const needTodos = users.some((u) => u.notifyTodos);
+    const needInvites = users.some((u) => u.notifyInvites);
+    const needMessages = users.some((u) => u.notifyMessages);
+
+    const [
+        logsRes,
+        eventsRes,
+        eventPartsRes,
+        todosRes,
+        todoListsRes,
+        todoSharesRes,
+        notifsRes,
+        dmRes,
+        chatPartsRes,
+        chatMsgsRes,
+    ] = await Promise.all([
+        supabaseAdmin
+            .from('telegram_dispatch_log')
+            .select('user_id, dispatch_key')
+            .in('user_id', userIds)
+            .gte('sent_at', isoMinus30d),
+        needEvents
+            ? supabaseAdmin
+                .from('calendar_events')
+                .select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status, organizer_email')
+                .gte('start_time', isoMinus48h)
+                .lte('start_time', isoPlus48h)
+            : Promise.resolve({ data: [] }),
+        needEvents
+            ? supabaseAdmin
+                .from('event_participants')
+                .select('event_id, user_email, status')
+            : Promise.resolve({ data: [] }),
+        needTodos
+            ? supabaseAdmin
+                .from('todos')
+                .select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id')
+                .neq('completed', true)
+            : Promise.resolve({ data: [] }),
+        needTodos
+            ? supabaseAdmin
+                .from('todo_lists')
+                .select('id, user_id, name')
+            : Promise.resolve({ data: [] }),
+        needTodos
+            ? supabaseAdmin
+                .from('todo_list_shares')
+                .select('list_id, user_email')
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('notifications')
+                .select('id, user_email, title, message, type, is_read, created_at')
+                .eq('is_read', false)
+                .gte('created_at', isoMinus15m)
+            : Promise.resolve({ data: [] }),
+        needMessages
+            ? supabaseAdmin
+                .from('direct_messages')
+                .select('id, sender_email, receiver_email, content, created_at')
+                .gte('created_at', isoMinus10m)
+            : Promise.resolve({ data: [] }),
+        needMessages
+            ? supabaseAdmin
+                .from('chat_participants')
+                .select('room_id, user_email, user_id, status, last_read_at, chat_rooms(name)')
+                .eq('status', 'accepted')
+            : Promise.resolve({ data: [] }),
+        needMessages
+            ? supabaseAdmin
+                .from('chat_messages')
+                .select('id, room_id, sender_id, content, created_at')
+                .gte('created_at', isoMinus10m)
+            : Promise.resolve({ data: [] }),
+    ]);
+
+    const sentKeysSet = new Set<string>();
+    for (const row of logsRes.data || []) {
+        sentKeysSet.add(`${row.user_id}::${row.dispatch_key}`);
+    }
+
+    const participantsByEvent = new Map<string, Array<{ user_email: string; status: string }>>();
+    for (const ep of eventPartsRes.data || []) {
+        const key = String(ep.event_id);
+        const list = participantsByEvent.get(key) || [];
+        list.push({ user_email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+        participantsByEvent.set(key, list);
+    }
+
+    let totalSent = 0;
+    let totalErrors = 0;
+
+    const claimAndSend = async (userId: string, chatId: string, dispatchKey: string, htmlMessage: string) => {
+        const cacheKey = `${userId}::${dispatchKey}`;
+        if (sentKeysSet.has(cacheKey)) return;
+
+        const { error: claimErr } = await supabaseAdmin
+            .from('telegram_dispatch_log')
+            .insert({ user_id: userId, dispatch_key: dispatchKey, sent_at: now.toISOString() });
+
+        if (claimErr) {
+            // 23505 = déjà réclamé/envoyé par un autre tick parallèle
+            if (claimErr.code === '23505') {
+                sentKeysSet.add(cacheKey);
+                return;
+            }
+            console.error('Erreur claim telegram_dispatch_log:', claimErr.message);
+            return;
+        }
+
+        sentKeysSet.add(cacheKey);
+
+        try {
+            const res = await sendTelegramMessage(botToken, chatId, htmlMessage);
+            if (res.ok) {
+                totalSent += 1;
+            } else {
+                totalErrors += 1;
+                console.warn(`Échec envoi Telegram (${userId}, ${dispatchKey}):`, res.description);
+                if (res.status >= 500 || res.status === 429) {
+                    await supabaseAdmin
+                        .from('telegram_dispatch_log')
+                        .delete()
+                        .eq('user_id', userId)
+                        .eq('dispatch_key', dispatchKey);
+                    sentKeysSet.delete(cacheKey);
+                }
+            }
+        } catch (netErr) {
+            totalErrors += 1;
+            console.error(`Erreur réseau Telegram (${userId}, ${dispatchKey}):`, netErr);
+            await supabaseAdmin
+                .from('telegram_dispatch_log')
+                .delete()
+                .eq('user_id', userId)
+                .eq('dispatch_key', dispatchKey);
+            sentKeysSet.delete(cacheKey);
+        }
+    };
+
+    for (const user of users) {
+        const localNow = getLocalDateAndMinutes(now, user.timezone);
+        const leadMs = user.leadMinutes * 60_000;
+
+        // A. ÉVÉNEMENTS AGENDA
+        if (user.notifyEvents) {
+            for (const ev of eventsRes.data || []) {
+                const isOwner = String(ev.user_id) === user.id;
+                const parts = participantsByEvent.get(String(ev.id)) || [];
+                const myPart = user.email ? parts.find((p) => p.user_email === user.email) : undefined;
+                const legacyInvited = Boolean(user.email && hasInvitedEmail(ev.invited_email, user.email));
+
+                if (!isOwner && !myPart && !legacyInvited) continue;
+                if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+                if (!isOwner && myPart?.status === 'declined') continue;
+
+                const startDt = ev.start_time ? new Date(String(ev.start_time)) : null;
+                if (!startDt || Number.isNaN(startDt.getTime())) continue;
+                const startMs = startDt.getTime();
+
+                const title = escapeHtml(ev.title || 'Événement');
+
+                if (ev.is_all_day) {
+                    const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
+                    if (
+                        evLocal.dateISO === localNow.dateISO &&
+                        localNow.minutesOfDay >= 8 * 60 + 30 &&
+                        localNow.minutesOfDay <= 9 * 60
+                    ) {
+                        const key = `allday:${ev.id}:${evLocal.dateISO}`;
+                        const msg =
+                            `<b>Rappel Agenda (Journée entière)</b>\n` +
+                            `<b>${title}</b>\n` +
+                            `Aujourd'hui (${escapeHtml(evLocal.dateISO)})`;
+                        await claimAndSend(user.id, user.chatId, key, msg);
+                    }
+                } else {
+                    const diffMs = startMs - nowMs;
+                    if (diffMs <= leadMs && diffMs >= -60_000) {
+                        const key = `event:${ev.id}:${ev.start_time}:${user.leadMinutes}`;
+                        const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
+                        const whenLabel = formatRemainingLabel(diffMs);
+                        const organizerLine = !isOwner && ev.organizer_email
+                            ? `\nOrganisé par : ${escapeHtml(ev.organizer_email)}`
+                            : '';
+                        const msg =
+                            `<b>Événement ${escapeHtml(whenLabel)}</b>\n` +
+                            `<b>${title}</b>\n` +
+                            `Heure : <b>${escapeHtml(evLocal.timeStr)}</b> (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
+                        await claimAndSend(user.id, user.chatId, key, msg);
+                    }
+                }
+            }
+        }
+
+        // B. TÂCHES TO-DO (strictement isolées par accès liste)
+        if (user.notifyTodos) {
+            const listNameById = new Map<string, string>();
+            const accessibleListIds = new Set<string>(['default']);
+
+            for (const list of todoListsRes.data || []) {
+                const lid = String(list.id);
+                listNameById.set(lid, String(list.name || 'Liste'));
+                if (String(list.user_id) === user.id) {
+                    accessibleListIds.add(lid);
+                }
+            }
+            if (user.email) {
+                for (const sh of todoSharesRes.data || []) {
+                    if (normalizeEmail(sh.user_email) === user.email) {
+                        accessibleListIds.add(String(sh.list_id));
+                    }
+                }
+            }
+
+            for (const t of todosRes.data || []) {
+                if (t.completed || String(t.status || '').toLowerCase() === 'done') continue;
+                const lid = String(t.list_id || 'default');
+                if (lid === 'default') {
+                    if (String(t.user_id) !== user.id) continue;
+                } else if (!accessibleListIds.has(lid)) {
+                    continue;
+                }
+
+                const taskLabel = escapeHtml(t.text || 'Tâche');
+                const listLabel = lid !== 'default' && listNameById.get(lid)
+                    ? `\nListe : ${escapeHtml(listNameById.get(lid))}`
+                    : '';
+
+                if (t.scheduled_date && String(t.scheduled_date).includes('T')) {
+                    const schedDt = new Date(String(t.scheduled_date));
+                    if (!Number.isNaN(schedDt.getTime())) {
+                        const diffMs = schedDt.getTime() - nowMs;
+                        if (diffMs <= leadMs && diffMs >= -60_000) {
+                            const key = `todo-sched:${t.id}:${t.scheduled_date}:${user.leadMinutes}`;
+                            const schedLocal = getLocalDateAndMinutes(schedDt, user.timezone);
+                            const msg =
+                                `<b>Tâche planifiée (${escapeHtml(formatRemainingLabel(diffMs))})</b>\n` +
+                                `<b>${taskLabel}</b>\n` +
+                                `Créneau : <b>${escapeHtml(schedLocal.timeStr)}</b>${listLabel}`;
+                            await claimAndSend(user.id, user.chatId, key, msg);
+                        }
+                    }
+                }
+
+                if (
+                    t.deadline &&
+                    /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline).trim()) &&
+                    localNow.minutesOfDay >= 8 * 60 + 30 &&
+                    localNow.minutesOfDay <= 9 * 60
+                ) {
+                    const dueDateStr = String(t.deadline).trim().slice(0, 10);
+                    if (dueDateStr === localNow.dateISO) {
+                        const key = `todo-due:${t.id}:${dueDateStr}`;
+                        const msg =
+                            `<b>Échéance To-Do aujourd'hui</b>\n` +
+                            `<b>${taskLabel}</b>${listLabel}`;
+                        await claimAndSend(user.id, user.chatId, key, msg);
+                    }
+                }
+            }
+        }
+
+        // C. NOTIFICATIONS & INVITATIONS
+        if (user.notifyInvites && user.email) {
+            for (const n of notifsRes.data || []) {
+                if (normalizeEmail(n.user_email) !== user.email) continue;
+                const key = `notif:${n.id}`;
+                const msg =
+                    `<b>${escapeHtml(n.title || 'Nouvelle alerte')}</b>\n` +
+                    `${escapeHtml(n.message || '')}`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+        }
+
+        // D. NOUVEAUX MESSAGES (DM + Discussions de groupe acceptées)
+        if (user.notifyMessages && user.email) {
+            for (const dm of dmRes.data || []) {
+                if (normalizeEmail(dm.receiver_email) !== user.email) continue;
+                if (normalizeEmail(dm.sender_email) === user.email) continue;
+                const key = `dm:${dm.id}`;
+                const msg =
+                    `<b>Message direct de ${escapeHtml(dm.sender_email)}</b>\n` +
+                    `${escapeHtml(String(dm.content || '').slice(0, 350))}`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+
+            const myAcceptedRooms = new Map<string, { name: string; lastReadMs: number }>();
+            for (const cp of chatPartsRes.data || []) {
+                const emailMatch = normalizeEmail(cp.user_email) === user.email;
+                const idMatch = cp.user_id && String(cp.user_id) === user.id;
+                if (!emailMatch && !idMatch) continue;
+                if (!cp.room_id) continue;
+                const lastReadMs = cp.last_read_at ? new Date(cp.last_read_at).getTime() : 0;
+                myAcceptedRooms.set(String(cp.room_id), {
+                    name: String(cp.chat_rooms?.name || 'Discussion'),
+                    lastReadMs: Number.isFinite(lastReadMs) ? lastReadMs : 0,
+                });
+            }
+
+            for (const cm of chatMsgsRes.data || []) {
+                if (String(cm.sender_id) === user.id) continue;
+                const roomMeta = myAcceptedRooms.get(String(cm.room_id));
+                if (!roomMeta) continue;
+                const createdMs = cm.created_at ? new Date(cm.created_at).getTime() : 0;
+                if (createdMs <= roomMeta.lastReadMs) continue;
+                const key = `chat:${cm.id}`;
+                const senderEmail = userEmailById.get(String(cm.sender_id)) || 'Collaborateur';
+                const msg =
+                    `<b>Nouveau message — ${escapeHtml(roomMeta.name)}</b>\n` +
+                    `De : ${escapeHtml(senderEmail)}\n` +
+                    `${escapeHtml(String(cm.content || '').slice(0, 350))}`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+        }
+    }
+
+    // 4. Nettoyage léger des vieux logs (> 30 jours) pour garder la table minuscule
+    await supabaseAdmin
+        .from('telegram_dispatch_log')
+        .delete()
+        .lt('sent_at', isoMinus30d);
+
+    return new Response(
+        JSON.stringify({
+            ok: true,
+            checkedUsers: users.length,
+            sent: totalSent,
+            errors: totalErrors,
+        }),
+        { status: 200, headers: JSON_HEADERS }
+    );
+});

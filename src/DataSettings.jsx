@@ -6,10 +6,15 @@ import {
 } from 'lucide-react';
 import BudgetSettingsSection from './components/budget/BudgetSettingsSection';
 import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
+import TelegramSettingsSection from './components/settings/TelegramSettingsSection';
 import {
   normalizeDashboardLayout,
   applyDashboardLayoutToSettings,
 } from './utils/dashboardLayout';
+import {
+  normalizeTelegramSettings,
+  mergeTelegramIntoSettings,
+} from './utils/telegramConfig';
 
 export default function DataSettings({ data, loadExternalData, toggleTheme, darkMode }) {
     // --- ETATS LOCAUX ---
@@ -41,6 +46,9 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     // CONFIGURATION GRILLE DASHBOARD (ordre, largeur, densité, visibilité)
     const [dashboardLayout, setDashboardLayout] = useState(() =>
         normalizeDashboardLayout({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) })
+    );
+    const [telegramSettings, setTelegramSettings] = useState(() =>
+        normalizeTelegramSettings({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) })
     );
 
     // On utilise des noms de variables génériques pour le formulaire
@@ -107,6 +115,28 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
         }
     }, [data]);
 
+    const savedTelegramKey = JSON.stringify(data?.settings?.telegram ?? data?.profile?.settings?.telegram ?? null);
+    useEffect(() => {
+        setTelegramSettings(
+            normalizeTelegramSettings({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) })
+        );
+    }, [savedTelegramKey]);
+
+    const handleSaveTelegramImmediate = async (cleanCfg) => {
+        setTelegramSettings(cleanCfg);
+        const baseMerged = { ...(data?.profile?.settings || {}), ...(data?.settings || {}) };
+        const nextSettings = mergeTelegramIntoSettings(baseMerged, cleanCfg);
+        const nextData = {
+            ...data,
+            settings: nextSettings,
+            profile: { ...(data?.profile || {}), settings: nextSettings },
+        };
+        const dbReq = data?.profile?.id
+            ? { table: 'profiles', id: data.profile.id, data: { settings: nextSettings }, action: 'update' }
+            : null;
+        await loadExternalData(nextData, dbReq);
+    };
+
     const handleLogoUpload = (e) => {
         const file = e.target.files[0];
         if (file) {
@@ -141,6 +171,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             showJournal,
             showTodo,
             showGlobalSearch,
+            telegram: normalizeTelegramSettings({ telegram: telegramSettings }),
         };
         const syncedSettings = applyDashboardLayoutToSettings(mergedBaseSettings, dashboardLayout);
 
@@ -172,8 +203,29 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                 logo: companyData.logo
             }
         };
+
+        const dbReq = data?.profile?.id
+            ? {
+                table: 'profiles',
+                id: data.profile.id,
+                data: {
+                    settings: syncedSettings,
+                    custom_labels: newSettings.customLabels,
+                    company_name: companyData.company_name,
+                    email_contact: companyData.email,
+                    phone_contact: companyData.phone,
+                    siret: companyData.siret,
+                    tva_number: companyData.tva_number,
+                    address: companyData.address,
+                    iban: companyData.iban,
+                    bic: companyData.bic,
+                    logo: companyData.logo,
+                },
+                action: 'update',
+            }
+            : null;
         
-        loadExternalData(newSettings); 
+        loadExternalData(newSettings, dbReq); 
         setIsSaved(true);
         setTimeout(() => setIsSaved(false), 2000);
     };
@@ -290,6 +342,13 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                     <DashboardGridCustomizer layout={dashboardLayout} onChange={setDashboardLayout} />
                 </div>
             </div>
+
+            {/* --- SECTION NOTIFICATIONS MOBILE TELEGRAM --- */}
+            <TelegramSettingsSection
+                value={telegramSettings}
+                onChange={setTelegramSettings}
+                onSaveTelegram={handleSaveTelegramImmediate}
+            />
 
             {/* --- SECTION ENTREPRISE --- */}
             <div className="bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden mt-8">
