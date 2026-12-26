@@ -153,6 +153,48 @@ Deno.serve(async (req: Request) => {
     const mode = String(body?.mode || 'cron');
 
     // -------------------------------------------------------------------------
+    // MODE 0 : INFOS PUBLIQUES DU BOT (@username / lien t.me, JWT utilisateur requis)
+    // -------------------------------------------------------------------------
+    if (mode === 'bot_info') {
+        const authHeader = req.headers.get('Authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Authentification requise.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const { data: authRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authRes?.user) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Session invalide.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const meRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`);
+        const mePayload = await meRes.json().catch(() => ({}));
+        const username = String(mePayload?.result?.username || '').trim();
+        if (!meRes.ok || !mePayload?.ok || !username) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Impossible de lire les informations publiques du bot.' }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        return new Response(
+            JSON.stringify({
+                ok: true,
+                username,
+                firstName: String(mePayload?.result?.first_name || username),
+                link: `https://t.me/${username}`,
+            }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // MODE 1 : TEST MANUEL DEPUIS PARAMÈTRES (JWT utilisateur requis)
     // -------------------------------------------------------------------------
     if (mode === 'test') {

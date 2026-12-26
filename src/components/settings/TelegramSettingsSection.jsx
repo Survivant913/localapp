@@ -11,6 +11,11 @@ import {
     MessageSquare,
     Globe,
     Loader2,
+    HelpCircle,
+    ChevronDown,
+    ChevronUp,
+    ExternalLink,
+    Copy,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import {
@@ -27,6 +32,9 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
     const [savedFeedback, setSavedFeedback] = useState(false);
     const [testing, setTesting] = useState(false);
     const [statusFeedback, setStatusFeedback] = useState(null); // { type: 'ok' | 'error', text: string }
+    const [showTutorial, setShowTutorial] = useState(false);
+    const [botInfo, setBotInfo] = useState(null);
+    const [copiedBotHandle, setCopiedBotHandle] = useState(false);
 
     const chatIdClean = sanitizeTelegramChatId(cfg.chatId);
     const chatIdInvalid = Boolean(chatIdClean) && !isValidTelegramChatId(chatIdClean);
@@ -292,12 +300,144 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             {testing ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
                             Tester sur Telegram
                         </button>
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                const next = !showTutorial;
+                                setShowTutorial(next);
+                                if (next && !botInfo) {
+                                    try {
+                                        const { data: infoData } = await supabase.functions.invoke('telegram-dispatcher', {
+                                            body: { mode: 'bot_info' },
+                                        });
+                                        if (infoData?.ok && infoData?.username) {
+                                            setBotInfo({ username: infoData.username, link: infoData.link });
+                                        }
+                                    } catch {
+                                        // Repli silencieux si bot_info n'est pas encore déployé sur Supabase
+                                    }
+                                }
+                            }}
+                            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-200 text-xs font-mono font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900"
+                        >
+                            <HelpCircle size={14} />
+                            Tutoriel
+                            {showTutorial ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        </button>
                     </div>
 
                     <p className="text-[11px] font-mono text-zinc-500">
                         Le Token du bot reste stocké uniquement dans Supabase Secrets.
                     </p>
                 </div>
+
+                {showTutorial && (
+                    <div className="p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-zinc-200 dark:border-zinc-800">
+                            <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white flex items-center gap-2">
+                                <HelpCircle size={14} /> Procédure pour connecter votre téléphone
+                            </h4>
+                            <span className="text-[10px] font-mono uppercase text-zinc-500">
+                                Gratuit • Sans code • Fonctionne site fermé
+                            </span>
+                        </div>
+
+                        <ol className="space-y-3.5 text-xs text-zinc-700 dark:text-zinc-300">
+                            <li className="flex gap-3">
+                                <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                                    1
+                                </span>
+                                <div className="space-y-1.5 flex-1">
+                                    <p className="font-bold text-zinc-900 dark:text-white">
+                                        Ouvrir le bot de l’espace sur Telegram et appuyer sur Démarrer
+                                    </p>
+                                    <p className="text-zinc-600 dark:text-zinc-400">
+                                        Installez l’application <b>Telegram</b> sur votre téléphone (iPhone ou Android), ouvrez la discussion avec le bot du site puis appuyez obligatoirement sur <b>Démarrer</b> (<code>/start</code>) — sinon Telegram bloque l’envoi des alertes.
+                                    </p>
+                                    {botInfo?.username ? (
+                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                            <a
+                                                href={botInfo.link}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono font-bold text-[11px] hover:opacity-90"
+                                            >
+                                                Ouvrir @{botInfo.username} <ExternalLink size={12} />
+                                            </a>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    navigator.clipboard?.writeText(`@${botInfo.username}`);
+                                                    setCopiedBotHandle(true);
+                                                    setTimeout(() => setCopiedBotHandle(false), 1800);
+                                                }}
+                                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+                                            >
+                                                <Copy size={12} />
+                                                {copiedBotHandle ? 'Copié' : `@${botInfo.username}`}
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <p className="text-[11px] font-mono text-zinc-500">
+                                            Cherchez le nom du bot communiqué par l’administrateur (ou via son lien <code>t.me/...</code>) dans la barre de recherche Telegram.
+                                        </p>
+                                    )}
+                                </div>
+                            </li>
+
+                            <li className="flex gap-3">
+                                <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                                    2
+                                </span>
+                                <div className="space-y-1">
+                                    <p className="font-bold text-zinc-900 dark:text-white">
+                                        Récupérer votre identifiant personnel (Chat ID)
+                                    </p>
+                                    <p className="text-zinc-600 dark:text-zinc-400">
+                                        Dans la barre de recherche tout en haut de Telegram, tapez <code>@userinfobot</code>, ouvrez la discussion et appuyez sur <b>Démarrer</b>. Copiez uniquement le nombre affiché à côté de <b>Id:</b> (ex : <code>812345678</code>).
+                                    </p>
+                                </div>
+                            </li>
+
+                            <li className="flex gap-3">
+                                <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                                    3
+                                </span>
+                                <div className="space-y-1">
+                                    <p className="font-bold text-zinc-900 dark:text-white">
+                                        Renseigner votre Chat ID et vos préférences ci-dessus
+                                    </p>
+                                    <p className="text-zinc-600 dark:text-zinc-400">
+                                        Activez l’interrupteur en haut à droite de cette carte, collez votre nombre dans <b>Telegram Chat ID</b> (sans espace), sélectionnez le délai avant vos événements (ex : <i>15 minutes avant</i>), vérifiez votre fuseau horaire et cochez les types d’alertes souhaités.
+                                    </p>
+                                </div>
+                            </li>
+
+                            <li className="flex gap-3">
+                                <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] font-mono font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                                    4
+                                </span>
+                                <div className="space-y-1">
+                                    <p className="font-bold text-zinc-900 dark:text-white">
+                                        Enregistrer et tester la connexion
+                                    </p>
+                                    <p className="text-zinc-600 dark:text-zinc-400">
+                                        Cliquez sur <b>Enregistrer Telegram</b>, puis sur <b>Tester sur Telegram</b>. Un message de confirmation doit arriver immédiatement sur votre téléphone.
+                                    </p>
+                                </div>
+                            </li>
+                        </ol>
+
+                        <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 space-y-1">
+                            <p>
+                                <b>Si le test échoue (« chat not found » ou « bot was blocked ») :</b> vérifiez que vous avez bien appuyé sur <b>Démarrer</b> dans la conversation avec le bot du site (étape 1) et que votre Chat ID ne contient que des chiffres.
+                            </p>
+                            <p>
+                                <b>Confidentialité :</b> chaque utilisateur renseigne son propre Chat ID et ne reçoit que ses propres événements, tâches, partages et messages.
+                            </p>
+                        </div>
+                    </div>
+                )}
 
                 {statusFeedback && (
                     <div
