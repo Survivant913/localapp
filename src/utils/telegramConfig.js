@@ -3,14 +3,22 @@
 // seuls chatId, préférences et fuseau horaire sont stockés dans profiles.settings.telegram.
 
 export const TELEGRAM_LEAD_OPTIONS = [
-    { value: 5, label: '5 minutes avant' },
-    { value: 10, label: '10 minutes avant' },
-    { value: 15, label: '15 minutes avant' },
-    { value: 30, label: '30 minutes avant' },
-    { value: 60, label: '1 heure avant' },
-    { value: 120, label: '2 heures avant' },
-    { value: 1440, label: '24 heures avant' },
+    { value: 0, label: 'À l’heure exacte', shortLabel: 'À l’heure' },
+    { value: 5, label: '5 minutes avant', shortLabel: '5 min' },
+    { value: 10, label: '10 minutes avant', shortLabel: '10 min' },
+    { value: 15, label: '15 minutes avant', shortLabel: '15 min' },
+    { value: 30, label: '30 minutes avant', shortLabel: '30 min' },
+    { value: 60, label: '1 heure avant', shortLabel: '1 h' },
+    { value: 120, label: '2 heures avant', shortLabel: '2 h' },
+    { value: 1440, label: '24 heures avant', shortLabel: '24 h' },
 ];
+
+export const TELEGRAM_DEADLINE_OPTIONS = [
+    { id: 'day_before', label: 'La veille (18:00)' },
+    { id: 'same_morning', label: 'Le matin du jour J' },
+];
+
+const VALID_DEADLINE_IDS = new Set(TELEGRAM_DEADLINE_OPTIONS.map((o) => o.id));
 
 export const TELEGRAM_COMMON_TIMEZONES = [
     'Europe/Paris',
@@ -40,6 +48,9 @@ export const DEFAULT_TELEGRAM_SETTINGS = {
     enabled: false,
     chatId: '',
     leadMinutes: 15,
+    leadOffsets: [15, 0],
+    deadlineReminders: ['same_morning'],
+    deadlineMorningTime: '08:30',
     notifyEvents: true,
     notifyTodos: true,
     notifyInvites: true,
@@ -63,6 +74,58 @@ export function clampLeadMinutes(raw) {
     return Math.min(1440, Math.max(1, Math.round(n)));
 }
 
+export function normalizeLeadOffsets(rawOffsets, fallbackLeadMinutes = null) {
+    if (Array.isArray(rawOffsets)) {
+        const set = new Set();
+        for (const item of rawOffsets) {
+            if (item === null || item === undefined || item === '') continue;
+            const n = Number(item);
+            if (!Number.isFinite(n) || n < 0) continue;
+            set.add(Math.min(1440, Math.round(n)));
+        }
+        return Array.from(set).sort((a, b) => b - a);
+    }
+
+    if (fallbackLeadMinutes !== null && fallbackLeadMinutes !== undefined && fallbackLeadMinutes !== '') {
+        const n = Number(fallbackLeadMinutes);
+        if (Number.isFinite(n) && n >= 0) {
+            return [Math.min(1440, Math.round(n))];
+        }
+    }
+
+    return [...DEFAULT_TELEGRAM_SETTINGS.leadOffsets];
+}
+
+export function normalizeDeadlineReminders(rawList) {
+    if (Array.isArray(rawList)) {
+        const seen = new Set();
+        const out = [];
+        for (const id of rawList) {
+            const clean = String(id || '').trim();
+            if (VALID_DEADLINE_IDS.has(clean) && !seen.has(clean)) {
+                seen.add(clean);
+                out.push(clean);
+            }
+        }
+        return out;
+    }
+    return [...DEFAULT_TELEGRAM_SETTINGS.deadlineReminders];
+}
+
+export function normalizeMorningTime(rawTime) {
+    const str = String(rawTime || '').trim();
+    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(str)) return str;
+    return DEFAULT_TELEGRAM_SETTINGS.deadlineMorningTime;
+}
+
+export function formatLeadOffsetLabel(offsetMin) {
+    const match = TELEGRAM_LEAD_OPTIONS.find((o) => o.value === offsetMin);
+    if (match) return match.shortLabel;
+    if (offsetMin === 0) return 'À l’heure';
+    if (offsetMin % 60 === 0) return `${offsetMin / 60} h`;
+    return `${offsetMin} min`;
+}
+
 export function isValidTimezone(tz) {
     const str = String(tz || '').trim();
     if (!str) return false;
@@ -77,17 +140,28 @@ export function isValidTimezone(tz) {
 export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null) {
     const raw = (settings && typeof settings === 'object' && settings.telegram && typeof settings.telegram === 'object')
         ? settings.telegram
-        : (settings && typeof settings === 'object' && ('chatId' in settings || 'leadMinutes' in settings || 'notifyEvents' in settings)
+        : (settings && typeof settings === 'object' && (
+            'chatId' in settings ||
+            'leadMinutes' in settings ||
+            'leadOffsets' in settings ||
+            'deadlineReminders' in settings ||
+            'notifyEvents' in settings
+        )
             ? settings
             : {});
 
     const fallbackTz = isValidTimezone(fallbackTimezone) ? fallbackTimezone : detectBrowserTimezone();
     const timezone = isValidTimezone(raw.timezone) ? String(raw.timezone).trim() : fallbackTz;
+    const leadOffsets = normalizeLeadOffsets(raw.leadOffsets, raw.leadMinutes);
+    const primaryLead = leadOffsets.find((v) => v > 0) ?? (leadOffsets.includes(0) ? 0 : DEFAULT_TELEGRAM_SETTINGS.leadMinutes);
 
     return {
         enabled: Boolean(raw.enabled),
         chatId: sanitizeTelegramChatId(raw.chatId),
-        leadMinutes: clampLeadMinutes(raw.leadMinutes),
+        leadMinutes: primaryLead === 0 ? 0 : clampLeadMinutes(primaryLead),
+        leadOffsets,
+        deadlineReminders: normalizeDeadlineReminders(raw.deadlineReminders),
+        deadlineMorningTime: normalizeMorningTime(raw.deadlineMorningTime),
         notifyEvents: raw.notifyEvents !== undefined ? Boolean(raw.notifyEvents) : DEFAULT_TELEGRAM_SETTINGS.notifyEvents,
         notifyTodos: raw.notifyTodos !== undefined ? Boolean(raw.notifyTodos) : DEFAULT_TELEGRAM_SETTINGS.notifyTodos,
         notifyInvites: raw.notifyInvites !== undefined ? Boolean(raw.notifyInvites) : DEFAULT_TELEGRAM_SETTINGS.notifyInvites,

@@ -85,13 +85,65 @@ const formatDateTimeFr = (date: Date, timeZone: string): string => {
     }).format(date);
 };
 
-const formatRemainingLabel = (diffMs: number): string => {
-    const mins = Math.max(0, Math.round(diffMs / 60000));
-    if (mins <= 1) return 'dans moins d\'1 min';
-    if (mins < 60) return `dans ${mins} min`;
-    const hours = Math.floor(mins / 60);
-    const rem = mins % 60;
+const addDaysISO = (dateISO: string, days: number): string => {
+    const [y, m, d] = dateISO.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days));
+    return dt.toISOString().slice(0, 10);
+};
+
+const parseMorningMinutes = (rawTime: unknown): number => {
+    const str = String(rawTime ?? '').trim();
+    const match = str.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    if (!match) return 8 * 60 + 30;
+    return Number(match[1]) * 60 + Number(match[2]);
+};
+
+const normalizeLeadOffsets = (rawOffsets: unknown, rawSingle: unknown): number[] => {
+    if (Array.isArray(rawOffsets)) {
+        const set = new Set<number>();
+        for (const item of rawOffsets) {
+            if (item === null || item === undefined || item === '') continue;
+            const n = Number(item);
+            if (!Number.isFinite(n) || n < 0) continue;
+            set.add(Math.min(1440, Math.round(n)));
+        }
+        return Array.from(set).sort((a, b) => b - a);
+    }
+    if (rawSingle !== null && rawSingle !== undefined && rawSingle !== '') {
+        const n = Number(rawSingle);
+        if (Number.isFinite(n) && n >= 0) {
+            return [Math.min(1440, Math.round(n))];
+        }
+    }
+    return [15, 0];
+};
+
+const normalizeDeadlineReminders = (rawList: unknown): Set<string> => {
+    if (Array.isArray(rawList)) {
+        const set = new Set<string>();
+        for (const id of rawList) {
+            const clean = String(id ?? '').trim();
+            if (clean === 'day_before' || clean === 'same_morning') {
+                set.add(clean);
+            }
+        }
+        return set;
+    }
+    return new Set(['same_morning']);
+};
+
+const formatOffsetLabel = (offsetMin: number): string => {
+    if (offsetMin <= 0) return 'maintenant';
+    if (offsetMin < 60) return `dans ${offsetMin} min`;
+    const hours = Math.floor(offsetMin / 60);
+    const rem = offsetMin % 60;
     return rem > 0 ? `dans ${hours} h ${String(rem).padStart(2, '0')}` : `dans ${hours} h`;
+};
+
+const isWithinOffsetWindow = (targetMs: number, offsetMin: number, nowMs: number): boolean => {
+    const notifyAtMs = targetMs - offsetMin * 60_000;
+    const sinceTargetMs = nowMs - notifyAtMs;
+    return sinceTargetMs >= -5_000 && sinceTargetMs <= 150_000;
 };
 
 const hasInvitedEmail = (invitedStr: unknown, targetEmail: string): boolean => {
@@ -320,12 +372,13 @@ Deno.serve(async (req: Request) => {
 
     const users = enabledProfiles.map((p: any) => {
         const tg = p.settings.telegram;
-        const leadRaw = Number(tg.leadMinutes);
         return {
             id: String(p.id),
             email: userEmailById.get(String(p.id)) || '',
             chatId: String(tg.chatId).trim(),
-            leadMinutes: Number.isFinite(leadRaw) && leadRaw > 0 ? Math.min(1440, Math.round(leadRaw)) : 15,
+            leadOffsets: normalizeLeadOffsets(tg.leadOffsets, tg.leadMinutes),
+            deadlineReminders: normalizeDeadlineReminders(tg.deadlineReminders),
+            deadlineMorningMinutes: parseMorningMinutes(tg.deadlineMorningTime),
             notifyEvents: tg.notifyEvents !== false,
             notifyTodos: tg.notifyTodos !== false,
             notifyInvites: tg.notifyInvites !== false,
@@ -622,7 +675,13 @@ Deno.serve(async (req: Request) => {
 
     for (const user of users) {
         const localNow = getLocalDateAndMinutes(now, user.timezone);
-        const leadMs = user.leadMinutes * 60_000;
+        const tomorrowLocalISO = addDaysISO(localNow.dateISO, 1);
+        const morningStart = user.deadlineMorningMinutes;
+        const morningEnd = Math.min(1439, morningStart + 15);
+        const eveningStart = 18 * 60;
+        const eveningEnd = eveningStart + 15;
+        const inMorningWindow = localNow.minutesOfDay >= morningStart && localNow.minutesOfDay <= morningEnd;
+        const inEveningWindow = localNow.minutesOfDay >= eveningStart && localNow.minutesOfDay <= eveningEnd;
 
         // A. ÉVÉNEMENTS AGENDA À VENIR
         if (user.notifyEvents) {
@@ -640,32 +699,49 @@ Deno.serve(async (req: Request) => {
                 if (!startDt || Number.isNaN(startDt.getTime())) continue;
                 const startMs = startDt.getTime();
                 const title = escapeHtml(ev.title || 'Événement');
+                const organizerLine = !isOwner && ev.organizer_email
+                    ? `\nOrganisé par : ${escapeHtml(ev.organizer_email)}`
+                    : '';
 
                 if (ev.is_all_day) {
                     const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
                     if (
+                        user.deadlineReminders.has('same_morning') &&
                         evLocal.dateISO === localNow.dateISO &&
-                        localNow.minutesOfDay >= 8 * 60 + 30 &&
-                        localNow.minutesOfDay <= 9 * 60
+                        inMorningWindow
                     ) {
-                        const key = `allday:${ev.id}:${evLocal.dateISO}`;
+                        const legacyKey = `${user.id}::allday:${ev.id}:${evLocal.dateISO}`;
+                        if (!sentKeysSet.has(legacyKey)) {
+                            const key = `allday:${ev.id}:${evLocal.dateISO}:j0`;
+                            const msg =
+                                `<b>Rappel Agenda (Aujourd’hui)</b>\n` +
+                                `<b>${title}</b>\n` +
+                                `Journée entière (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
+                            await claimAndSend(user.id, user.chatId, key, msg);
+                        }
+                    }
+                    if (
+                        user.deadlineReminders.has('day_before') &&
+                        evLocal.dateISO === tomorrowLocalISO &&
+                        inEveningWindow
+                    ) {
+                        const key = `allday:${ev.id}:${evLocal.dateISO}:j1`;
                         const msg =
-                            `<b>Rappel Agenda (Journée entière)</b>\n` +
+                            `<b>Rappel Agenda (Demain)</b>\n` +
                             `<b>${title}</b>\n` +
-                            `Aujourd'hui (${escapeHtml(evLocal.dateISO)})`;
+                            `Journée entière demain (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
                         await claimAndSend(user.id, user.chatId, key, msg);
                     }
                 } else {
-                    const diffMs = startMs - nowMs;
-                    if (diffMs <= leadMs && diffMs >= -60_000) {
-                        const key = `event:${ev.id}:${ev.start_time}:${user.leadMinutes}`;
-                        const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
-                        const whenLabel = formatRemainingLabel(diffMs);
-                        const organizerLine = !isOwner && ev.organizer_email
-                            ? `\nOrganisé par : ${escapeHtml(ev.organizer_email)}`
-                            : '';
+                    const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
+                    for (const offsetMin of user.leadOffsets) {
+                        if (!isWithinOffsetWindow(startMs, offsetMin, nowMs)) continue;
+                        const key = `event:${ev.id}:${ev.start_time}:${offsetMin}`;
+                        const heading = offsetMin === 0
+                            ? 'Événement maintenant'
+                            : `Événement ${formatOffsetLabel(offsetMin)}`;
                         const msg =
-                            `<b>Événement ${escapeHtml(whenLabel)}</b>\n` +
+                            `<b>${escapeHtml(heading)}</b>\n` +
                             `<b>${title}</b>\n` +
                             `Heure : <b>${escapeHtml(evLocal.timeStr)}</b> (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
                         await claimAndSend(user.id, user.chatId, key, msg);
@@ -707,12 +783,16 @@ Deno.serve(async (req: Request) => {
                 if (t.scheduled_date && String(t.scheduled_date).includes('T')) {
                     const schedDt = new Date(String(t.scheduled_date));
                     if (!Number.isNaN(schedDt.getTime())) {
-                        const diffMs = schedDt.getTime() - nowMs;
-                        if (diffMs <= leadMs && diffMs >= -60_000) {
-                            const key = `todo-sched:${t.id}:${t.scheduled_date}:${user.leadMinutes}`;
-                            const schedLocal = getLocalDateAndMinutes(schedDt, user.timezone);
+                        const schedMs = schedDt.getTime();
+                        const schedLocal = getLocalDateAndMinutes(schedDt, user.timezone);
+                        for (const offsetMin of user.leadOffsets) {
+                            if (!isWithinOffsetWindow(schedMs, offsetMin, nowMs)) continue;
+                            const key = `todo-sched:${t.id}:${t.scheduled_date}:${offsetMin}`;
+                            const heading = offsetMin === 0
+                                ? 'Tâche planifiée maintenant'
+                                : `Tâche planifiée (${formatOffsetLabel(offsetMin)})`;
                             const msg =
-                                `<b>Tâche planifiée (${escapeHtml(formatRemainingLabel(diffMs))})</b>\n` +
+                                `<b>${escapeHtml(heading)}</b>\n` +
                                 `<b>${taskLabel}</b>\n` +
                                 `Créneau : <b>${escapeHtml(schedLocal.timeStr)}</b>${listLabel}`;
                             await claimAndSend(user.id, user.chatId, key, msg);
@@ -720,17 +800,30 @@ Deno.serve(async (req: Request) => {
                     }
                 }
 
-                if (
-                    t.deadline &&
-                    /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline).trim()) &&
-                    localNow.minutesOfDay >= 8 * 60 + 30 &&
-                    localNow.minutesOfDay <= 9 * 60
-                ) {
+                if (t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline).trim())) {
                     const dueDateStr = String(t.deadline).trim().slice(0, 10);
-                    if (dueDateStr === localNow.dateISO) {
-                        const key = `todo-due:${t.id}:${dueDateStr}`;
+                    if (
+                        user.deadlineReminders.has('same_morning') &&
+                        dueDateStr === localNow.dateISO &&
+                        inMorningWindow
+                    ) {
+                        const legacyKey = `${user.id}::todo-due:${t.id}:${dueDateStr}`;
+                        if (!sentKeysSet.has(legacyKey)) {
+                            const key = `todo-due:${t.id}:${dueDateStr}:j0`;
+                            const msg =
+                                `<b>Échéance To-Do aujourd’hui</b>\n` +
+                                `<b>${taskLabel}</b>${listLabel}`;
+                            await claimAndSend(user.id, user.chatId, key, msg);
+                        }
+                    }
+                    if (
+                        user.deadlineReminders.has('day_before') &&
+                        dueDateStr === tomorrowLocalISO &&
+                        inEveningWindow
+                    ) {
+                        const key = `todo-due:${t.id}:${dueDateStr}:j1`;
                         const msg =
-                            `<b>Échéance To-Do aujourd'hui</b>\n` +
+                            `<b>Échéance To-Do demain (${escapeHtml(dueDateStr)})</b>\n` +
                             `<b>${taskLabel}</b>${listLabel}`;
                         await claimAndSend(user.id, user.chatId, key, msg);
                     }

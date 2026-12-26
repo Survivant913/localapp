@@ -20,10 +20,12 @@ import {
 import { supabase } from '../../supabaseClient';
 import {
     TELEGRAM_LEAD_OPTIONS,
+    TELEGRAM_DEADLINE_OPTIONS,
     TELEGRAM_COMMON_TIMEZONES,
     isValidTelegramChatId,
     sanitizeTelegramChatId,
     normalizeTelegramSettings,
+    formatLeadOffsetLabel,
 } from '../../utils/telegramConfig';
 
 export default function TelegramSettingsSection({ value, onChange, onSaveTelegram }) {
@@ -47,6 +49,23 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
         setStatusFeedback(null);
         setSavedFeedback(false);
         onChange({ ...cfg, ...patch });
+    };
+
+    const toggleLeadOffset = (offsetVal) => {
+        const exists = cfg.leadOffsets.includes(offsetVal);
+        const nextOffsets = exists
+            ? cfg.leadOffsets.filter((v) => v !== offsetVal)
+            : [...cfg.leadOffsets, offsetVal].sort((a, b) => b - a);
+        const nextLeadMinutes = nextOffsets[0] ?? 0;
+        patchField({ leadOffsets: nextOffsets, leadMinutes: nextLeadMinutes });
+    };
+
+    const toggleDeadlineReminder = (reminderId) => {
+        const exists = cfg.deadlineReminders.includes(reminderId);
+        const nextList = exists
+            ? cfg.deadlineReminders.filter((id) => id !== reminderId)
+            : [...cfg.deadlineReminders, reminderId];
+        patchField({ deadlineReminders: nextList });
     };
 
     const handleSaveOnly = async () => {
@@ -136,19 +155,19 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
         {
             key: 'notifyEvents',
             label: 'Événements d’agenda',
-            desc: 'Rappel avant l’heure (+ récap 08:30 pour les journées entières)',
+            desc: 'Selon vos délais (+ à l’heure exacte) et rappels journées entières',
             icon: Calendar,
         },
         {
             key: 'notifyTodos',
-            label: 'Tâches To-Do',
-            desc: 'Créneaux horaires planifiés et échéances du jour à 08:30',
+            label: 'Tâches To-Do & Échéances',
+            desc: 'Créneaux planifiés avec heure + rappels d’échéances (J-1 / jour J)',
             icon: CheckSquare,
         },
         {
             key: 'notifyInvites',
             label: 'Invitations & Alertes',
-            desc: 'Nouvelles invitations calendrier, partages et mentions',
+            desc: 'Nouvelles invitations calendrier, groupes, partages et contacts',
             icon: Mail,
         },
         {
@@ -158,6 +177,8 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
             icon: MessageSquare,
         },
     ];
+
+    const hasSameMorningDeadline = cfg.deadlineReminders.includes('same_morning');
 
     return (
         <div className="bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden mt-8">
@@ -191,7 +212,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
             </div>
 
             <div className="p-6 md:p-8 space-y-6">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                     <div>
                         <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
                             Telegram Chat ID
@@ -209,27 +230,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             }`}
                         />
                         <p className="text-[11px] text-zinc-500 mt-1.5">
-                            Obtenu via <code>@userinfobot</code> (pensez à cliquer sur <b>Démarrer</b> sur votre bot).
-                        </p>
-                    </div>
-
-                    <div>
-                        <label className="flex items-center gap-1.5 text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
-                            <Clock size={13} /> Délai avant l’heure
-                        </label>
-                        <select
-                            value={cfg.leadMinutes}
-                            onChange={(e) => patchField({ leadMinutes: Number(e.target.value) })}
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 text-sm dark:text-white outline-none focus:border-zinc-500"
-                        >
-                            {TELEGRAM_LEAD_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                </option>
-                            ))}
-                        </select>
-                        <p className="text-[11px] text-zinc-500 mt-1.5">
-                            Déclenché par le cron serveur toutes les minutes.
+                            Obtenu via <code>@userinfobot</code> (pensez à cliquer sur <b>Démarrer</b> sur le bot du site).
                         </p>
                     </div>
 
@@ -249,7 +250,89 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             ))}
                         </select>
                         <p className="text-[11px] text-zinc-500 mt-1.5">
-                            Utilisé pour l’heure affichée dans vos messages.
+                            Utilisé pour les heures exactes et rappels d’échéances.
+                        </p>
+                    </div>
+                </div>
+
+                {/* Multi-délais avec heure + Échéances sans heure */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-xs font-bold text-zinc-800 dark:text-zinc-100">
+                                <Clock size={14} /> Rappels Événements & Tâches planifiées
+                            </span>
+                            <span className="text-[10px] font-mono uppercase text-zinc-500">
+                                Multi-choix
+                            </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            {TELEGRAM_LEAD_OPTIONS.map((opt) => {
+                                const active = cfg.leadOffsets.includes(opt.value);
+                                return (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        onClick={() => toggleLeadOffset(opt.value)}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors ${
+                                            active
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'bg-white dark:bg-[#111113] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {opt.shortLabel}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <p className={`text-[11px] font-mono ${cfg.leadOffsets.length === 0 ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+                            {cfg.leadOffsets.length === 0
+                                ? 'Aucun créneau actif : sélectionnez au moins un rappel (ex : À l’heure + 15 min).'
+                                : `Actifs (${cfg.leadOffsets.length}) : ${cfg.leadOffsets.map(formatLeadOffsetLabel).join(' • ')}`}
+                        </p>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-xs font-bold text-zinc-800 dark:text-zinc-100">
+                                <Calendar size={14} /> Échéances To-Do & Journées entières
+                            </span>
+                            <span className="text-[10px] font-mono uppercase text-zinc-500">
+                                Multi-choix
+                            </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            {TELEGRAM_DEADLINE_OPTIONS.map((opt) => {
+                                const active = cfg.deadlineReminders.includes(opt.id);
+                                return (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => toggleDeadlineReminder(opt.id)}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors ${
+                                            active
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'bg-white dark:bg-[#111113] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                            {hasSameMorningDeadline && (
+                                <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-600 dark:text-zinc-300">
+                                    <span>Heure jour J :</span>
+                                    <input
+                                        type="time"
+                                        value={cfg.deadlineMorningTime}
+                                        onChange={(e) => patchField({ deadlineMorningTime: e.target.value })}
+                                        className="bg-transparent font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                                    />
+                                </label>
+                            )}
+                        </div>
+                        <p className="text-[11px] text-zinc-500">
+                            Les échéances n’ayant pas d’heure fixe peuvent alerter la veille (18:00) et/ou le jour J à l’heure choisie.
                         </p>
                     </div>
                 </div>
@@ -408,7 +491,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                                         Renseigner votre Chat ID et vos préférences ci-dessus
                                     </p>
                                     <p className="text-zinc-600 dark:text-zinc-400">
-                                        Activez l’interrupteur en haut à droite de cette carte, collez votre nombre dans <b>Telegram Chat ID</b> (sans espace), sélectionnez le délai avant vos événements (ex : <i>15 minutes avant</i>), vérifiez votre fuseau horaire et cochez les types d’alertes souhaités.
+                                        Activez l’interrupteur en haut à droite de cette carte, collez votre nombre dans <b>Telegram Chat ID</b> (sans espace), sélectionnez un ou plusieurs délais (y compris <b>À l’heure</b>), réglez vos rappels d’échéances et votre fuseau horaire.
                                     </p>
                                 </div>
                             </li>
