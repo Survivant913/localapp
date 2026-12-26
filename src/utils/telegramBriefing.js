@@ -1,0 +1,483 @@
+// Générateur de Briefing Matinal Telegram (agrégation stricte par accès utilisateur).
+// Réutilise exactement la logique Finance, Agenda, To-Do, Projets et Habitudes.
+
+import { calculateAccountBalance, toISODate } from './budgetEngine.js';
+import { addDaysISO, evaluateHabitWeek } from './habitEngine.js';
+import {
+    extractObjectiveItems,
+    flattenProjectSteps,
+    getDeadlineMeta,
+    hasProjectAccess,
+    isProjectFinished,
+    normalizeEmail,
+} from './projectHelpers.js';
+import { filterAccessibleTodos, isTodoCompleted } from './todoAccess.js';
+import { normalizeMorningBriefing } from './telegramConfig.js';
+
+const escapeHtml = (value) =>
+    String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+const formatEuroSigned = (amount) => {
+    const n = Math.round((Number(amount) || 0) * 100) / 100;
+    const sign = n > 0 ? '+' : n < 0 ? '-' : '';
+    const formatted = Math.abs(n).toLocaleString('fr-FR', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+    return `${sign}${formatted} €`;
+};
+
+const getLocalParts = (dateInput, timeZone = 'Europe/Paris') => {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(d);
+    const map = {};
+    for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    return {
+        dateISO: `${map.year}-${map.month}-${map.day}`,
+        timeStr: `${String(Number(map.hour ?? 0)).padStart(2, '0')}:${String(Number(map.minute ?? 0)).padStart(2, '0')}`,
+    };
+};
+
+const formatFrDayHeader = (dateISO) => {
+    const dt = new Date(`${dateISO}T12:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return dateISO;
+    const label = new Intl.DateTimeFormat('fr-FR', {
+        timeZone: 'UTC',
+        weekday: 'long',
+        day: 'numeric',
+        month: 'short',
+    }).format(dt);
+    return label.charAt(0).toUpperCase() + label.slice(1);
+};
+
+const toShortDateFr = (dateISO) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateISO || ''));
+    if (!match) return String(dateISO || '');
+    return `${match[3]}/${match[2]}`;
+};
+
+const hasInvitedEmail = (invitedStr, targetEmail) => {
+    if (!invitedStr || !targetEmail) return false;
+    return String(invitedStr)
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .includes(targetEmail);
+};
+
+const resolveTxDateISO = (rawDate, timeZone) => {
+    if (!rawDate) return '';
+    const str = String(rawDate).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    if (str.includes('T') && (str.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(str))) {
+        const dt = new Date(str);
+        if (!Number.isNaN(dt.getTime())) return getLocalParts(dt, timeZone).dateISO;
+    }
+    return toISODate(str);
+};
+
+/**
+ * Construit le récapitulatif HTML complet du Briefing Matinal Telegram pour un utilisateur.
+ */
+export function buildMorningBriefingMessage({
+    userId,
+    userEmail,
+    timezone = 'Europe/Paris',
+    now = new Date(),
+    briefingConfig,
+    globalHabitStartDate = '',
+    calendarEvents = [],
+    eventParticipants = [],
+    accounts = [],
+    accountShares = [],
+    transactions = [],
+    safetyBases = [],
+    scheduled = [],
+    recurring = [],
+    todos = [],
+    todoLists = [],
+    todoListShares = [],
+    projects = [],
+    projectShares = [],
+    habits = [],
+    habitLogs = [],
+}) {
+    const cfg = normalizeMorningBriefing(briefingConfig);
+    const cleanEmail = normalizeEmail(userEmail);
+    const todayISO = getLocalParts(now, timezone).dateISO;
+    const yesterdayISO = addDaysISO(todayISO, -1);
+
+    const blocks = [`<b>BRIEFING DU JOUR — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+    const stats = {
+        eventsCount: 0,
+        accountsCount: 0,
+        totalBalance: 0,
+        todosTodayCount: 0,
+        todosOverdueCount: 0,
+        projectAlertsCount: 0,
+        habitsYesterdayDone: 0,
+        habitsYesterdayTotal: 0,
+        habitsMissed: 0,
+        habitsDeferred: 0,
+        habitsTodayDue: 0,
+    };
+
+    // 1. AGENDA DU JOUR
+    if (cfg.sections.events) {
+        const partsByEv = new Map();
+        for (const ep of eventParticipants || []) {
+            const k = String(ep.event_id);
+            const arr = partsByEv.get(k) || [];
+            arr.push({ email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+            partsByEv.set(k, arr);
+        }
+
+        const todayEvents = [];
+        for (const ev of calendarEvents || []) {
+            const isOwner = String(ev.user_id) === String(userId);
+            const parts = partsByEv.get(String(ev.id)) || [];
+            const myPart = cleanEmail ? parts.find((p) => p.email === cleanEmail) : undefined;
+            const legacyInvited = Boolean(cleanEmail && hasInvitedEmail(ev.invited_email, cleanEmail));
+            if (!isOwner && !myPart && !legacyInvited) continue;
+            if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+            if (!isOwner && myPart?.status === 'declined') continue;
+
+            const startDt = ev.start_time ? new Date(String(ev.start_time)) : null;
+            if (!startDt || Number.isNaN(startDt.getTime())) continue;
+            const startLoc = getLocalParts(startDt, timezone);
+            const endDt = ev.end_time ? new Date(String(ev.end_time)) : null;
+            const endLoc = endDt && !Number.isNaN(endDt.getTime()) ? getLocalParts(endDt, timezone) : null;
+
+            const coversToday = startLoc.dateISO === todayISO || (
+                ev.is_all_day && endLoc && startLoc.dateISO <= todayISO && endLoc.dateISO >= todayISO
+            );
+            if (!coversToday) continue;
+
+            todayEvents.push({
+                ev,
+                isAllDay: Boolean(ev.is_all_day),
+                startMs: startDt.getTime(),
+                timeLabel: ev.is_all_day
+                    ? 'Toute la journée'
+                    : (endLoc ? `${startLoc.timeStr} – ${endLoc.timeStr}` : startLoc.timeStr),
+            });
+        }
+
+        todayEvents.sort((a, b) => {
+            if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+            return a.startMs - b.startMs;
+        });
+
+        stats.eventsCount = todayEvents.length;
+        const lines = [`<b>AGENDA DU JOUR (${todayEvents.length})</b>`];
+        if (todayEvents.length === 0) {
+            lines.push('• Aucun événement prévu aujourd’hui');
+        } else {
+            for (const item of todayEvents.slice(0, 8)) {
+                lines.push(`• <b>${escapeHtml(item.timeLabel)}</b> · ${escapeHtml(item.ev.title || 'Événement')}`);
+            }
+            if (todayEvents.length > 8) {
+                lines.push(`• <i>+ ${todayEvents.length - 8} autre(s) événement(s)</i>`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    // 2. BUDGET ACTUEL DE TOUS LES COMPTES
+    if (cfg.sections.budget) {
+        const sharedAccIds = new Set(
+            (accountShares || [])
+                .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+                .map((s) => String(s.account_id))
+        );
+        const accessibleAccounts = (accounts || []).filter(
+            (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === String(userId) || sharedAccIds.has(String(a.id)))
+        );
+        const validAccIds = new Set(accessibleAccounts.map((a) => String(a.id)));
+
+        const normalizedTx = (transactions || [])
+            .filter((t) => validAccIds.has(String(t.accountId || t.account_id)))
+            .map((t) => ({
+                ...t,
+                accountId: t.accountId || t.account_id,
+                date: resolveTxDateISO(t.date, timezone),
+            }));
+
+        const safetyByAcc = new Map();
+        for (const sb of safetyBases || []) {
+            if (!sb || (sb.user_id && String(sb.user_id) !== String(userId))) continue;
+            safetyByAcc.set(String(sb.account_id), Number(sb.amount) || 0);
+        }
+
+        const lines = ['<b>BUDGET & COMPTES</b>'];
+        let totalBal = 0;
+        stats.accountsCount = accessibleAccounts.length;
+
+        if (accessibleAccounts.length === 0) {
+            lines.push('• Aucun compte configuré');
+        } else {
+            for (const acc of accessibleAccounts.slice(0, 10)) {
+                const bal = calculateAccountBalance(normalizedTx, acc.id, todayISO);
+                totalBal = Math.round((totalBal + bal) * 100) / 100;
+                const safety = safetyByAcc.get(String(acc.id)) || 0;
+                const lowWarn = safety > 0 && bal < safety ? ' <i>(sous seuil)</i>' : '';
+                lines.push(`• ${escapeHtml(acc.name || 'Compte')} : <b>${escapeHtml(formatEuroSigned(bal))}</b>${lowWarn}`);
+            }
+            if (accessibleAccounts.length > 10) {
+                for (const acc of accessibleAccounts.slice(10)) {
+                    totalBal = Math.round((totalBal + calculateAccountBalance(normalizedTx, acc.id, todayISO)) * 100) / 100;
+                }
+                lines.push(`• <i>+ ${accessibleAccounts.length - 10} autre(s) compte(s)</i>`);
+            }
+            lines.push(`• <b>Total global : ${escapeHtml(formatEuroSigned(totalBal))}</b>`);
+        }
+        stats.totalBalance = totalBal;
+
+        const dueSched = (scheduled || []).filter(
+            (s) => validAccIds.has(String(s.accountId || s.account_id)) &&
+                String(s.status || '').toLowerCase() !== 'completed' &&
+                resolveTxDateISO(s.date, timezone) <= todayISO
+        );
+        const dueRec = (recurring || []).filter(
+            (r) => validAccIds.has(String(r.accountId || r.account_id)) &&
+                r.next_due_date &&
+                resolveTxDateISO(r.next_due_date, timezone) <= todayISO &&
+                (!r.end_date || resolveTxDateISO(r.end_date, timezone) >= todayISO)
+        );
+        const pendingOpsCount = dueSched.length + dueRec.length;
+        if (pendingOpsCount > 0) {
+            lines.push(`• <i>Opérations à valider aujourd’hui : ${pendingOpsCount}</i>`);
+        }
+
+        blocks.push(lines.join('\n'));
+    }
+
+    // 3. TOTAL TÂCHES À FAIRE AUJOURD'HUI & RETARDS
+    const accessibleTodos = filterAccessibleTodos({
+        todos,
+        todoLists,
+        todoListShares,
+        currentUserId: userId,
+        currentEmail: cleanEmail,
+    }).filter((t) => !isTodoCompleted(t));
+
+    const overdueTodos = [];
+    const todayTodos = [];
+
+    for (const t of accessibleTodos) {
+        const dueStr = t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline).trim())
+            ? String(t.deadline).trim().slice(0, 10)
+            : '';
+        let schedStr = '';
+        let schedTime = '';
+        if (t.scheduled_date) {
+            const rawS = String(t.scheduled_date).trim();
+            if (rawS.includes('T') && (rawS.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(rawS))) {
+                const dt = new Date(rawS);
+                if (!Number.isNaN(dt.getTime())) {
+                    const loc = getLocalParts(dt, timezone);
+                    schedStr = loc.dateISO;
+                    schedTime = loc.timeStr;
+                }
+            } else if (/^\d{4}-\d{2}-\d{2}/.test(rawS)) {
+                schedStr = rawS.slice(0, 10);
+            }
+        }
+
+        const effectiveDates = [dueStr, schedStr].filter(Boolean);
+        if (effectiveDates.length === 0) continue;
+
+        const isDueToday = dueStr === todayISO || schedStr === todayISO;
+        const overdueDates = effectiveDates.filter((d) => d < todayISO).sort();
+        const isOverdue = !isDueToday && overdueDates.length > 0;
+
+        if (isDueToday) {
+            todayTodos.push({ todo: t, schedTime, isScheduled: schedStr === todayISO });
+        } else if (isOverdue) {
+            overdueTodos.push({ todo: t, dateRef: overdueDates[0] });
+        }
+    }
+
+    stats.todosTodayCount = todayTodos.length;
+    stats.todosOverdueCount = overdueTodos.length;
+
+    if (cfg.sections.todos) {
+        const totalAction = todayTodos.length + overdueTodos.length;
+        const lines = [
+            `<b>TO-DO DU JOUR (${todayTodos.length}) · ${overdueTodos.length} EN RETARD</b>`,
+        ];
+        if (totalAction === 0) {
+            lines.push('• Aucune tâche prévue ou en retard aujourd’hui');
+        } else {
+            lines.push(`• Total à traiter : <b>${totalAction} tâche(s)</b> (${accessibleTodos.length} actives au total)`);
+            for (const item of overdueTodos.slice(0, 5)) {
+                lines.push(`• <b>[Retard · ${escapeHtml(toShortDateFr(item.dateRef))}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+            }
+            for (const item of todayTodos.slice(0, 6)) {
+                const tag = item.schedTime ? `Planifié ${item.schedTime}` : 'Aujourd’hui';
+                lines.push(`• <b>[${escapeHtml(tag)}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+            }
+            const shown = Math.min(overdueTodos.length, 5) + Math.min(todayTodos.length, 6);
+            if (totalAction > shown) {
+                lines.push(`• <i>+ ${totalAction - shown} autre(s) tâche(s)</i>`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    // 4. ÉCHÉANCES PROJETS & ÉTAPES
+    if (cfg.sections.projects) {
+        const soonLimitISO = addDaysISO(todayISO, 3);
+        const projectAlerts = [];
+
+        for (const p of projects || []) {
+            if (!hasProjectAccess({ project: p, currentUserId: userId, currentEmail: cleanEmail, projectShares })) continue;
+            if (isProjectFinished(p)) continue;
+
+            if (p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline).trim())) {
+                const dISO = String(p.deadline).trim().slice(0, 10);
+                if (dISO <= soonLimitISO) {
+                    const meta = getDeadlineMeta(dISO, p.status, todayISO);
+                    projectAlerts.push({
+                        sortDate: dISO,
+                        label: dISO < todayISO ? meta.label : (dISO === todayISO ? 'Aujourd’hui' : toShortDateFr(dISO)),
+                        title: p.title || 'Projet',
+                        progress: Number(p.progress) || 0,
+                        isStep: false,
+                    });
+                }
+            }
+
+            const steps = flattenProjectSteps(extractObjectiveItems(p.objectives || []));
+            for (const s of steps) {
+                if (s.completed || !s.dueDate || !/^\d{4}-\d{2}-\d{2}/.test(String(s.dueDate).trim())) continue;
+                const dISO = String(s.dueDate).trim().slice(0, 10);
+                if (dISO <= soonLimitISO) {
+                    const meta = getDeadlineMeta(dISO, '', todayISO);
+                    projectAlerts.push({
+                        sortDate: dISO,
+                        label: dISO < todayISO ? meta.label : (dISO === todayISO ? 'Étape aujourd’hui' : `Étape ${toShortDateFr(dISO)}`),
+                        title: `${p.title || 'Projet'} › ${s.displayText}`,
+                        isStep: true,
+                    });
+                }
+            }
+        }
+
+        projectAlerts.sort((a, b) => a.sortDate.localeCompare(b.sortDate));
+        stats.projectAlertsCount = projectAlerts.length;
+
+        const lines = [`<b>PROJETS & ÉTAPES (${projectAlerts.length})</b>`];
+        if (projectAlerts.length === 0) {
+            lines.push('• Aucune échéance projet immédiate (sous 3 jours)');
+        } else {
+            for (const pa of projectAlerts.slice(0, 7)) {
+                const progStr = !pa.isStep ? ` (${pa.progress}%)` : '';
+                lines.push(`• <b>[${escapeHtml(pa.label)}]</b> ${escapeHtml(pa.title)}${progStr}`);
+            }
+            if (projectAlerts.length > 7) {
+                lines.push(`• <i>+ ${projectAlerts.length - 7} autre(s) échéance(s)</i>`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    // 5. BILAN D'HIER (RETARDS, HABITUDES RATÉES & REPORTÉES)
+    if (cfg.sections.yesterdayRecap) {
+        const userHabits = (habits || []).filter(
+            (h) => h && !h.is_archived && (!h.user_id || String(h.user_id) === String(userId))
+        );
+        const userLogs = (habitLogs || []).filter(
+            (l) => l && l.completed !== false && (!l.user_id || String(l.user_id) === String(userId))
+        );
+
+        const missedHabits = [];
+        const deferredHabits = [];
+        let yesterdayDone = 0;
+        let yesterdayTotal = 0;
+        let todayDueCount = 0;
+        let todayCatchupCount = 0;
+
+        for (const h of userHabits) {
+            const evalToday = evaluateHabitWeek(h, userLogs, todayISO, todayISO, { globalStartDate: globalHabitStartDate });
+            const wdToday = evalToday.weekDays.find((d) => d.dateStr === todayISO);
+            if (wdToday && wdToday.isActiveDay && (wdToday.isScheduled || wdToday.isCatchupSlot || wdToday.isDone)) {
+                todayDueCount += 1;
+                if (wdToday.isCatchupSlot && !wdToday.isScheduled) {
+                    todayCatchupCount += 1;
+                }
+            }
+
+            const sameCycle = yesterdayISO >= (evalToday.cycleStart || '') && yesterdayISO <= (evalToday.cycleEnd || '');
+            const evalYest = sameCycle
+                ? evalToday
+                : evaluateHabitWeek(h, userLogs, yesterdayISO, todayISO, { globalStartDate: globalHabitStartDate });
+            const wdYest = evalYest.weekDays.find((d) => d.dateStr === yesterdayISO);
+
+            if (!wdYest || !wdYest.isActiveDay) continue;
+            const wasDueYesterday = wdYest.isScheduled || wdYest.isCatchupSlot || wdYest.isDone;
+            if (!wasDueYesterday) continue;
+
+            yesterdayTotal += 1;
+            if (wdYest.isDone || wdYest.status === 'compensated') {
+                yesterdayDone += 1;
+            } else if (wdYest.status === 'deferred') {
+                const pendingSlots = sameCycle ? evalToday.catchupPendingCount : evalYest.catchupPendingCount;
+                if (pendingSlots > 0) {
+                    deferredHabits.push({ name: h.name || 'Habitude', cycleDays: evalToday.cycleDays });
+                } else {
+                    missedHabits.push({ name: h.name || 'Habitude', reason: 'fin de cycle' });
+                }
+            } else {
+                missedHabits.push({ name: h.name || 'Habitude', reason: evalYest.catchup ? 'non rattrapable' : 'fixe' });
+            }
+        }
+
+        const yesterdayTodosUnfinished = overdueTodos.filter((o) => o.dateRef === yesterdayISO);
+        stats.habitsYesterdayDone = yesterdayDone;
+        stats.habitsYesterdayTotal = yesterdayTotal;
+        stats.habitsMissed = missedHabits.length;
+        stats.habitsDeferred = deferredHabits.length;
+        stats.habitsTodayDue = todayDueCount;
+
+        const lines = [`<b>BILAN D’HIER (${escapeHtml(formatFrDayHeader(yesterdayISO))})</b>`];
+        lines.push(`• Tâches d’hier non bouclées : <b>${yesterdayTodosUnfinished.length}</b> (total en retard : ${overdueTodos.length})`);
+
+        if (userHabits.length === 0) {
+            lines.push('• Habitudes : aucune habitude active');
+        } else {
+            lines.push(`• Habitudes hier : <b>${yesterdayDone}/${yesterdayTotal}</b> validée(s)`);
+            for (const m of missedHabits.slice(0, 5)) {
+                lines.push(`  – Ratée : <b>${escapeHtml(m.name)}</b> <i>(${escapeHtml(m.reason)})</i>`);
+            }
+            for (const df of deferredHabits.slice(0, 5)) {
+                lines.push(`  – Reportée à rattraper : <b>${escapeHtml(df.name)}</b> <i>(cycle ${df.cycleDays} j)</i>`);
+            }
+            const catchupNote = todayCatchupCount > 0 ? ` (dont ${todayCatchupCount} rattrapage)` : '';
+            lines.push(`• Habitudes prévues aujourd’hui : <b>${todayDueCount}</b>${catchupNote}`);
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    if (blocks.length === 1) {
+        blocks.push('• Aucun bloc activé dans Paramètres → Briefing Matinal.');
+    }
+
+    let message = blocks.join('\n\n');
+    if (message.length > 3950) {
+        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
+    }
+    return { message, stats, todayISO, yesterdayISO };
+}

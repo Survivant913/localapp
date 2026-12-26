@@ -18,6 +18,19 @@ export const TELEGRAM_DEADLINE_OPTIONS = [
     { id: 'same_morning', label: 'Le matin du jour J' },
 ];
 
+export const TELEGRAM_BRIEFING_SECTIONS = [
+    { id: 'events', label: 'Événements du jour' },
+    { id: 'budget', label: 'Solde actuel de tous les comptes' },
+    { id: 'todos', label: 'Total tâches du jour & retards' },
+    { id: 'projects', label: 'Échéances Projets & étapes' },
+    { id: 'yesterdayRecap', label: 'Bilan veille (retards, habitudes ratées/reportées)' },
+];
+
+export const TELEGRAM_BRIEFING_DAYS_OPTIONS = [
+    { id: 'all', label: 'Tous les jours' },
+    { id: 'weekdays', label: 'Lun – Ven' },
+];
+
 const VALID_DEADLINE_IDS = new Set(TELEGRAM_DEADLINE_OPTIONS.map((o) => o.id));
 
 export const TELEGRAM_COMMON_TIMEZONES = [
@@ -44,6 +57,19 @@ export function detectBrowserTimezone() {
     return 'Europe/Paris';
 }
 
+export const DEFAULT_MORNING_BRIEFING = {
+    enabled: false,
+    time: '08:00',
+    days: 'all',
+    sections: {
+        events: true,
+        budget: true,
+        todos: true,
+        projects: true,
+        yesterdayRecap: true,
+    },
+};
+
 export const DEFAULT_TELEGRAM_SETTINGS = {
     enabled: false,
     chatId: '',
@@ -55,6 +81,7 @@ export const DEFAULT_TELEGRAM_SETTINGS = {
     notifyTodos: true,
     notifyInvites: true,
     notifyMessages: true,
+    morningBriefing: { ...DEFAULT_MORNING_BRIEFING, sections: { ...DEFAULT_MORNING_BRIEFING.sections } },
     timezone: 'Europe/Paris',
 };
 
@@ -101,7 +128,7 @@ export function normalizeDeadlineReminders(rawList) {
         const seen = new Set();
         const out = [];
         for (const id of rawList) {
-            const clean = String(id || '').trim();
+            const clean = String(id ?? '').trim();
             if (VALID_DEADLINE_IDS.has(clean) && !seen.has(clean)) {
                 seen.add(clean);
                 out.push(clean);
@@ -112,10 +139,31 @@ export function normalizeDeadlineReminders(rawList) {
     return [...DEFAULT_TELEGRAM_SETTINGS.deadlineReminders];
 }
 
-export function normalizeMorningTime(rawTime) {
+export function normalizeTimeHHMM(rawTime, fallback = '08:30') {
     const str = String(rawTime || '').trim();
     if (/^([01]\d|2[0-3]):[0-5]\d$/.test(str)) return str;
-    return DEFAULT_TELEGRAM_SETTINGS.deadlineMorningTime;
+    return fallback;
+}
+
+export function normalizeMorningTime(rawTime) {
+    return normalizeTimeHHMM(rawTime, DEFAULT_TELEGRAM_SETTINGS.deadlineMorningTime);
+}
+
+export function normalizeMorningBriefing(raw) {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    const sec = obj.sections && typeof obj.sections === 'object' ? obj.sections : {};
+    return {
+        enabled: Boolean(obj.enabled),
+        time: normalizeTimeHHMM(obj.time, DEFAULT_MORNING_BRIEFING.time),
+        days: obj.days === 'weekdays' ? 'weekdays' : 'all',
+        sections: {
+            events: sec.events !== undefined ? Boolean(sec.events) : true,
+            budget: sec.budget !== undefined ? Boolean(sec.budget) : true,
+            todos: sec.todos !== undefined ? Boolean(sec.todos) : true,
+            projects: sec.projects !== undefined ? Boolean(sec.projects) : true,
+            yesterdayRecap: sec.yesterdayRecap !== undefined ? Boolean(sec.yesterdayRecap) : true,
+        },
+    };
 }
 
 export function formatLeadOffsetLabel(offsetMin) {
@@ -145,6 +193,7 @@ export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null
             'leadMinutes' in settings ||
             'leadOffsets' in settings ||
             'deadlineReminders' in settings ||
+            'morningBriefing' in settings ||
             'notifyEvents' in settings
         )
             ? settings
@@ -166,13 +215,19 @@ export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null
         notifyTodos: raw.notifyTodos !== undefined ? Boolean(raw.notifyTodos) : DEFAULT_TELEGRAM_SETTINGS.notifyTodos,
         notifyInvites: raw.notifyInvites !== undefined ? Boolean(raw.notifyInvites) : DEFAULT_TELEGRAM_SETTINGS.notifyInvites,
         notifyMessages: raw.notifyMessages !== undefined ? Boolean(raw.notifyMessages) : DEFAULT_TELEGRAM_SETTINGS.notifyMessages,
+        morningBriefing: normalizeMorningBriefing(raw.morningBriefing),
         timezone,
     };
 }
 
 export function mergeTelegramIntoSettings(baseSettings = {}, telegramPatch = {}) {
     const current = normalizeTelegramSettings(baseSettings);
-    const nextTelegram = normalizeTelegramSettings({ ...current, ...telegramPatch }, current.timezone);
+    const mergedRaw = {
+        ...current,
+        ...telegramPatch,
+        ...(telegramPatch.morningBriefing ? { morningBriefing: normalizeMorningBriefing(telegramPatch.morningBriefing) } : {}),
+    };
+    const nextTelegram = normalizeTelegramSettings(mergedRaw, current.timezone);
     return {
         ...(baseSettings && typeof baseSettings === 'object' ? baseSettings : {}),
         telegram: nextTelegram,

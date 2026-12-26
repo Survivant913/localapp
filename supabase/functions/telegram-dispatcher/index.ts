@@ -146,6 +146,623 @@ const isWithinOffsetWindow = (targetMs: number, offsetMin: number, nowMs: number
     return sinceTargetMs >= -5_000 && sinceTargetMs <= 150_000;
 };
 
+const getLocalWeekdayShort = (date: Date, timeZone: string): string => {
+    return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(date);
+};
+
+const formatFrDayHeader = (dateISO: string): string => {
+    const dt = new Date(`${dateISO}T12:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return dateISO;
+    const label = new Intl.DateTimeFormat('fr-FR', {
+        timeZone: 'UTC',
+        weekday: 'long',
+        day: 'numeric',
+        month: 'short',
+    }).format(dt);
+    return label.charAt(0).toUpperCase() + label.slice(1);
+};
+
+const toShortDateFr = (dateISO: string): string => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateISO || ''));
+    if (!match) return String(dateISO || '');
+    return `${match[3]}/${match[2]}`;
+};
+
+const formatEuroSigned = (amount: number): string => {
+    const n = Math.round((Number(amount) || 0) * 100) / 100;
+    const sign = n > 0 ? '+' : n < 0 ? '-' : '';
+    const formatted = Math.abs(n).toLocaleString('fr-FR', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+    return `${sign}${formatted} €`;
+};
+
+const normalizeTimeHHMM = (raw: unknown, fallback: string): string => {
+    const s = String(raw ?? '').trim();
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : fallback;
+};
+
+const normalizeMorningBriefing = (raw: any) => {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    const sec = obj.sections && typeof obj.sections === 'object' ? obj.sections : {};
+    return {
+        enabled: Boolean(obj.enabled),
+        time: normalizeTimeHHMM(obj.time, '08:00'),
+        days: obj.days === 'weekdays' ? 'weekdays' : 'all',
+        sections: {
+            events: sec.events !== undefined ? Boolean(sec.events) : true,
+            budget: sec.budget !== undefined ? Boolean(sec.budget) : true,
+            todos: sec.todos !== undefined ? Boolean(sec.todos) : true,
+            projects: sec.projects !== undefined ? Boolean(sec.projects) : true,
+            yesterdayRecap: sec.yesterdayRecap !== undefined ? Boolean(sec.yesterdayRecap) : true,
+        },
+    };
+};
+
+const resolveDateISOInTZ = (rawDate: unknown, timeZone: string): string => {
+    if (!rawDate) return '';
+    const str = String(rawDate).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+        if (str.includes('T') && (str.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(str))) {
+            const dt = new Date(str);
+            if (!Number.isNaN(dt.getTime())) return getLocalDateAndMinutes(dt, timeZone).dateISO;
+        }
+        return str.slice(0, 10);
+    }
+    const dt = new Date(str);
+    return Number.isNaN(dt.getTime()) ? '' : getLocalDateAndMinutes(dt, timeZone).dateISO;
+};
+
+const evaluateHabitCycleBriefing = (habit: any, doneSet: Set<string>, targetISO: string, realTodayISO: string, globalStartDate: string) => {
+    const dow = habit?.days_of_week;
+    const scheduledDays: number[] = Array.isArray(dow)
+        ? dow
+        : (Array.isArray(dow?.days) ? dow.days : [0, 1, 2, 3, 4, 5, 6]);
+    const catchup = !Array.isArray(dow) && Boolean(dow?.catchup);
+    const rawCycle = !Array.isArray(dow) ? Number(dow?.cycleDays) : 7;
+    const cycleDays = [7, 10, 14].includes(rawCycle) ? rawCycle : 7;
+
+    const explicitStart = !Array.isArray(dow) ? resolveDateISOInTZ(dow?.startDate || habit?.start_date, 'UTC') : '';
+    const createdISO = resolveDateISOInTZ(habit?.created_at, 'UTC');
+    const globalISO = resolveDateISOInTZ(globalStartDate, 'UTC');
+    let effectiveStart = '';
+    if (explicitStart) {
+        effectiveStart = globalISO && globalISO > explicitStart ? globalISO : explicitStart;
+    } else if (globalISO) {
+        effectiveStart = globalISO;
+    } else {
+        effectiveStart = createdISO;
+        if (doneSet.size > 0) {
+            const earliest = Array.from(doneSet).sort()[0];
+            if (earliest && (!effectiveStart || earliest < effectiveStart)) effectiveStart = earliest;
+        }
+    }
+
+    const diffDays = (aISO: string, bISO: string): number => {
+        const a = new Date(`${aISO}T12:00:00Z`).getTime();
+        const b = new Date(`${bISO}T12:00:00Z`).getTime();
+        return Math.round((a - b) / 86400_000);
+    };
+    const getJsDay = (iso: string): number => new Date(`${iso}T12:00:00Z`).getUTCDay();
+
+    let cycleStart = '';
+    const jsDay = getJsDay(targetISO);
+    const mondayFallback = addDaysISO(targetISO, jsDay === 0 ? -6 : 1 - jsDay);
+    if (cycleDays === 7) {
+        cycleStart = mondayFallback;
+    } else {
+        const anchor = effectiveStart || mondayFallback;
+        const delta = diffDays(targetISO, anchor);
+        const idx = Math.floor(delta / cycleDays);
+        cycleStart = addDaysISO(anchor, idx * cycleDays);
+    }
+
+    const cycleEnd = addDaysISO(cycleStart, cycleDays - 1);
+    const isActive = (iso: string) => !effectiveStart || iso >= effectiveStart;
+    const days: Array<{
+        dateStr: string;
+        isActiveDay: boolean;
+        isScheduled: boolean;
+        isDone: boolean;
+        isCatchupSlot: boolean;
+        status: string;
+    }> = [];
+
+    if (!catchup) {
+        for (let i = 0; i < cycleDays; i++) {
+            const ds = addDaysISO(cycleStart, i);
+            const active = isActive(ds);
+            const rawDone = doneSet.has(ds);
+            const isDone = active && rawDone;
+            const isScheduled = active && scheduledDays.includes(getJsDay(ds));
+            let status = 'off';
+            if (!active) status = 'not_started';
+            else if (isDone) status = 'done';
+            else if (isScheduled) status = ds < realTodayISO ? 'missed' : (ds === realTodayISO ? 'due' : 'upcoming');
+            days.push({ dateStr: ds, isActiveDay: active, isScheduled, isDone, isCatchupSlot: false, status });
+        }
+        return { cycleDays, cycleStart, cycleEnd, catchup: false, catchupPendingCount: 0, weekDays: days };
+    }
+
+    let backlog = 0;
+    let credit = 0;
+    for (let i = 0; i < cycleDays; i++) {
+        const ds = addDaysISO(cycleStart, i);
+        const active = isActive(ds);
+        const rawDone = doneSet.has(ds);
+        const isDone = active && rawDone;
+        const isScheduled = active && scheduledDays.includes(getJsDay(ds));
+        let isCatchupSlot = false;
+        let status = 'off';
+
+        if (!active) {
+            status = 'not_started';
+        } else if (ds < realTodayISO) {
+            if (isDone) {
+                status = 'done';
+                if (!isScheduled) {
+                    if (backlog > 0) { backlog--; isCatchupSlot = true; }
+                    else credit++;
+                }
+            } else if (isScheduled) {
+                if (credit > 0) { credit--; status = 'compensated'; }
+                else { backlog++; status = 'deferred'; }
+            }
+        } else {
+            if (isDone) {
+                status = 'done';
+                if (!isScheduled) {
+                    if (backlog > 0) { backlog--; isCatchupSlot = true; }
+                    else credit++;
+                }
+            } else if (isScheduled) {
+                status = ds === realTodayISO ? 'due' : 'upcoming';
+            } else if (backlog > 0) {
+                isCatchupSlot = true;
+                backlog--;
+                status = ds === realTodayISO ? 'catchup' : 'upcoming_catchup';
+            }
+        }
+        days.push({ dateStr: ds, isActiveDay: active, isScheduled, isDone, isCatchupSlot, status });
+    }
+
+    const laterComp = days.filter((d) => d.isDone && !d.isScheduled).length;
+    let avail = laterComp;
+    for (const d of days) {
+        if (d.status === 'compensated' && avail > 0) avail--;
+    }
+    for (const d of days) {
+        if (d.status === 'deferred' && avail > 0) {
+            d.status = 'compensated';
+            avail--;
+        }
+    }
+    const catchupPendingCount = days.filter((d) => d.isCatchupSlot && !d.isDone && d.dateStr >= realTodayISO).length;
+    return { cycleDays, cycleStart, cycleEnd, catchup: true, catchupPendingCount, weekDays: days };
+};
+
+const flattenIncompleteProjectSteps = (objectives: any[]) => {
+    const out: Array<{ title: string; dueDate: string }> = [];
+    for (const obj of Array.isArray(objectives) ? objectives : []) {
+        if (!obj || obj.isBudgetMeta === true || obj.id === '__budget_meta__') continue;
+        const subs = Array.isArray(obj.subObjectives) ? obj.subObjectives : [];
+        if (subs.length > 0) {
+            for (const sub of subs) {
+                if (!sub || sub.completed) continue;
+                const due = String(sub.dueDate || obj.dueDate || '').trim();
+                if (/^\d{4}-\d{2}-\d{2}/.test(due)) {
+                    out.push({ title: `${obj.title || ''} › ${sub.title || ''}`, dueDate: due.slice(0, 10) });
+                }
+            }
+        } else if (!obj.completed) {
+            const due = String(obj.dueDate || '').trim();
+            if (/^\d{4}-\d{2}-\d{2}/.test(due)) {
+                out.push({ title: String(obj.title || 'Étape'), dueDate: due.slice(0, 10) });
+            }
+        }
+    }
+    return out;
+};
+
+const buildMorningBriefingHtml = (params: {
+    userId: string;
+    userEmail: string;
+    timezone: string;
+    now: Date;
+    briefingConfig: any;
+    globalHabitStartDate: string;
+    calendarEvents: any[];
+    eventParticipants: any[];
+    accounts: any[];
+    accountShares: any[];
+    transactions: any[];
+    safetyBases: any[];
+    scheduled: any[];
+    recurring: any[];
+    todos: any[];
+    todoLists: any[];
+    todoListShares: any[];
+    projects: any[];
+    projectShares: any[];
+    habits: any[];
+    habitLogs: any[];
+}) => {
+    const {
+        userId,
+        userEmail,
+        timezone,
+        now,
+        briefingConfig,
+        globalHabitStartDate,
+        calendarEvents,
+        eventParticipants,
+        accounts,
+        accountShares,
+        transactions,
+        safetyBases,
+        scheduled,
+        recurring,
+        todos,
+        todoLists,
+        todoListShares,
+        projects,
+        projectShares,
+        habits,
+        habitLogs,
+    } = params;
+
+    const cfg = normalizeMorningBriefing(briefingConfig);
+    const cleanEmail = normalizeEmail(userEmail);
+    const todayISO = getLocalDateAndMinutes(now, timezone).dateISO;
+    const yesterdayISO = addDaysISO(todayISO, -1);
+
+    const blocks = [`<b>BRIEFING DU JOUR — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+
+    if (cfg.sections.events) {
+        const partsByEv = new Map<string, Array<{ email: string; status: string }>>();
+        for (const ep of eventParticipants || []) {
+            const k = String(ep.event_id);
+            const arr = partsByEv.get(k) || [];
+            arr.push({ email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+            partsByEv.set(k, arr);
+        }
+
+        const todayEvents: Array<{ ev: any; isAllDay: boolean; startMs: number; timeLabel: string }> = [];
+        for (const ev of calendarEvents || []) {
+            const isOwner = String(ev.user_id) === userId;
+            const parts = partsByEv.get(String(ev.id)) || [];
+            const myPart = cleanEmail ? parts.find((p) => p.email === cleanEmail) : undefined;
+            const legacyInvited = Boolean(cleanEmail && hasInvitedEmail(ev.invited_email, cleanEmail));
+            if (!isOwner && !myPart && !legacyInvited) continue;
+            if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+            if (!isOwner && myPart?.status === 'declined') continue;
+
+            const startDt = ev.start_time ? new Date(String(ev.start_time)) : null;
+            if (!startDt || Number.isNaN(startDt.getTime())) continue;
+            const startLoc = getLocalDateAndMinutes(startDt, timezone);
+            const endDt = ev.end_time ? new Date(String(ev.end_time)) : null;
+            const endLoc = endDt && !Number.isNaN(endDt.getTime()) ? getLocalDateAndMinutes(endDt, timezone) : null;
+
+            const coversToday = startLoc.dateISO === todayISO || (
+                Boolean(ev.is_all_day) && Boolean(endLoc) && startLoc.dateISO <= todayISO && endLoc!.dateISO >= todayISO
+            );
+            if (!coversToday) continue;
+
+            todayEvents.push({
+                ev,
+                isAllDay: Boolean(ev.is_all_day),
+                startMs: startDt.getTime(),
+                timeLabel: ev.is_all_day
+                    ? 'Toute la journée'
+                    : (endLoc ? `${startLoc.timeStr} – ${endLoc.timeStr}` : startLoc.timeStr),
+            });
+        }
+
+        todayEvents.sort((a, b) => {
+            if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+            return a.startMs - b.startMs;
+        });
+
+        const lines = [`<b>AGENDA DU JOUR (${todayEvents.length})</b>`];
+        if (todayEvents.length === 0) {
+            lines.push('• Aucun événement prévu aujourd’hui');
+        } else {
+            for (const item of todayEvents.slice(0, 8)) {
+                lines.push(`• <b>${escapeHtml(item.timeLabel)}</b> · ${escapeHtml(item.ev.title || 'Événement')}`);
+            }
+            if (todayEvents.length > 8) {
+                lines.push(`• <i>+ ${todayEvents.length - 8} autre(s) événement(s)</i>`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    if (cfg.sections.budget) {
+        const sharedAccIds = new Set<string>(
+            (accountShares || [])
+                .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+                .map((s) => String(s.account_id))
+        );
+        const accessibleAccounts = (accounts || []).filter(
+            (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === userId || sharedAccIds.has(String(a.id)))
+        );
+        const validAccIds = new Set(accessibleAccounts.map((a) => String(a.id)));
+
+        const balByAcc = new Map<string, number>();
+        for (const t of transactions || []) {
+            const accId = String(t.account_id || t.accountId || '');
+            if (!validAccIds.has(accId)) continue;
+            const dISO = resolveDateISOInTZ(t.date, timezone);
+            if (!dISO || dISO > todayISO) continue;
+            const amt = Number(t.amount) || 0;
+            const prev = balByAcc.get(accId) || 0;
+            if (t.type === 'income') balByAcc.set(accId, prev + amt);
+            else if (t.type === 'expense') balByAcc.set(accId, prev - amt);
+        }
+
+        const safetyByAcc = new Map<string, number>();
+        for (const sb of safetyBases || []) {
+            if (!sb || (sb.user_id && String(sb.user_id) !== userId)) continue;
+            safetyByAcc.set(String(sb.account_id), Number(sb.amount) || 0);
+        }
+
+        const lines = ['<b>BUDGET & COMPTES</b>'];
+        let totalBal = 0;
+        if (accessibleAccounts.length === 0) {
+            lines.push('• Aucun compte configuré');
+        } else {
+            for (const acc of accessibleAccounts.slice(0, 10)) {
+                const bal = Math.round((balByAcc.get(String(acc.id)) || 0) * 100) / 100;
+                totalBal = Math.round((totalBal + bal) * 100) / 100;
+                const safety = safetyByAcc.get(String(acc.id)) || 0;
+                const lowWarn = safety > 0 && bal < safety ? ' <i>(sous seuil)</i>' : '';
+                lines.push(`• ${escapeHtml(acc.name || 'Compte')} : <b>${escapeHtml(formatEuroSigned(bal))}</b>${lowWarn}`);
+            }
+            if (accessibleAccounts.length > 10) {
+                for (const acc of accessibleAccounts.slice(10)) {
+                    const bal = Math.round((balByAcc.get(String(acc.id)) || 0) * 100) / 100;
+                    totalBal = Math.round((totalBal + bal) * 100) / 100;
+                }
+                lines.push(`• <i>+ ${accessibleAccounts.length - 10} autre(s) compte(s)</i>`);
+            }
+            lines.push(`• <b>Total global : ${escapeHtml(formatEuroSigned(totalBal))}</b>`);
+        }
+
+        const dueSched = (scheduled || []).filter(
+            (s) => validAccIds.has(String(s.account_id || s.accountId)) &&
+                String(s.status || '').toLowerCase() !== 'completed' &&
+                resolveDateISOInTZ(s.date, timezone) <= todayISO
+        );
+        const dueRec = (recurring || []).filter(
+            (r) => validAccIds.has(String(r.account_id || r.accountId)) &&
+                r.next_due_date &&
+                resolveDateISOInTZ(r.next_due_date, timezone) <= todayISO &&
+                (!r.end_date || resolveDateISOInTZ(r.end_date, timezone) >= todayISO)
+        );
+        const pendingOpsCount = dueSched.length + dueRec.length;
+        if (pendingOpsCount > 0) {
+            lines.push(`• <i>Opérations à valider aujourd’hui : ${pendingOpsCount}</i>`);
+        }
+
+        blocks.push(lines.join('\n'));
+    }
+
+    const accessibleListIds = new Set<string>(['default']);
+    for (const l of todoLists || []) {
+        if (String(l.user_id) === userId) accessibleListIds.add(String(l.id));
+    }
+    if (cleanEmail) {
+        for (const sh of todoListShares || []) {
+            if (normalizeEmail(sh.user_email) === cleanEmail) accessibleListIds.add(String(sh.list_id));
+        }
+    }
+
+    const activeTodos = (todos || []).filter((t) => {
+        if (!t || t.completed || String(t.status || '').toLowerCase() === 'done') return false;
+        const lid = String(t.list_id || t.listId || 'default');
+        if (lid === 'default') return String(t.user_id) === userId;
+        return accessibleListIds.has(lid);
+    });
+
+    const overdueTodos: Array<{ todo: any; dateRef: string }> = [];
+    const todayTodos: Array<{ todo: any; schedTime: string }> = [];
+
+    for (const t of activeTodos) {
+        const dueStr = t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline).trim())
+            ? String(t.deadline).trim().slice(0, 10)
+            : '';
+        let schedStr = '';
+        let schedTime = '';
+        if (t.scheduled_date) {
+            const rawS = String(t.scheduled_date).trim();
+            if (rawS.includes('T') && (rawS.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(rawS))) {
+                const dt = new Date(rawS);
+                if (!Number.isNaN(dt.getTime())) {
+                    const loc = getLocalDateAndMinutes(dt, timezone);
+                    schedStr = loc.dateISO;
+                    schedTime = loc.timeStr;
+                }
+            } else if (/^\d{4}-\d{2}-\d{2}/.test(rawS)) {
+                schedStr = rawS.slice(0, 10);
+            }
+        }
+
+        const dates = [dueStr, schedStr].filter(Boolean);
+        if (dates.length === 0) continue;
+        const isToday = dueStr === todayISO || schedStr === todayISO;
+        const older = dates.filter((d) => d < todayISO).sort();
+        if (isToday) {
+            todayTodos.push({ todo: t, schedTime });
+        } else if (older.length > 0) {
+            overdueTodos.push({ todo: t, dateRef: older[0] });
+        }
+    }
+
+    if (cfg.sections.todos) {
+        const totalAction = todayTodos.length + overdueTodos.length;
+        const lines = [`<b>TO-DO DU JOUR (${todayTodos.length}) · ${overdueTodos.length} EN RETARD</b>`];
+        if (totalAction === 0) {
+            lines.push('• Aucune tâche prévue ou en retard aujourd’hui');
+        } else {
+            lines.push(`• Total à traiter : <b>${totalAction} tâche(s)</b> (${activeTodos.length} actives au total)`);
+            for (const item of overdueTodos.slice(0, 5)) {
+                lines.push(`• <b>[Retard · ${escapeHtml(toShortDateFr(item.dateRef))}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+            }
+            for (const item of todayTodos.slice(0, 6)) {
+                const tag = item.schedTime ? `Planifié ${item.schedTime}` : 'Aujourd’hui';
+                lines.push(`• <b>[${escapeHtml(tag)}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+            }
+            const shown = Math.min(overdueTodos.length, 5) + Math.min(todayTodos.length, 6);
+            if (totalAction > shown) {
+                lines.push(`• <i>+ ${totalAction - shown} autre(s) tâche(s)</i>`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    if (cfg.sections.projects) {
+        const finishedSet = new Set(['terminé', 'termine', 'done', 'completed', 'archived', 'archivé', 'archive', 'annulé', 'annule', 'cancelled', 'canceled']);
+        const sharedProjIds = new Set<string>(
+            (projectShares || [])
+                .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+                .map((s) => String(s.project_id))
+        );
+        const soonLimitISO = addDaysISO(todayISO, 3);
+        const alerts: Array<{ sortDate: string; label: string; title: string; progress?: number; isStep: boolean }> = [];
+
+        for (const p of projects || []) {
+            const hasAccess = (!p.user_id || String(p.user_id) === userId || sharedProjIds.has(String(p.id)));
+            if (!hasAccess) continue;
+            if (finishedSet.has(String(p.status || '').trim().toLowerCase())) continue;
+
+            if (p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline).trim())) {
+                const dISO = String(p.deadline).trim().slice(0, 10);
+                if (dISO <= soonLimitISO) {
+                    const diffDays = Math.round((new Date(`${dISO}T12:00:00Z`).getTime() - new Date(`${todayISO}T12:00:00Z`).getTime()) / 86400_000);
+                    const lbl = diffDays < 0 ? `Retard ${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Aujourd’hui' : toShortDateFr(dISO));
+                    alerts.push({ sortDate: dISO, label: lbl, title: String(p.title || 'Projet'), progress: Number(p.progress) || 0, isStep: false });
+                }
+            }
+
+            for (const step of flattenIncompleteProjectSteps(p.objectives || [])) {
+                if (step.dueDate <= soonLimitISO) {
+                    const diffDays = Math.round((new Date(`${step.dueDate}T12:00:00Z`).getTime() - new Date(`${todayISO}T12:00:00Z`).getTime()) / 86400_000);
+                    const lbl = diffDays < 0 ? `Étape retard ${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Étape aujourd’hui' : `Étape ${toShortDateFr(step.dueDate)}`);
+                    alerts.push({ sortDate: step.dueDate, label: lbl, title: `${p.title || 'Projet'} › ${step.title}`, isStep: true });
+                }
+            }
+        }
+
+        alerts.sort((a, b) => a.sortDate.localeCompare(b.sortDate));
+        const lines = [`<b>PROJETS & ÉTAPES (${alerts.length})</b>`];
+        if (alerts.length === 0) {
+            lines.push('• Aucune échéance projet immédiate (sous 3 jours)');
+        } else {
+            for (const a of alerts.slice(0, 7)) {
+                const pStr = !a.isStep ? ` (${a.progress}%)` : '';
+                lines.push(`• <b>[${escapeHtml(a.label)}]</b> ${escapeHtml(a.title)}${pStr}`);
+            }
+            if (alerts.length > 7) {
+                lines.push(`• <i>+ ${alerts.length - 7} autre(s) échéance(s)</i>`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    if (cfg.sections.yesterdayRecap) {
+        const userHabits = (habits || []).filter(
+            (h) => h && !h.is_archived && (!h.user_id || String(h.user_id) === userId)
+        );
+        const logsByHabit = new Map<string, Set<string>>();
+        for (const l of habitLogs || []) {
+            if (!l || l.completed === false) continue;
+            if (l.user_id && String(l.user_id) !== userId) continue;
+            const dISO = resolveDateISOInTZ(l.date, timezone);
+            if (!dISO) continue;
+            const hk = String(l.habit_id);
+            if (!logsByHabit.has(hk)) logsByHabit.set(hk, new Set());
+            logsByHabit.get(hk)!.add(dISO);
+        }
+
+        const missedHabits: Array<{ name: string; reason: string }> = [];
+        const deferredHabits: Array<{ name: string; cycleDays: number }> = [];
+        let yesterdayDone = 0;
+        let yesterdayTotal = 0;
+        let todayDueCount = 0;
+        let todayCatchupCount = 0;
+
+        for (const h of userHabits) {
+            const doneSet = logsByHabit.get(String(h.id)) || new Set<string>();
+            if (Array.isArray(h.history)) {
+                for (const item of h.history) {
+                    const ds = resolveDateISOInTZ(item, timezone);
+                    if (ds) doneSet.add(ds);
+                }
+            }
+
+            const evalToday = evaluateHabitCycleBriefing(h, doneSet, todayISO, todayISO, globalHabitStartDate);
+            const wdToday = evalToday.weekDays.find((d) => d.dateStr === todayISO);
+            if (wdToday && wdToday.isActiveDay && (wdToday.isScheduled || wdToday.isCatchupSlot || wdToday.isDone)) {
+                todayDueCount += 1;
+                if (wdToday.isCatchupSlot && !wdToday.isScheduled) todayCatchupCount += 1;
+            }
+
+            const sameCycle = yesterdayISO >= evalToday.cycleStart && yesterdayISO <= evalToday.cycleEnd;
+            const evalYest = sameCycle
+                ? evalToday
+                : evaluateHabitCycleBriefing(h, doneSet, yesterdayISO, todayISO, globalHabitStartDate);
+            const wdYest = evalYest.weekDays.find((d) => d.dateStr === yesterdayISO);
+            if (!wdYest || !wdYest.isActiveDay) continue;
+            if (!(wdYest.isScheduled || wdYest.isCatchupSlot || wdYest.isDone)) continue;
+
+            yesterdayTotal += 1;
+            if (wdYest.isDone || wdYest.status === 'compensated') {
+                yesterdayDone += 1;
+            } else if (wdYest.status === 'deferred') {
+                const pendingSlots = sameCycle ? evalToday.catchupPendingCount : evalYest.catchupPendingCount;
+                if (pendingSlots > 0) {
+                    deferredHabits.push({ name: String(h.name || 'Habitude'), cycleDays: evalToday.cycleDays });
+                } else {
+                    missedHabits.push({ name: String(h.name || 'Habitude'), reason: 'fin de cycle' });
+                }
+            } else {
+                missedHabits.push({ name: String(h.name || 'Habitude'), reason: evalYest.catchup ? 'non rattrapable' : 'fixe' });
+            }
+        }
+
+        const yesterdayTodosUnfinished = overdueTodos.filter((o) => o.dateRef === yesterdayISO);
+        const lines = [`<b>BILAN D’HIER (${escapeHtml(formatFrDayHeader(yesterdayISO))})</b>`];
+        lines.push(`• Tâches d’hier non bouclées : <b>${yesterdayTodosUnfinished.length}</b> (total en retard : ${overdueTodos.length})`);
+
+        if (userHabits.length === 0) {
+            lines.push('• Habitudes : aucune habitude active');
+        } else {
+            lines.push(`• Habitudes hier : <b>${yesterdayDone}/${yesterdayTotal}</b> validée(s)`);
+            for (const m of missedHabits.slice(0, 5)) {
+                lines.push(`  – Ratée : <b>${escapeHtml(m.name)}</b> <i>(${escapeHtml(m.reason)})</i>`);
+            }
+            for (const df of deferredHabits.slice(0, 5)) {
+                lines.push(`  – Reportée à rattraper : <b>${escapeHtml(df.name)}</b> <i>(cycle ${df.cycleDays} j)</i>`);
+            }
+            const catchupNote = todayCatchupCount > 0 ? ` (dont ${todayCatchupCount} rattrapage)` : '';
+            lines.push(`• Habitudes prévues aujourd’hui : <b>${todayDueCount}</b>${catchupNote}`);
+        }
+        blocks.push(lines.join('\n'));
+    }
+
+    if (blocks.length === 1) {
+        blocks.push('• Aucun bloc activé dans Paramètres → Briefing Matinal.');
+    }
+
+    let message = blocks.join('\n\n');
+    if (message.length > 3950) {
+        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
+    }
+    return message;
+};
+
 const hasInvitedEmail = (invitedStr: unknown, targetEmail: string): boolean => {
     if (!invitedStr || !targetEmail) return false;
     return String(invitedStr)
@@ -153,6 +770,22 @@ const hasInvitedEmail = (invitedStr: unknown, targetEmail: string): boolean => {
         .map((s) => s.trim().toLowerCase())
         .includes(targetEmail);
 };
+
+async function fetchAllTransactions(supabaseAdmin: any) {
+    const all: any[] = [];
+    const pageSize = 1000;
+    for (let from = 0; from < 50_000; from += pageSize) {
+        const { data, error } = await supabaseAdmin
+            .from('transactions')
+            .select('id, account_id, amount, type, date')
+            .order('id', { ascending: true })
+            .range(from, from + pageSize - 1);
+        if (error || !data || data.length === 0) break;
+        all.push(...data);
+        if (data.length < pageSize) break;
+    }
+    return { data: all };
+}
 
 async function sendTelegramMessage(botToken: string, chatId: string, htmlText: string) {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
@@ -310,6 +943,112 @@ Deno.serve(async (req: Request) => {
     }
 
     // -------------------------------------------------------------------------
+    // MODE 1B : TEST MANUEL DU BRIEFING MATINAL (JWT utilisateur requis)
+    // -------------------------------------------------------------------------
+    if (mode === 'briefing_test') {
+        const authHeader = req.headers.get('Authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Authentification requise pour tester le Briefing.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const { data: authRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authRes?.user) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Session expirée ou invalide.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const user = authRes.user;
+        const { data: prof } = await supabaseAdmin
+            .from('profiles')
+            .select('settings')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        const profSettings = (prof?.settings as Record<string, any> | null) || {};
+        const tgCfg = profSettings.telegram || {};
+        const targetChatId = String(body?.chatId ?? tgCfg.chatId ?? '').trim();
+        const tz = safeTimezone(body?.timezone ?? tgCfg.timezone);
+        const briefingCfg = normalizeMorningBriefing(body?.briefingConfig ?? tgCfg.morningBriefing);
+
+        if (!isValidChatId(targetChatId)) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Chat ID Telegram invalide (format numérique attendu).' }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        const nowTest = new Date();
+        const nowTestMs = nowTest.getTime();
+        const testIsoMinus48h = new Date(nowTestMs - 48 * 3600_000).toISOString();
+        const testIsoPlus48h = new Date(nowTestMs + 48 * 3600_000).toISOString();
+        const testIsoMinus30dDate = new Date(nowTestMs - 30 * 24 * 3600_000).toISOString().slice(0, 10);
+
+        const [
+            evRes, epRes, accRes, accShRes, txRes, sbRes, schedRes, recRes,
+            tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
+        ] = await Promise.all([
+            supabaseAdmin.from('calendar_events').select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status').gte('start_time', testIsoMinus48h).lte('start_time', testIsoPlus48h),
+            supabaseAdmin.from('event_participants').select('event_id, user_email, status'),
+            supabaseAdmin.from('accounts').select('id, user_id, name'),
+            supabaseAdmin.from('account_shares').select('account_id, user_email'),
+            fetchAllTransactions(supabaseAdmin),
+            supabaseAdmin.from('safety_bases').select('user_id, account_id, amount'),
+            supabaseAdmin.from('scheduled').select('id, account_id, date, status'),
+            supabaseAdmin.from('recurring').select('id, account_id, next_due_date, end_date'),
+            supabaseAdmin.from('todos').select('id, user_id, text, completed, status, deadline, scheduled_date, list_id').neq('completed', true),
+            supabaseAdmin.from('todo_lists').select('id, user_id, name'),
+            supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
+            supabaseAdmin.from('projects').select('id, user_id, title, status, deadline, progress, objectives'),
+            supabaseAdmin.from('project_shares').select('project_id, user_email'),
+            supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week'),
+            supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').gte('date', testIsoMinus30dDate),
+        ]);
+
+        const htmlMsg = buildMorningBriefingHtml({
+            userId: String(user.id),
+            userEmail: normalizeEmail(user.email),
+            timezone: tz,
+            now: nowTest,
+            briefingConfig: briefingCfg,
+            globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+            calendarEvents: evRes.data || [],
+            eventParticipants: epRes.data || [],
+            accounts: accRes.data || [],
+            accountShares: accShRes.data || [],
+            transactions: txRes.data || [],
+            safetyBases: sbRes.data || [],
+            scheduled: schedRes.data || [],
+            recurring: recRes.data || [],
+            todos: tdRes.data || [],
+            todoLists: tdListRes.data || [],
+            todoListShares: tdShRes.data || [],
+            projects: projRes.data || [],
+            projectShares: projShRes.data || [],
+            habits: habRes.data || [],
+            habitLogs: habLogRes.data || [],
+        });
+
+        const tgRes = await sendTelegramMessage(botToken, targetChatId, htmlMsg);
+        if (!tgRes.ok) {
+            return new Response(
+                JSON.stringify({ ok: false, error: tgRes.description }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        return new Response(
+            JSON.stringify({ ok: true, message: 'Briefing Matinal envoyé sur Telegram.' }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // MODE 2 : CRON AUTOMATIQUE (x-cron-secret requis)
     // -------------------------------------------------------------------------
     const providedCronSecret = String(req.headers.get('x-cron-secret') || '').trim();
@@ -327,6 +1066,7 @@ Deno.serve(async (req: Request) => {
     const isoMinus30m = new Date(nowMs - 30 * 60_000).toISOString();
     const isoMinus15m = new Date(nowMs - 15 * 60_000).toISOString();
     const isoMinus30d = new Date(nowMs - 30 * 24 * 3600_000).toISOString();
+    const isoMinus30dDate = isoMinus30d.slice(0, 10);
 
     // 1. Récupérer les utilisateurs ayant activé Telegram
     const { data: profiles, error: profErr } = await supabaseAdmin
@@ -372,6 +1112,7 @@ Deno.serve(async (req: Request) => {
 
     const users = enabledProfiles.map((p: any) => {
         const tg = p.settings.telegram;
+        const morningBriefing = normalizeMorningBriefing(tg.morningBriefing);
         return {
             id: String(p.id),
             email: userEmailById.get(String(p.id)) || '',
@@ -383,13 +1124,26 @@ Deno.serve(async (req: Request) => {
             notifyTodos: tg.notifyTodos !== false,
             notifyInvites: tg.notifyInvites !== false,
             notifyMessages: tg.notifyMessages !== false,
+            morningBriefing,
+            globalHabitStartDate: String(p.settings?.habitTrackerStartDate || ''),
             timezone: safeTimezone(tg.timezone),
         };
     });
 
     const userIds = users.map((u) => u.id);
-    const needEvents = users.some((u) => u.notifyEvents || u.notifyInvites);
-    const needTodos = users.some((u) => u.notifyTodos || u.notifyInvites);
+    const needBriefing = users.some((u) => {
+        if (!u.morningBriefing.enabled) return false;
+        const tzLoc = getLocalDateAndMinutes(now, u.timezone);
+        if (u.morningBriefing.days === 'weekdays') {
+            const wd = getLocalWeekdayShort(now, u.timezone);
+            if (wd === 'Sat' || wd === 'Sun') return false;
+        }
+        const targetMin = parseMorningMinutes(u.morningBriefing.time);
+        const targetEnd = Math.min(1439, targetMin + 15);
+        return tzLoc.minutesOfDay >= targetMin && tzLoc.minutesOfDay <= targetEnd;
+    });
+    const needEvents = needBriefing || users.some((u) => u.notifyEvents || u.notifyInvites);
+    const needTodos = needBriefing || users.some((u) => u.notifyTodos || u.notifyInvites);
     const needInvites = users.some((u) => u.notifyInvites);
     const needMessages = users.some((u) => u.notifyMessages);
 
@@ -418,6 +1172,12 @@ Deno.serve(async (req: Request) => {
         accountSharesRes,
         prospectionBoardsRes,
         prospectionSharesRes,
+        transactionsRes,
+        safetyBasesRes,
+        scheduledRes,
+        recurringRes,
+        habitsRes,
+        habitLogsRes,
     ] = await Promise.all([
         supabaseAdmin
             .from('telegram_dispatch_log')
@@ -436,7 +1196,7 @@ Deno.serve(async (req: Request) => {
                 .from('event_participants')
                 .select('id, event_id, user_email, status, created_at')
             : Promise.resolve({ data: [] }),
-        users.some((u) => u.notifyTodos)
+        (needBriefing || users.some((u) => u.notifyTodos))
             ? supabaseAdmin
                 .from('todos')
                 .select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id')
@@ -514,27 +1274,25 @@ Deno.serve(async (req: Request) => {
                 .select('id, folder_id, user_email, created_at')
                 .gte('created_at', isoMinus30m)
             : Promise.resolve({ data: [] }),
-        needInvites
+        (needInvites || needBriefing)
             ? supabaseAdmin
                 .from('projects')
-                .select('id, title')
+                .select('id, user_id, title, status, deadline, progress, objectives')
             : Promise.resolve({ data: [] }),
-        needInvites
+        (needInvites || needBriefing)
             ? supabaseAdmin
                 .from('project_shares')
                 .select('id, project_id, user_email, created_at')
-                .gte('created_at', isoMinus30m)
             : Promise.resolve({ data: [] }),
-        needInvites
+        (needInvites || needBriefing)
             ? supabaseAdmin
                 .from('accounts')
-                .select('id, name')
+                .select('id, user_id, name')
             : Promise.resolve({ data: [] }),
-        needInvites
+        (needInvites || needBriefing)
             ? supabaseAdmin
                 .from('account_shares')
                 .select('id, account_id, user_email, created_at')
-                .gte('created_at', isoMinus30m)
             : Promise.resolve({ data: [] }),
         needInvites
             ? supabaseAdmin
@@ -546,6 +1304,24 @@ Deno.serve(async (req: Request) => {
                 .from('prospection_shares')
                 .select('id, board_id, user_email, created_at')
                 .gte('created_at', isoMinus30m)
+            : Promise.resolve({ data: [] }),
+        needBriefing
+            ? fetchAllTransactions(supabaseAdmin)
+            : Promise.resolve({ data: [] }),
+        needBriefing
+            ? supabaseAdmin.from('safety_bases').select('user_id, account_id, amount')
+            : Promise.resolve({ data: [] }),
+        needBriefing
+            ? supabaseAdmin.from('scheduled').select('id, account_id, date, status')
+            : Promise.resolve({ data: [] }),
+        needBriefing
+            ? supabaseAdmin.from('recurring').select('id, account_id, next_due_date, end_date')
+            : Promise.resolve({ data: [] }),
+        needBriefing
+            ? supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week')
+            : Promise.resolve({ data: [] }),
+        needBriefing
+            ? supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').gte('date', isoMinus30dDate)
             : Promise.resolve({ data: [] }),
     ]);
 
@@ -910,6 +1686,7 @@ Deno.serve(async (req: Request) => {
 
             for (const sh of projectSharesRes.data || []) {
                 if (normalizeEmail(sh.user_email) !== user.email) continue;
+                if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
                 const title = projectTitleById.get(String(sh.project_id)) || 'Projet';
                 if (hasMatchingNotif(user.email, [title, 'projet'])) continue;
                 await claimAndSend(user.id, user.chatId, `share:project:${sh.id}`, `<b>Projet partagé</b>\nAccès accordé au projet <b>${escapeHtml(title)}</b>.`);
@@ -917,6 +1694,7 @@ Deno.serve(async (req: Request) => {
 
             for (const sh of accountSharesRes.data || []) {
                 if (normalizeEmail(sh.user_email) !== user.email) continue;
+                if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
                 const title = accountNameById.get(String(sh.account_id)) || 'Compte bancaire';
                 if (hasMatchingNotif(user.email, [title, 'compte', 'budget'])) continue;
                 await claimAndSend(user.id, user.chatId, `share:account:${sh.id}`, `<b>Compte Budget partagé</b>\nAccès accordé au compte <b>${escapeHtml(title)}</b>.`);
@@ -994,6 +1772,46 @@ Deno.serve(async (req: Request) => {
                     `De : ${escapeHtml(vc.user_email || 'Collaborateur')}\n` +
                     `${escapeHtml(String(vc.message || '').slice(0, 350))}`;
                 await claimAndSend(user.id, user.chatId, key, msg);
+            }
+        }
+
+        // E. BRIEFING MATINAL PERSONNALISÉ (cron)
+        if (user.morningBriefing.enabled) {
+            let skipDay = false;
+            if (user.morningBriefing.days === 'weekdays') {
+                const wd = getLocalWeekdayShort(now, user.timezone);
+                if (wd === 'Sat' || wd === 'Sun') skipDay = true;
+            }
+            const targetMin = parseMorningMinutes(user.morningBriefing.time);
+            const targetEnd = Math.min(1439, targetMin + 15);
+            if (!skipDay && localNow.minutesOfDay >= targetMin && localNow.minutesOfDay <= targetEnd) {
+                const key = `briefing:${localNow.dateISO}:${user.morningBriefing.time}`;
+                if (!sentKeysSet.has(`${user.id}::${key}`)) {
+                    const htmlMsg = buildMorningBriefingHtml({
+                        userId: user.id,
+                        userEmail: user.email,
+                        timezone: user.timezone,
+                        now,
+                        briefingConfig: user.morningBriefing,
+                        globalHabitStartDate: user.globalHabitStartDate,
+                        calendarEvents: eventsRes.data || [],
+                        eventParticipants: eventPartsRes.data || [],
+                        accounts: accountsRes.data || [],
+                        accountShares: accountSharesRes.data || [],
+                        transactions: transactionsRes.data || [],
+                        safetyBases: safetyBasesRes.data || [],
+                        scheduled: scheduledRes.data || [],
+                        recurring: recurringRes.data || [],
+                        todos: todosRes.data || [],
+                        todoLists: todoListsRes.data || [],
+                        todoListShares: todoSharesRes.data || [],
+                        projects: projectsRes.data || [],
+                        projectShares: projectSharesRes.data || [],
+                        habits: habitsRes.data || [],
+                        habitLogs: habitLogsRes.data || [],
+                    });
+                    await claimAndSend(user.id, user.chatId, key, htmlMsg);
+                }
             }
         }
     }

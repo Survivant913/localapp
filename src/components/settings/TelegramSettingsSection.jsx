@@ -16,11 +16,14 @@ import {
     ChevronUp,
     ExternalLink,
     Copy,
+    Sun,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import {
     TELEGRAM_LEAD_OPTIONS,
     TELEGRAM_DEADLINE_OPTIONS,
+    TELEGRAM_BRIEFING_SECTIONS,
+    TELEGRAM_BRIEFING_DAYS_OPTIONS,
     TELEGRAM_COMMON_TIMEZONES,
     isValidTelegramChatId,
     sanitizeTelegramChatId,
@@ -33,6 +36,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
     const [saving, setSaving] = useState(false);
     const [savedFeedback, setSavedFeedback] = useState(false);
     const [testing, setTesting] = useState(false);
+    const [testingBriefing, setTestingBriefing] = useState(false);
     const [statusFeedback, setStatusFeedback] = useState(null); // { type: 'ok' | 'error', text: string }
     const [showTutorial, setShowTutorial] = useState(false);
     const [botInfo, setBotInfo] = useState(null);
@@ -66,6 +70,76 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
             ? cfg.deadlineReminders.filter((id) => id !== reminderId)
             : [...cfg.deadlineReminders, reminderId];
         patchField({ deadlineReminders: nextList });
+    };
+
+    const patchBriefing = (patch) => {
+        patchField({
+            morningBriefing: {
+                ...cfg.morningBriefing,
+                ...patch,
+            },
+        });
+    };
+
+    const toggleBriefingSection = (secId) => {
+        patchBriefing({
+            sections: {
+                ...cfg.morningBriefing.sections,
+                [secId]: !cfg.morningBriefing.sections[secId],
+            },
+        });
+    };
+
+    const handleTestBriefing = async () => {
+        if (!isValidTelegramChatId(chatIdClean)) {
+            setStatusFeedback({
+                type: 'error',
+                text: 'Saisissez un Chat ID valide (un nombre, obtenu via @userinfobot) avant de tester le briefing.',
+            });
+            return;
+        }
+        setTestingBriefing(true);
+        setStatusFeedback(null);
+        try {
+            const cleanCfg = normalizeTelegramSettings({ telegram: { ...cfg, chatId: chatIdClean } });
+            await onSaveTelegram(cleanCfg);
+
+            const { data: fnData, error: fnError } = await supabase.functions.invoke('telegram-dispatcher', {
+                body: {
+                    mode: 'briefing_test',
+                    chatId: chatIdClean,
+                    timezone: cleanCfg.timezone,
+                    briefingConfig: cleanCfg.morningBriefing,
+                },
+            });
+
+            if (fnError) {
+                const rawMsg = String(fnError.message || fnError);
+                const friendly = /failed to send a request|non-2xx|404|not found/i.test(rawMsg)
+                    ? 'Fonction Edge `telegram-dispatcher` non à jour ou non joignable sur Supabase (re-déployez index.ts).'
+                    : rawMsg;
+                setStatusFeedback({ type: 'error', text: friendly });
+                return;
+            }
+            if (!fnData?.ok) {
+                setStatusFeedback({
+                    type: 'error',
+                    text: fnData?.error || 'Échec de l’envoi du Briefing Matinal.',
+                });
+                return;
+            }
+            setStatusFeedback({
+                type: 'ok',
+                text: 'Briefing Matinal envoyé ! Vérifiez Telegram sur votre téléphone.',
+            });
+        } catch (err) {
+            setStatusFeedback({
+                type: 'error',
+                text: err?.message || 'Erreur inattendue lors du test du Briefing.',
+            });
+        } finally {
+            setTestingBriefing(false);
+        }
     };
 
     const handleSaveOnly = async () => {
@@ -361,6 +435,111 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             </div>
                         </label>
                     ))}
+                </div>
+
+                {/* Briefing Matinal Automatique */}
+                <div className="p-4 md:p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                            <Sun size={16} className="text-amber-500 shrink-0" />
+                            <div>
+                                <p className="text-sm font-bold text-zinc-900 dark:text-white">
+                                    Briefing matinal automatique
+                                </p>
+                                <p className="text-xs text-zinc-500">
+                                    Un seul message complet chaque matin : agenda, soldes comptes, tâches, projets et bilan de la veille.
+                                </p>
+                            </div>
+                        </div>
+
+                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                            <span className="text-[11px] font-mono font-bold uppercase text-zinc-600 dark:text-zinc-300">
+                                {cfg.morningBriefing.enabled ? 'Activé' : 'Désactivé'}
+                            </span>
+                            <div className="relative inline-flex items-center">
+                                <input
+                                    type="checkbox"
+                                    checked={cfg.morningBriefing.enabled}
+                                    onChange={(e) => patchBriefing({ enabled: e.target.checked })}
+                                    className="sr-only peer"
+                                />
+                                <div className="w-10 h-5 bg-slate-300 dark:bg-zinc-800 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                            </div>
+                        </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-200">
+                            <Clock size={13} />
+                            <span>Heure d’envoi :</span>
+                            <input
+                                type="time"
+                                value={cfg.morningBriefing.time}
+                                onChange={(e) => patchBriefing({ time: e.target.value })}
+                                className="bg-transparent font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                            />
+                        </label>
+
+                        <div className="flex items-center gap-1.5">
+                            {TELEGRAM_BRIEFING_DAYS_OPTIONS.map((opt) => {
+                                const active = cfg.morningBriefing.days === opt.id;
+                                return (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => patchBriefing({ days: opt.id })}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors ${
+                                            active
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'bg-white dark:bg-[#111113] text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={handleTestBriefing}
+                            disabled={testingBriefing || !chatIdClean || chatIdInvalid}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-zinc-900 dark:text-white text-xs font-mono font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 ml-auto"
+                        >
+                            {testingBriefing ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                            Tester le Briefing
+                        </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                        <p className="text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+                            Blocs inclus dans votre Briefing :
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                            {TELEGRAM_BRIEFING_SECTIONS.map((sec) => {
+                                const active = Boolean(cfg.morningBriefing.sections[sec.id]);
+                                return (
+                                    <button
+                                        key={sec.id}
+                                        type="button"
+                                        onClick={() => toggleBriefingSection(sec.id)}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors ${
+                                            active
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'bg-white dark:bg-[#111113] text-zinc-500 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {sec.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {Object.values(cfg.morningBriefing.sections).every((v) => !v) && (
+                            <p className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
+                                Activez au moins un bloc pour personnaliser le contenu du briefing.
+                            </p>
+                        )}
+                    </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
