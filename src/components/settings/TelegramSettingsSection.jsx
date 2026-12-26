@@ -21,6 +21,7 @@ import {
     Wallet,
     FolderKanban,
     Terminal,
+    CalendarRange,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import {
@@ -28,6 +29,8 @@ import {
     TELEGRAM_DEADLINE_OPTIONS,
     TELEGRAM_BRIEFING_SECTIONS,
     TELEGRAM_BRIEFING_DAYS_OPTIONS,
+    TELEGRAM_WEEKLY_DAY_OPTIONS,
+    TELEGRAM_WEEKLY_SECTIONS,
     TELEGRAM_COMMON_TIMEZONES,
     isValidTelegramChatId,
     sanitizeTelegramChatId,
@@ -42,6 +45,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
     const [testing, setTesting] = useState(false);
     const [testingBriefing, setTestingBriefing] = useState(false);
     const [testingHabitEvening, setTestingHabitEvening] = useState(false);
+    const [testingWeeklyReview, setTestingWeeklyReview] = useState(false);
     const [testingBudgetProjects, setTestingBudgetProjects] = useState(false);
     const [settingUpWebhook, setSettingUpWebhook] = useState(false);
     const [statusFeedback, setStatusFeedback] = useState(null); // { type: 'ok' | 'error', text: string }
@@ -95,6 +99,76 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                 [secId]: !cfg.morningBriefing.sections[secId],
             },
         });
+    };
+
+    const patchWeeklyReview = (patch) => {
+        patchField({
+            weeklyReview: {
+                ...cfg.weeklyReview,
+                ...patch,
+            },
+        });
+    };
+
+    const toggleWeeklySection = (secId) => {
+        patchWeeklyReview({
+            sections: {
+                ...cfg.weeklyReview.sections,
+                [secId]: !cfg.weeklyReview.sections[secId],
+            },
+        });
+    };
+
+    const handleTestWeeklyReview = async () => {
+        if (!isValidTelegramChatId(chatIdClean)) {
+            setStatusFeedback({
+                type: 'error',
+                text: 'Saisissez un Chat ID valide (un nombre, obtenu via @userinfobot) avant de tester le bilan hebdo.',
+            });
+            return;
+        }
+        setTestingWeeklyReview(true);
+        setStatusFeedback(null);
+        try {
+            const cleanCfg = normalizeTelegramSettings({ telegram: { ...cfg, chatId: chatIdClean } });
+            await onSaveTelegram(cleanCfg);
+
+            const { data: fnData, error: fnError } = await supabase.functions.invoke('telegram-dispatcher', {
+                body: {
+                    mode: 'weekly_review_test',
+                    chatId: chatIdClean,
+                    timezone: cleanCfg.timezone,
+                    weeklyReviewConfig: cleanCfg.weeklyReview,
+                },
+            });
+
+            if (fnError) {
+                const rawMsg = String(fnError.message || fnError);
+                const friendly = /failed to send a request|non-2xx|404|not found/i.test(rawMsg)
+                    ? 'Fonction Edge `telegram-dispatcher` non à jour ou non joignable sur Supabase (re-déployez index.ts).'
+                    : rawMsg;
+                setStatusFeedback({ type: 'error', text: friendly });
+                return;
+            }
+            if (!fnData?.ok) {
+                setStatusFeedback({
+                    type: 'error',
+                    text: fnData?.error || 'Échec de l’envoi du Bilan Hebdomadaire.',
+                });
+                return;
+            }
+            setStatusFeedback({
+                type: 'ok',
+                text: 'Bilan Hebdomadaire envoyé ! Vérifiez Telegram sur votre téléphone.',
+            });
+        } catch (err) {
+            setStatusFeedback({
+                type: 'error',
+                text: err?.message || 'Erreur inattendue lors du test Hebdomadaire.',
+            });
+        } finally {
+            setTestingWeeklyReview(false);
+        }
     };
 
     const handleTestBriefing = async () => {
@@ -807,6 +881,101 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                     </div>
                 </div>
 
+                {/* Bilan Hebdomadaire (Dimanche soir / Weekly Review) */}
+                <div className="p-4 md:p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                            <CalendarRange size={16} className="text-violet-500 shrink-0" />
+                            <div>
+                                <p className="text-sm font-bold text-zinc-900 dark:text-white">
+                                    Bilan Hebdomadaire Automatique
+                                </p>
+                                <p className="text-xs text-zinc-500">
+                                    Synthèse hebdo envoyée sur Telegram : budget 7 jours, plafonds, taux d’habitudes, projets et agenda à venir.
+                                </p>
+                            </div>
+                        </div>
+
+                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                            <span className="text-[11px] font-mono font-bold uppercase text-zinc-600 dark:text-zinc-300">
+                                {cfg.weeklyReview.enabled ? 'Activé' : 'Désactivé'}
+                            </span>
+                            <div className="relative inline-flex items-center">
+                                <input
+                                    type="checkbox"
+                                    checked={cfg.weeklyReview.enabled}
+                                    onChange={(e) => patchWeeklyReview({ enabled: e.target.checked })}
+                                    className="sr-only peer"
+                                />
+                                <div className="w-10 h-5 bg-slate-300 dark:bg-zinc-800 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                            </div>
+                        </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                        <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden bg-white dark:bg-[#111113]">
+                            {TELEGRAM_WEEKLY_DAY_OPTIONS.map((opt) => {
+                                const active = cfg.weeklyReview.dayOfWeek === opt.value;
+                                return (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        onClick={() => patchWeeklyReview({ dayOfWeek: opt.value })}
+                                        className={`px-2.5 py-1.5 text-xs font-mono font-bold transition-colors ${
+                                            active
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-200">
+                            <Clock size={13} />
+                            <span>Heure :</span>
+                            <input
+                                type="time"
+                                value={cfg.weeklyReview.time}
+                                onChange={(e) => patchWeeklyReview({ time: e.target.value })}
+                                className="bg-transparent font-mono font-bold text-zinc-900 dark:text-white outline-none"
+                            />
+                        </label>
+
+                        <button
+                            type="button"
+                            onClick={handleTestWeeklyReview}
+                            disabled={testingWeeklyReview || !chatIdClean || chatIdInvalid}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#111113] text-zinc-900 dark:text-white text-xs font-mono font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 ml-auto"
+                        >
+                            {testingWeeklyReview ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                            Tester le Bilan Hebdo
+                        </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                        {TELEGRAM_WEEKLY_SECTIONS.map((sec) => {
+                            const active = Boolean(cfg.weeklyReview.sections?.[sec.id]);
+                            return (
+                                <button
+                                    key={sec.id}
+                                    type="button"
+                                    onClick={() => toggleWeeklySection(sec.id)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors ${
+                                        active
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                            : 'bg-white dark:bg-[#111113] text-zinc-500 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                    }`}
+                                >
+                                    {sec.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
                 {/* Alertes Budget & Projets */}
                 <div className="p-4 md:p-5 rounded-xl bg-slate-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -817,7 +986,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                                     Alertes Budget & Échéances Projets
                                 </p>
                                 <p className="text-xs text-zinc-500">
-                                    Détection automatique des comptes sous seuil de sécurité, opérations dues et étapes de projets.
+                                    Détection automatique des comptes sous seuil de sécurité, plafonds catégories, opérations dues et projets.
                                 </p>
                             </div>
                         </div>
@@ -836,6 +1005,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                     <div className="flex flex-wrap items-center gap-2">
                         {[
                             { key: 'safetyThreshold', label: 'Alerte passage sous seuil de sécurité' },
+                            { key: 'categoryCeilings', label: 'Plafonds catégories (80% & dépassement)' },
                             { key: 'dueOperations', label: 'Opérations planifiées & récurrentes dues' },
                         ].map((opt) => {
                             const active = Boolean(cfg.budgetAlertOptions[opt.key]);

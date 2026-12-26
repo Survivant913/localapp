@@ -1,7 +1,7 @@
 // Générateur de Briefing Matinal Telegram (agrégation stricte par accès utilisateur).
 // Réutilise exactement la logique Finance, Agenda, To-Do, Projets et Habitudes.
 
-import { calculateAccountBalance, toISODate } from './budgetEngine.js';
+import { calculateAccountBalance, isTransferTx, resolveCategoryLabel, toISODate } from './budgetEngine.js';
 import { addDaysISO, calculateHabitStreak, evaluateHabitWeek } from './habitEngine.js';
 import {
     extractObjectiveItems,
@@ -16,6 +16,7 @@ import {
     normalizeBudgetAlertOptions,
     normalizeHabitEveningReminder,
     normalizeMorningBriefing,
+    normalizeWeeklyReview,
 } from './telegramConfig.js';
 
 const escapeHtml = (value) =>
@@ -102,6 +103,8 @@ export function buildMorningBriefingMessage({
     now = new Date(),
     briefingConfig,
     globalHabitStartDate = '',
+    categoryBudgets = {},
+    hiddenAccounts = [],
     calendarEvents = [],
     eventParticipants = [],
     accounts = [],
@@ -263,6 +266,26 @@ export function buildMorningBriefingMessage({
         const pendingOpsCount = dueSched.length + dueRec.length;
         if (pendingOpsCount > 0) {
             lines.push(`• <i>Opérations à valider aujourd’hui : ${pendingOpsCount}</i>`);
+        }
+
+        const catEval = evaluateCategoryBudgetCeilings({
+            userId,
+            userEmail: cleanEmail,
+            timezone,
+            now,
+            categoryBudgets,
+            hiddenAccounts,
+            accounts,
+            accountShares,
+            transactions,
+        });
+        const alertCats = catEval.items.filter((c) => c.status === 'exceeded' || c.status === 'warning');
+        if (alertCats.length > 0) {
+            const catSummary = alertCats
+                .slice(0, 3)
+                .map((c) => `${c.category} (${Math.round(c.pct)}%)`)
+                .join(', ');
+            lines.push(`• Plafonds : <b>${escapeHtml(catSummary)}</b>`);
         }
 
         blocks.push(lines.join('\n'));
@@ -635,8 +658,385 @@ export function buildHabitEveningReminderMessage({
     return { shouldSend, message, stats, todayISO };
 }
 
+export function evaluateCategoryBudgetCeilings({
+    userId,
+    userEmail = '',
+    timezone = 'Europe/Paris',
+    now = new Date(),
+    categoryBudgets = {},
+    hiddenAccounts = [],
+    accounts = [],
+    accountShares = [],
+    transactions = [],
+}) {
+    const todayISO = getLocalParts(now, timezone).dateISO;
+    const monthPrefix = todayISO.slice(0, 7);
+    const [yNum, mNum, dNum] = todayISO.split('-').map(Number);
+    const daysInMonth = yNum && mNum ? new Date(Date.UTC(yNum, mNum, 0)).getUTCDate() : 30;
+    const monthElapsedPct = Math.round((Math.max(1, dNum || 1) / Math.max(1, daysInMonth)) * 100);
+
+    const budgetsObj = categoryBudgets && typeof categoryBudgets === 'object' ? categoryBudgets : {};
+    const entries = Object.entries(budgetsObj).filter(([, v]) => Number(v) > 0);
+    if (entries.length === 0) {
+        return { monthPrefix, monthElapsedPct, items: [], warnings: [], exceeded: [], fastPace: [] };
+    }
+
+    const cleanEmail = normalizeEmail(userEmail);
+    const sharedAccIds = new Set(
+        (accountShares || [])
+            .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+            .map((s) => String(s.account_id))
+    );
+    const hiddenSet = new Set((hiddenAccounts || []).map(String));
+    const accessibleAccounts = (accounts || []).filter(
+        (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === String(userId) || sharedAccIds.has(String(a.id)))
+    );
+    const visibleAccounts = accessibleAccounts.filter((a) => !hiddenSet.has(String(a.id)));
+    const validIds = new Set((visibleAccounts.length > 0 ? visibleAccounts : accessibleAccounts).map((a) => String(a.id)));
+
+    const spentByCat = new Map();
+    const normStr = (v) => String(v || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+    for (const t of transactions || []) {
+        if (!t || t.type !== 'expense') continue;
+        const aid = String(t.accountId || t.account_id || '');
+        if (validIds.size > 0 && !validIds.has(aid)) continue;
+        const txDate = resolveTxDateISO(t.date, timezone);
+        if (!txDate || !txDate.startsWith(monthPrefix) || txDate > todayISO) continue;
+        const cat = resolveCategoryLabel(t.category, 'expense');
+        const amt = Number(t.amount) || 0;
+        if (amt <= 0) continue;
+        spentByCat.set(normStr(cat), (spentByCat.get(normStr(cat)) || 0) + amt);
+    }
+
+    const items = entries.map(([rawCat, rawCeiling]) => {
+        const category = resolveCategoryLabel(rawCat, 'expense');
+        const ceiling = Math.round((Number(rawCeiling) || 0) * 100) / 100;
+        const spent = Math.round((spentByCat.get(normStr(category)) || 0) * 100) / 100;
+        const remaining = Math.round((ceiling - spent) * 100) / 100;
+        const pct = ceiling > 0 ? Math.round(((spent / ceiling) * 100) * 10) / 10 : 0;
+
+        let status = 'ok';
+        if (pct >= 100 || remaining < 0) status = 'exceeded';
+        else if (pct >= 80) status = 'warning';
+        else if (pct >= 55 && pct >= monthElapsedPct + 25) status = 'fast_pace';
+
+        return {
+            category,
+            normCategory: normStr(category),
+            ceiling,
+            spent,
+            remaining,
+            pct,
+            status,
+            monthPrefix,
+            monthElapsedPct,
+        };
+    });
+
+    const rankMap = { exceeded: 0, warning: 1, fast_pace: 2, ok: 3 };
+    items.sort((a, b) => {
+        const rDiff = rankMap[a.status] - rankMap[b.status];
+        if (rDiff !== 0) return rDiff;
+        return b.pct - a.pct;
+    });
+
+    return {
+        monthPrefix,
+        monthElapsedPct,
+        items,
+        exceeded: items.filter((i) => i.status === 'exceeded'),
+        warnings: items.filter((i) => i.status === 'warning'),
+        fastPace: items.filter((i) => i.status === 'fast_pace'),
+    };
+}
+
+const renderGaugeBar = (pct) => {
+    const filled = Math.min(10, Math.max(0, Math.round((Number(pct) || 0) / 10)));
+    return `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}]`;
+};
+
+export function buildCategoryCeilingsReportHtml(evalResult, todayISO = '') {
+    const { monthPrefix, monthElapsedPct, items } = evalResult;
+    if (!items || items.length === 0) {
+        return (
+            `<b>Plafonds par catégorie (${escapeHtml(monthPrefix)})</b>\n\n` +
+            'Aucun plafond mensuel n’est encore configuré.\n\n' +
+            'Tu peux fixer tes limites dans <b>Budget & Finance → Paramètres</b>.'
+        );
+    }
+
+    const lines = [
+        `<b>Plafonds par catégorie — ${escapeHtml(monthPrefix)}</b>`,
+        `Avancement du mois : <b>${monthElapsedPct}%</b>${todayISO ? ` (${escapeHtml(todayISO)})` : ''}`,
+    ];
+
+    const itemLines = [];
+    for (const c of items.slice(0, 12)) {
+        const statusTag = c.status === 'exceeded'
+            ? ' <b>[DÉPASSÉ]</b>'
+            : (c.status === 'warning'
+                ? ' <b>[BIENTÔT ATTEINT]</b>'
+                : (c.status === 'fast_pace' ? ' <i>[rythme élevé]</i>' : ''));
+        const remText = c.remaining >= 0
+            ? `reste <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b>`
+            : `dépassement de <b>${escapeHtml(formatEuroSigned(Math.abs(c.remaining)).replace(/^\+/, ''))}</b>`;
+        itemLines.push(
+            `• <b>${escapeHtml(c.category)}</b>${statusTag}\n` +
+            `  <code>${renderGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b> · ` +
+            `${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))} (${remText})`
+        );
+    }
+
+    return `${lines.join('\n')}\n\n${itemLines.join('\n\n')}`;
+}
+
+export function buildWeeklyReviewHtml({
+    userId,
+    userEmail = '',
+    timezone = 'Europe/Paris',
+    now = new Date(),
+    weeklyConfig,
+    globalHabitStartDate = '',
+    categoryBudgets = {},
+    hiddenAccounts = [],
+    accounts = [],
+    accountShares = [],
+    transactions = [],
+    habits = [],
+    habitLogs = [],
+    todos = [],
+    todoLists = [],
+    todoListShares = [],
+    projects = [],
+    projectShares = [],
+    calendarEvents = [],
+    eventParticipants = [],
+}) {
+    const cfg = {
+        ...normalizeWeeklyReview(weeklyConfig),
+    };
+    const cleanEmail = normalizeEmail(userEmail);
+    const todayISO = getLocalParts(now, timezone).dateISO;
+    const weekStartISO = addDaysISO(todayISO, -6);
+    const nextWeekEndISO = addDaysISO(todayISO, 7);
+
+    const blocks = [
+        `<b>BILAN DE LA SEMAINE — ${escapeHtml(toShortDateFr(weekStartISO))} au ${escapeHtml(toShortDateFr(todayISO))}</b>`,
+    ];
+
+    if (cfg.sections.budget) {
+        const sharedAccIds = new Set(
+            (accountShares || [])
+                .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+                .map((s) => String(s.account_id))
+        );
+        const hiddenSet = new Set((hiddenAccounts || []).map(String));
+        const accessibleAccs = (accounts || []).filter(
+            (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === String(userId) || sharedAccIds.has(String(a.id)))
+        );
+        const visibleAccs = accessibleAccs.filter((a) => !hiddenSet.has(String(a.id)));
+        const validIds = new Set((visibleAccs.length > 0 ? visibleAccs : accessibleAccs).map((a) => String(a.id)));
+
+        let weekIncome = 0;
+        let weekExpense = 0;
+        const catSpentMap = new Map();
+        for (const t of transactions || []) {
+            if (!t) continue;
+            const aid = String(t.accountId || t.account_id || '');
+            if (validIds.size > 0 && !validIds.has(aid)) continue;
+            if (isTransferTx(t)) continue;
+            const dISO = resolveTxDateISO(t.date, timezone);
+            if (!dISO || dISO < weekStartISO || dISO > todayISO) continue;
+            const amt = Number(t.amount) || 0;
+            if (amt <= 0) continue;
+            if (t.type === 'income') weekIncome += amt;
+            else if (t.type === 'expense') {
+                weekExpense += amt;
+                const cat = resolveCategoryLabel(t.category, 'expense');
+                catSpentMap.set(cat, (catSpentMap.get(cat) || 0) + amt);
+            }
+        }
+        const net = Math.round((weekIncome - weekExpense) * 100) / 100;
+        const topCats = Array.from(catSpentMap.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3);
+
+        const bLines = ['<b>BUDGET DE LA SEMAINE</b>'];
+        bLines.push(
+            `• Revenus : <b>${escapeHtml(formatEuroSigned(weekIncome))}</b> · Dépenses : <b>${escapeHtml(formatEuroSigned(-weekExpense))}</b>`
+        );
+        bLines.push(`• Bilan net 7 j : <b>${escapeHtml(formatEuroSigned(net))}</b>`);
+        if (topCats.length > 0) {
+            bLines.push(
+                `• Top postes : ${topCats.map(([c, a]) => `${escapeHtml(c)} (${escapeHtml(formatEuroSigned(a).replace(/^\+/, ''))})`).join(', ')}`
+            );
+        }
+
+        const catEval = evaluateCategoryBudgetCeilings({
+            userId,
+            userEmail: cleanEmail,
+            timezone,
+            now,
+            categoryBudgets,
+            hiddenAccounts,
+            accounts,
+            accountShares,
+            transactions,
+        });
+        const alertCats = catEval.items.filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
+        if (alertCats.length > 0) {
+            bLines.push(
+                `• Plafonds à surveiller : ${alertCats.slice(0, 3).map((c) => `<b>${escapeHtml(c.category)}</b> (${Math.round(c.pct)}%)`).join(', ')}`
+            );
+        } else if (catEval.items.length > 0) {
+            bLines.push(`• Plafonds mensuels : tous dans les clous (${catEval.items.length} suivi(s))`);
+        }
+        blocks.push(bLines.join('\n'));
+    }
+
+    if (cfg.sections.habits) {
+        const userHabits = (habits || []).filter(
+            (h) => h && !h.is_archived && (!h.user_id || String(h.user_id) === String(userId))
+        );
+        const userLogs = (habitLogs || []).filter((l) => !l.user_id || String(l.user_id) === String(userId));
+        let doneSlots = 0;
+        let scheduledSlots = 0;
+        const streakRanking = [];
+
+        for (const h of userHabits) {
+            const ev = evaluateHabitWeek(h, userLogs, now, now, { globalStartDate: globalHabitStartDate });
+            for (const wd of ev.weekDays || []) {
+                if (!wd.isActiveDay || wd.dateStr < weekStartISO || wd.dateStr > todayISO) continue;
+                if (wd.isScheduled || wd.isDone) {
+                    if (wd.isDone || wd.status === 'compensated') doneSlots += 1;
+                    scheduledSlots += 1;
+                }
+            }
+            const streak = calculateHabitStreak(h, userLogs, now, { globalStartDate: globalHabitStartDate });
+            streakRanking.push({ name: String(h.name || 'Habitude'), streak });
+        }
+        streakRanking.sort((a, b) => b.streak - a.streak);
+        const rate = scheduledSlots > 0 ? Math.round((doneSlots / scheduledSlots) * 100) : 0;
+
+        const hLines = ['<b>HABITUDES SUR LE CYCLE</b>'];
+        if (userHabits.length === 0) {
+            hLines.push('• Aucune habitude active suivie.');
+        } else {
+            hLines.push(`• Réussite récente : <b>${doneSlots}/${scheduledSlots}</b> (${rate}%)`);
+            const best = streakRanking.filter((s) => s.streak > 0).slice(0, 3);
+            if (best.length > 0) {
+                hLines.push(`• Meilleures séries : ${best.map((b) => `<b>${escapeHtml(b.name)}</b> (${b.streak} j)`).join(', ')}`);
+            }
+        }
+        blocks.push(hLines.join('\n'));
+    }
+
+    if (cfg.sections.todos) {
+        const accessibleTodos = filterAccessibleTodos({
+            todos,
+            todoLists,
+            todoListShares,
+            currentUserId: userId,
+            currentEmail: cleanEmail,
+        }).filter((t) => !isTodoCompleted(t));
+
+        const overdue = accessibleTodos.filter((t) => t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) && String(t.deadline).slice(0, 10) < todayISO);
+        const nextWeek = accessibleTodos.filter((t) => t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) && String(t.deadline).slice(0, 10) >= todayISO && String(t.deadline).slice(0, 10) <= nextWeekEndISO);
+        const highPri = accessibleTodos.filter((t) => t.priority === 'high');
+
+        const tLines = [`<b>TÂCHES & PRIORITÉS (${accessibleTodos.length} en cours)</b>`];
+        tLines.push(`• Retards : <b>${overdue.length}</b> · À boucler cette semaine : <b>${nextWeek.length}</b>`);
+        const topFocus = [...overdue, ...highPri.filter((h) => !overdue.includes(h)), ...nextWeek.filter((n) => !overdue.includes(n) && !highPri.includes(n))].slice(0, 4);
+        for (const t of topFocus) {
+            const dl = t.deadline ? ` (${toShortDateFr(String(t.deadline).slice(0, 10))})` : '';
+            tLines.push(`• ${escapeHtml(t.text || 'Tâche')}${escapeHtml(dl)}`);
+        }
+        blocks.push(tLines.join('\n'));
+    }
+
+    if (cfg.sections.projects) {
+        const activeProjects = (projects || []).filter(
+            (p) => hasProjectAccess({ project: p, currentUserId: userId, currentEmail: cleanEmail, projectShares }) && !isProjectFinished(p)
+        );
+        const upcomingDeadlines = [];
+        for (const p of activeProjects) {
+            if (p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline)) && String(p.deadline).slice(0, 10) <= nextWeekEndISO) {
+                upcomingDeadlines.push(`${p.title || 'Projet'} (${toShortDateFr(String(p.deadline).slice(0, 10))})`);
+            }
+            for (const s of flattenProjectSteps(extractObjectiveItems(p.objectives || []))) {
+                if (!s.completed && s.dueDate && /^\d{4}-\d{2}-\d{2}/.test(String(s.dueDate)) && String(s.dueDate).slice(0, 10) <= nextWeekEndISO) {
+                    upcomingDeadlines.push(`${p.title || 'Projet'} › ${s.displayText} (${toShortDateFr(String(s.dueDate).slice(0, 10))})`);
+                }
+            }
+        }
+        const pLines = [`<b>PROJETS ACTIFS (${activeProjects.length})</b>`];
+        if (activeProjects.length === 0) {
+            pLines.push('• Aucun projet actif.');
+        } else {
+            for (const p of activeProjects.slice(0, 4)) {
+                pLines.push(`• <b>${escapeHtml(p.title || 'Projet')}</b> — <b>${Number(p.progress) || 0}%</b>`);
+            }
+            if (upcomingDeadlines.length > 0) {
+                pLines.push(`• Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
+            }
+        }
+        blocks.push(pLines.join('\n'));
+    }
+
+    if (cfg.sections.nextWeek) {
+        const partsByEv = new Map();
+        for (const ep of eventParticipants || []) {
+            const k = String(ep.event_id);
+            const arr = partsByEv.get(k) || [];
+            arr.push({ email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+            partsByEv.set(k, arr);
+        }
+        const nextEvs = [];
+        for (const ev of calendarEvents || []) {
+            const isOwner = String(ev.user_id) === String(userId);
+            const parts = partsByEv.get(String(ev.id)) || [];
+            const myPart = cleanEmail ? parts.find((p) => p.email === cleanEmail) : undefined;
+            const legacyInv = Boolean(cleanEmail && hasInvitedEmail(ev.invited_email, cleanEmail));
+            if (!isOwner && !myPart && !legacyInv) continue;
+            if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+            if (!isOwner && myPart?.status === 'declined') continue;
+            const sDt = ev.start_time ? new Date(String(ev.start_time)) : null;
+            if (!sDt || Number.isNaN(sDt.getTime())) continue;
+            const sLoc = getLocalParts(sDt, timezone);
+            if (sLoc.dateISO <= todayISO || sLoc.dateISO > nextWeekEndISO) continue;
+            nextEvs.push({
+                ms: sDt.getTime(),
+                dateLabel: toShortDateFr(sLoc.dateISO),
+                timeLabel: ev.is_all_day ? 'Journée' : sLoc.timeStr,
+                title: String(ev.title || 'Événement'),
+            });
+        }
+        nextEvs.sort((a, b) => a.ms - b.ms);
+        const eLines = [`<b>SEMAINE À VENIR (${nextEvs.length} RDV)</b>`];
+        if (nextEvs.length === 0) {
+            eLines.push('• Aucun événement planifié sur les 7 prochains jours.');
+        } else {
+            for (const ev of nextEvs.slice(0, 6)) {
+                eLines.push(`• <b>${escapeHtml(ev.dateLabel)} ${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
+            }
+        }
+        blocks.push(eLines.join('\n'));
+    }
+
+    if (blocks.length === 1) {
+        blocks.push('• Aucune section activée dans Paramètres → Bilan Hebdomadaire.');
+    }
+
+    let message = blocks.join('\n\n');
+    if (message.length > 3950) {
+        message = `${message.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
+    }
+    return message;
+}
+
 /**
- * Évalue les alertes Budget (passage sous seuil de sécurité, échéances planifiées/récurrentes)
+ * Évalue les alertes Budget (passage sous seuil de sécurité, échéances planifiées/récurrentes, plafonds)
  * et les échéances Projets / Étapes avec isolation stricte des accès collaboratifs.
  */
 export function evaluateBudgetAndProjectAlerts({
@@ -648,6 +1048,8 @@ export function evaluateBudgetAndProjectAlerts({
     budgetAlertOptions,
     notifyProjects = true,
     recurringMeta = {},
+    categoryBudgets = {},
+    hiddenAccounts = [],
     accounts = [],
     accountShares = [],
     transactions = [],
@@ -668,6 +1070,7 @@ export function evaluateBudgetAndProjectAlerts({
     const projectDueToday = [];
     const projectDueTomorrow = [];
     const projectOverdue = [];
+    let categoryCeilings = [];
 
     // 1. BUDGET
     if (notifyBudget) {
@@ -773,6 +1176,21 @@ export function evaluateBudgetAndProjectAlerts({
                 else if (dISO === tomorrowISO) budgetDueTomorrow.push(item);
             }
         }
+
+        if (bOpts.categoryCeilings) {
+            const catEval = evaluateCategoryBudgetCeilings({
+                userId,
+                userEmail: cleanEmail,
+                timezone,
+                now,
+                categoryBudgets,
+                hiddenAccounts,
+                accounts,
+                accountShares,
+                transactions,
+            });
+            categoryCeilings = catEval.items;
+        }
     }
 
     // 2. PROJETS & ÉTAPES
@@ -825,6 +1243,7 @@ export function evaluateBudgetAndProjectAlerts({
         safetyBreaches,
         budgetDueToday,
         budgetDueTomorrow,
+        categoryCeilings,
         projectDueToday,
         projectDueTomorrow,
         projectOverdue,
@@ -840,6 +1259,7 @@ export function buildBudgetAndProjectsSummaryHtml(evalResult) {
         safetyBreaches,
         budgetDueToday,
         budgetDueTomorrow,
+        categoryCeilings = [],
         projectDueToday,
         projectDueTomorrow,
         projectOverdue,
@@ -870,6 +1290,17 @@ export function buildBudgetAndProjectsSummaryHtml(evalResult) {
             const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
             bLines.push(`• <b>[Demain]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
         }
+    }
+    const alertCeilings = (categoryCeilings || []).filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
+    if (alertCeilings.length > 0) {
+        for (const c of alertCeilings.slice(0, 5)) {
+            const badge = c.status === 'exceeded' ? 'Plafond dépassé' : (c.status === 'warning' ? 'Bientôt atteint' : 'Rythme rapide');
+            bLines.push(
+                `• <b>[${badge}]</b> ${escapeHtml(c.category)} : <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))})`
+            );
+        }
+    } else if (categoryCeilings.length > 0) {
+        bLines.push(`• Plafonds catégories : tous sous contrôle (${categoryCeilings.length} configuré(s))`);
     }
     blocks.push(bLines.join('\n'));
 

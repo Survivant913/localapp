@@ -342,6 +342,12 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
     if (/^\/briefing(?:@\w+)?$/i.test(raw)) {
         return { intent: 'briefing' };
     }
+    if (/^\/hebdo(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'weekly_review' };
+    }
+    if (/^\/plafonds?(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'query_category_budgets' };
+    }
     if (/^\/habitudes?(?:@\w+)?$/i.test(raw)) {
         return { intent: 'habits_status' };
     }
@@ -372,6 +378,19 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
     const norm = normalizeTextToken(text);
 
     // 3. Questions directes de consultation
+    if (
+        /\b(?:bilan hebdo|bilan de la semaine|recap de la semaine|recap semaine|resume semaine|resume de la semaine|rapport hebdo|ma semaine)\b/i.test(norm)
+    ) {
+        return { intent: 'weekly_review' };
+    }
+
+    if (
+        /\b(?:plafonds?|limites? budget|rapport categories?|budget par categorie|depenses? par categorie|etat.*plafonds?)\b/i.test(norm) ||
+        /\b(?:ou en sont mes plafonds|suivi.*plafonds|categories? budget)\b/i.test(norm)
+    ) {
+        return { intent: 'query_category_budgets' };
+    }
+
     if (
         /\b(?:briefing|resume du jour|recap du jour|mon recap|bilan du jour|fais moi le point)\b/i.test(norm)
     ) {

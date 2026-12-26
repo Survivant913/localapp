@@ -153,6 +153,12 @@ const getLocalWeekdayShort = (date: Date, timeZone: string): string => {
     return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(date);
 };
 
+const getLocalWeekdayNumber = (date: Date, timeZone: string): number => {
+    const short = getLocalWeekdayShort(date, timeZone);
+    const map: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    return map[short] ?? 0;
+};
+
 const formatFrDayHeader = (dateISO: string): string => {
     const dt = new Date(`${dateISO}T12:00:00Z`);
     if (Number.isNaN(dt.getTime())) return dateISO;
@@ -387,12 +393,202 @@ const normalizeHabitEveningReminder = (raw: any) => {
     };
 };
 
+const normalizeWeeklyReview = (raw: any) => {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    const sec = obj.sections && typeof obj.sections === 'object' ? obj.sections : {};
+    const rawDow = Number(obj.dayOfWeek);
+    const dayOfWeek = [0, 1, 5, 6].includes(rawDow) ? rawDow : 0;
+    return {
+        enabled: Boolean(obj.enabled),
+        dayOfWeek,
+        time: normalizeTimeHHMM(obj.time, '19:30'),
+        sections: {
+            budget: sec.budget !== undefined ? Boolean(sec.budget) : true,
+            habits: sec.habits !== undefined ? Boolean(sec.habits) : true,
+            todos: sec.todos !== undefined ? Boolean(sec.todos) : true,
+            projects: sec.projects !== undefined ? Boolean(sec.projects) : true,
+            nextWeek: sec.nextWeek !== undefined ? Boolean(sec.nextWeek) : true,
+        },
+    };
+};
+
 const normalizeBudgetAlertOptions = (raw: any) => {
     const obj = raw && typeof raw === 'object' ? raw : {};
     return {
         safetyThreshold: obj.safetyThreshold !== undefined ? Boolean(obj.safetyThreshold) : true,
         dueOperations: obj.dueOperations !== undefined ? Boolean(obj.dueOperations) : true,
+        categoryCeilings: obj.categoryCeilings !== undefined ? Boolean(obj.categoryCeilings) : true,
     };
+};
+
+const LEGACY_CAT_MAP: Record<string, string> = {
+    alimentation: 'Courses & Supermarché',
+    courses: 'Courses & Supermarché',
+    transport: 'Carburant & Énergie',
+    logement: 'Loyer & Charges',
+    loisirs: 'Cadeaux, Anniversaires & Fêtes',
+    sante: 'Pharmacie & Médicaments',
+    salaire: 'Salaire principal',
+    freelance: 'Revenus Freelance / Micro-entreprise',
+    autre: 'Autre dépense',
+};
+
+const resolveBotCategoryLabel = (cat: unknown, type = 'expense'): string => {
+    const c = String(cat ?? '').trim();
+    if (!c) return type === 'income' ? 'Autre revenu' : 'Autre dépense';
+    if (LEGACY_CAT_MAP[c]) {
+        if (c === 'autre' && type === 'income') return 'Autre revenu';
+        return LEGACY_CAT_MAP[c];
+    }
+    return c;
+};
+
+const isInternalTransferTx = (t: any): boolean => {
+    const desc = String(t?.description || '');
+    return (
+        t?.isTransfer === true ||
+        desc.startsWith('Virement vers ') ||
+        desc.startsWith('Virement reçu de ') ||
+        desc.startsWith('Virement (Rec.)') ||
+        desc.startsWith('Virement reçu (Rec.)')
+    );
+};
+
+const evaluateCategoryBudgetCeilingsData = (params: {
+    userId: string;
+    userEmail: string;
+    timezone: string;
+    now: Date;
+    categoryBudgets: Record<string, any>;
+    hiddenAccounts?: any[];
+    accounts: any[];
+    accountShares: any[];
+    transactions: any[];
+}) => {
+    const {
+        userId,
+        userEmail,
+        timezone,
+        now,
+        categoryBudgets,
+        hiddenAccounts = [],
+        accounts = [],
+        accountShares = [],
+        transactions = [],
+    } = params;
+
+    const todayISO = getLocalDateAndMinutes(now, timezone).dateISO;
+    const monthPrefix = todayISO.slice(0, 7);
+    const [yNum, mNum, dNum] = todayISO.split('-').map(Number);
+    const daysInMonth = yNum && mNum ? new Date(Date.UTC(yNum, mNum, 0)).getUTCDate() : 30;
+    const monthElapsedPct = Math.round((Math.max(1, dNum || 1) / Math.max(1, daysInMonth)) * 100);
+
+    const budgetsObj = categoryBudgets && typeof categoryBudgets === 'object' ? categoryBudgets : {};
+    const entries = Object.entries(budgetsObj).filter(([, v]) => Number(v) > 0);
+    if (entries.length === 0) {
+        return { monthPrefix, monthElapsedPct, items: [] as any[], exceeded: [] as any[], warnings: [] as any[], fastPace: [] as any[] };
+    }
+
+    const cleanEmail = normalizeEmail(userEmail);
+    const sharedAccIds = new Set<string>(
+        (accountShares || [])
+            .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+            .map((s) => String(s.account_id))
+    );
+    const hiddenSet = new Set((hiddenAccounts || []).map(String));
+    const accessibleAccounts = (accounts || []).filter(
+        (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === userId || sharedAccIds.has(String(a.id)))
+    );
+    const visibleAccounts = accessibleAccounts.filter((a) => !hiddenSet.has(String(a.id)));
+    const validIds = new Set((visibleAccounts.length > 0 ? visibleAccounts : accessibleAccounts).map((a) => String(a.id)));
+
+    const spentByCat = new Map<string, number>();
+    for (const t of transactions || []) {
+        if (!t || t.type !== 'expense') continue;
+        const aid = String(t.account_id || t.accountId || '');
+        if (validIds.size > 0 && !validIds.has(aid)) continue;
+        const txDate = resolveDateISOInTZ(t.date, timezone);
+        if (!txDate || !txDate.startsWith(monthPrefix) || txDate > todayISO) continue;
+        const cat = resolveBotCategoryLabel(t.category, 'expense');
+        const amt = Number(t.amount) || 0;
+        if (amt <= 0) continue;
+        const key = normalizeSearch(cat);
+        spentByCat.set(key, (spentByCat.get(key) || 0) + amt);
+    }
+
+    const items = entries.map(([rawCat, rawCeiling]) => {
+        const category = resolveBotCategoryLabel(rawCat, 'expense');
+        const normCategory = normalizeSearch(category);
+        const ceiling = Math.round((Number(rawCeiling) || 0) * 100) / 100;
+        const spent = Math.round((spentByCat.get(normCategory) || 0) * 100) / 100;
+        const remaining = Math.round((ceiling - spent) * 100) / 100;
+        const pct = ceiling > 0 ? Math.round(((spent / ceiling) * 100) * 10) / 10 : 0;
+
+        let status: 'exceeded' | 'warning' | 'fast_pace' | 'ok' = 'ok';
+        if (pct >= 100 || remaining < 0) status = 'exceeded';
+        else if (pct >= 80) status = 'warning';
+        else if (pct >= 55 && pct >= monthElapsedPct + 25) status = 'fast_pace';
+
+        return { category, normCategory, ceiling, spent, remaining, pct, status, monthPrefix, monthElapsedPct };
+    });
+
+    const rankMap: Record<string, number> = { exceeded: 0, warning: 1, fast_pace: 2, ok: 3 };
+    items.sort((a, b) => {
+        const diff = rankMap[a.status] - rankMap[b.status];
+        return diff !== 0 ? diff : b.pct - a.pct;
+    });
+
+    return {
+        monthPrefix,
+        monthElapsedPct,
+        items,
+        exceeded: items.filter((i) => i.status === 'exceeded'),
+        warnings: items.filter((i) => i.status === 'warning'),
+        fastPace: items.filter((i) => i.status === 'fast_pace'),
+    };
+};
+
+const renderBotGaugeBar = (pct: number): string => {
+    const filled = Math.min(10, Math.max(0, Math.round((Number(pct) || 0) / 10)));
+    return `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}]`;
+};
+
+const buildCategoryCeilingsReportHtml = (
+    evalRes: ReturnType<typeof evaluateCategoryBudgetCeilingsData>,
+    todayISO = ''
+): string => {
+    const { monthPrefix, monthElapsedPct, items } = evalRes;
+    if (!items || items.length === 0) {
+        return (
+            `<b>Plafonds par catégorie (${escapeHtml(monthPrefix)})</b>\n\n` +
+            'Aucun plafond mensuel n’est encore configuré.\n\n' +
+            'Fixe tes limites dans <b>Budget & Finance → Paramètres</b> pour suivre tes catégories et recevoir des alertes.'
+        );
+    }
+
+    const lines = [
+        `<b>Plafonds par catégorie — ${escapeHtml(monthPrefix)}</b>`,
+        `Avancement du mois : <b>${monthElapsedPct}%</b>${todayISO ? ` (${escapeHtml(todayISO)})` : ''}`,
+    ];
+
+    const itemLines: string[] = [];
+    for (const c of items.slice(0, 12)) {
+        const badge = c.status === 'exceeded'
+            ? ' <b>[DÉPASSÉ]</b>'
+            : (c.status === 'warning'
+                ? ' <b>[BIENTÔT ATTEINT]</b>'
+                : (c.status === 'fast_pace' ? ' <i>[rythme élevé]</i>' : ''));
+        const remText = c.remaining >= 0
+            ? `reste <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b>`
+            : `dépassement de <b>${escapeHtml(formatEuroSigned(Math.abs(c.remaining)).replace(/^\+/, ''))}</b>`;
+        itemLines.push(
+            `• <b>${escapeHtml(c.category)}</b>${badge}\n` +
+            `  <code>${renderBotGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b> · ` +
+            `${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))} (${remText})`
+        );
+    }
+
+    return `${lines.join('\n')}\n\n${itemLines.join('\n\n')}`;
 };
 
 const evaluateBudgetAndProjectAlertsData = (params: {
@@ -401,9 +597,11 @@ const evaluateBudgetAndProjectAlertsData = (params: {
     timezone: string;
     now: Date;
     notifyBudget: boolean;
-    budgetAlertOptions: { safetyThreshold: boolean; dueOperations: boolean };
+    budgetAlertOptions: { safetyThreshold: boolean; dueOperations: boolean; categoryCeilings?: boolean };
     notifyProjects: boolean;
     recurringMeta: Record<string, any>;
+    categoryBudgets?: Record<string, any>;
+    hiddenAccounts?: any[];
     accounts: any[];
     accountShares: any[];
     transactions: any[];
@@ -422,6 +620,8 @@ const evaluateBudgetAndProjectAlertsData = (params: {
         budgetAlertOptions,
         notifyProjects,
         recurringMeta,
+        categoryBudgets = {},
+        hiddenAccounts = [],
         accounts,
         accountShares,
         transactions,
@@ -442,6 +642,7 @@ const evaluateBudgetAndProjectAlertsData = (params: {
     const projectDueToday: Array<{ kind: string; projectId: any; title: string; progress?: number; stepNames?: string[]; dateISO: string }> = [];
     const projectDueTomorrow: Array<{ kind: string; projectId: any; title: string; progress?: number; stepNames?: string[]; dateISO: string }> = [];
     const projectOverdue: Array<{ kind: string; projectId: any; title: string; dateISO: string; label: string }> = [];
+    let categoryCeilings: any[] = [];
 
     if (notifyBudget) {
         const sharedAccIds = new Set<string>(
@@ -544,6 +745,21 @@ const evaluateBudgetAndProjectAlertsData = (params: {
                 else if (dISO === tomorrowISO) budgetDueTomorrow.push(item);
             }
         }
+
+        if (budgetAlertOptions.categoryCeilings !== false) {
+            const catEval = evaluateCategoryBudgetCeilingsData({
+                userId,
+                userEmail: cleanEmail,
+                timezone,
+                now,
+                categoryBudgets,
+                hiddenAccounts,
+                accounts,
+                accountShares,
+                transactions,
+            });
+            categoryCeilings = catEval.items;
+        }
     }
 
     if (notifyProjects) {
@@ -599,6 +815,7 @@ const evaluateBudgetAndProjectAlertsData = (params: {
         safetyBreaches,
         budgetDueToday,
         budgetDueTomorrow,
+        categoryCeilings,
         projectDueToday,
         projectDueTomorrow,
         projectOverdue,
@@ -611,6 +828,7 @@ const buildBudgetAndProjectsSummaryHtml = (evalResult: ReturnType<typeof evaluat
         safetyBreaches,
         budgetDueToday,
         budgetDueTomorrow,
+        categoryCeilings = [],
         projectDueToday,
         projectDueTomorrow,
         projectOverdue,
@@ -641,6 +859,17 @@ const buildBudgetAndProjectsSummaryHtml = (evalResult: ReturnType<typeof evaluat
             const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
             bLines.push(`• <b>[Demain]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
         }
+    }
+    const alertCeilings = (categoryCeilings || []).filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
+    if (alertCeilings.length > 0) {
+        for (const c of alertCeilings.slice(0, 5)) {
+            const badge = c.status === 'exceeded' ? 'Plafond dépassé' : (c.status === 'warning' ? 'Bientôt atteint' : 'Rythme rapide');
+            bLines.push(
+                `• <b>[${badge}]</b> ${escapeHtml(c.category)} : <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))})`
+            );
+        }
+    } else if (categoryCeilings.length > 0) {
+        bLines.push(`• Plafonds catégories : tous sous contrôle (${categoryCeilings.length} configuré(s))`);
     }
     blocks.push(bLines.join('\n'));
 
@@ -880,6 +1109,8 @@ const buildMorningBriefingHtml = (params: {
     now: Date;
     briefingConfig: any;
     globalHabitStartDate: string;
+    categoryBudgets?: Record<string, any>;
+    hiddenAccounts?: any[];
     calendarEvents: any[];
     eventParticipants: any[];
     accounts: any[];
@@ -903,6 +1134,8 @@ const buildMorningBriefingHtml = (params: {
         now,
         briefingConfig,
         globalHabitStartDate,
+        categoryBudgets = {},
+        hiddenAccounts = [],
         calendarEvents,
         eventParticipants,
         accounts,
@@ -1051,6 +1284,26 @@ const buildMorningBriefingHtml = (params: {
         const pendingOpsCount = dueSched.length + dueRec.length;
         if (pendingOpsCount > 0) {
             lines.push(`• <i>Opérations à valider aujourd’hui : ${pendingOpsCount}</i>`);
+        }
+
+        const catEval = evaluateCategoryBudgetCeilingsData({
+            userId,
+            userEmail: cleanEmail,
+            timezone,
+            now,
+            categoryBudgets,
+            hiddenAccounts,
+            accounts,
+            accountShares,
+            transactions,
+        });
+        const alertCats = catEval.items.filter((c) => c.status === 'exceeded' || c.status === 'warning');
+        if (alertCats.length > 0) {
+            const catSummary = alertCats
+                .slice(0, 3)
+                .map((c) => `${c.category} (${Math.round(c.pct)}%)`)
+                .join(', ');
+            lines.push(`• Plafonds : <b>${escapeHtml(catSummary)}</b>`);
         }
 
         blocks.push(lines.join('\n'));
@@ -1284,7 +1537,7 @@ async function fetchAllTransactions(supabaseAdmin: any) {
     for (let from = 0; from < 50_000; from += pageSize) {
         const { data, error } = await supabaseAdmin
             .from('transactions')
-            .select('id, account_id, amount, type, date')
+            .select('id, account_id, amount, type, date, category, description, archived')
             .order('id', { ascending: true })
             .range(from, from + pageSize - 1);
         if (error || !data || data.length === 0) break;
@@ -1293,6 +1546,256 @@ async function fetchAllTransactions(supabaseAdmin: any) {
     }
     return { data: all };
 }
+
+const buildWeeklyReviewHtml = (params: {
+    userId: string;
+    userEmail: string;
+    timezone: string;
+    now: Date;
+    weeklyConfig: any;
+    globalHabitStartDate: string;
+    categoryBudgets?: Record<string, any>;
+    hiddenAccounts?: any[];
+    accounts: any[];
+    accountShares: any[];
+    transactions: any[];
+    habits: any[];
+    habitLogs: any[];
+    todos: any[];
+    todoLists: any[];
+    todoListShares: any[];
+    projects: any[];
+    projectShares: any[];
+    calendarEvents: any[];
+    eventParticipants: any[];
+}) => {
+    const {
+        userId,
+        userEmail,
+        timezone,
+        now,
+        weeklyConfig,
+        globalHabitStartDate,
+        categoryBudgets = {},
+        hiddenAccounts = [],
+        accounts,
+        accountShares,
+        transactions,
+        habits,
+        habitLogs,
+        todos,
+        todoLists,
+        todoListShares,
+        projects,
+        projectShares,
+        calendarEvents,
+        eventParticipants,
+    } = params;
+
+    const cfg = normalizeWeeklyReview(weeklyConfig);
+    const cleanEmail = normalizeEmail(userEmail);
+    const todayISO = getLocalDateAndMinutes(now, timezone).dateISO;
+    const weekStartISO = addDaysISO(todayISO, -6);
+    const nextWeekEndISO = addDaysISO(todayISO, 7);
+
+    const blocks = [
+        `<b>BILAN DE LA SEMAINE — ${escapeHtml(toShortDateFr(weekStartISO))} au ${escapeHtml(toShortDateFr(todayISO))}</b>`,
+    ];
+
+    if (cfg.sections.budget) {
+        const sharedAccIds = new Set<string>(
+            (accountShares || [])
+                .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
+                .map((s) => String(s.account_id))
+        );
+        const hiddenSet = new Set((hiddenAccounts || []).map(String));
+        const accessibleAccs = (accounts || []).filter(
+            (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === userId || sharedAccIds.has(String(a.id)))
+        );
+        const visibleAccs = accessibleAccs.filter((a) => !hiddenSet.has(String(a.id)));
+        const validIds = new Set((visibleAccs.length > 0 ? visibleAccs : accessibleAccs).map((a) => String(a.id)));
+
+        let weekIncome = 0;
+        let weekExpense = 0;
+        const catSpentMap = new Map<string, number>();
+        for (const t of transactions || []) {
+            if (!t) continue;
+            const aid = String(t.account_id || t.accountId || '');
+            if (validIds.size > 0 && !validIds.has(aid)) continue;
+            if (isInternalTransferTx(t)) continue;
+            const dISO = resolveDateISOInTZ(t.date, timezone);
+            if (!dISO || dISO < weekStartISO || dISO > todayISO) continue;
+            const amt = Number(t.amount) || 0;
+            if (amt <= 0) continue;
+            if (t.type === 'income') weekIncome += amt;
+            else if (t.type === 'expense') {
+                weekExpense += amt;
+                const cat = resolveBotCategoryLabel(t.category, 'expense');
+                catSpentMap.set(cat, (catSpentMap.get(cat) || 0) + amt);
+            }
+        }
+        const net = Math.round((weekIncome - weekExpense) * 100) / 100;
+        const topCats = Array.from(catSpentMap.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3);
+
+        const bLines = ['<b>BUDGET DE LA SEMAINE</b>'];
+        bLines.push(`• Revenus : <b>${escapeHtml(formatEuroSigned(weekIncome))}</b> · Dépenses : <b>${escapeHtml(formatEuroSigned(-weekExpense))}</b>`);
+        bLines.push(`• Bilan net 7 j : <b>${escapeHtml(formatEuroSigned(net))}</b>`);
+        if (topCats.length > 0) {
+            bLines.push(`• Top postes : ${topCats.map(([c, a]) => `${escapeHtml(c)} (${escapeHtml(formatEuroSigned(a).replace(/^\+/, ''))})`).join(', ')}`);
+        }
+
+        const catEval = evaluateCategoryBudgetCeilingsData({
+            userId,
+            userEmail: cleanEmail,
+            timezone,
+            now,
+            categoryBudgets,
+            hiddenAccounts,
+            accounts,
+            accountShares,
+            transactions,
+        });
+        const alertCats = catEval.items.filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
+        if (alertCats.length > 0) {
+            bLines.push(`• Plafonds à surveiller : ${alertCats.slice(0, 3).map((c) => `<b>${escapeHtml(c.category)}</b> (${Math.round(c.pct)}%)`).join(', ')}`);
+        } else if (catEval.items.length > 0) {
+            bLines.push(`• Plafonds mensuels : tous sous contrôle (${catEval.items.length} suivi(s))`);
+        }
+        blocks.push(bLines.join('\n'));
+    }
+
+    if (cfg.sections.habits) {
+        const userHabits = (habits || []).filter((h) => h && !h.is_archived && (!h.user_id || String(h.user_id) === userId));
+        const logsByHabit = new Map<string, Set<string>>();
+        for (const l of habitLogs || []) {
+            if (!l || l.completed === false) continue;
+            if (l.user_id && String(l.user_id) !== userId) continue;
+            const dISO = resolveDateISOInTZ(l.date, timezone);
+            if (!dISO) continue;
+            const hk = String(l.habit_id);
+            if (!logsByHabit.has(hk)) logsByHabit.set(hk, new Set());
+            logsByHabit.get(hk)!.add(dISO);
+        }
+        let doneSlots = 0;
+        let scheduledSlots = 0;
+        const streakRanking: Array<{ name: string; streak: number }> = [];
+        for (const h of userHabits) {
+            const doneSet = logsByHabit.get(String(h.id)) || new Set<string>();
+            const ev = evaluateHabitCycleBriefing(h, doneSet, todayISO, todayISO, globalHabitStartDate);
+            for (const wd of ev.weekDays || []) {
+                if (!wd.isActiveDay || wd.dateStr < weekStartISO || wd.dateStr > todayISO) continue;
+                if (wd.isScheduled || wd.isDone) {
+                    if (wd.isDone || wd.status === 'compensated') doneSlots += 1;
+                    scheduledSlots += 1;
+                }
+            }
+            streakRanking.push({
+                name: String(h.name || 'Habitude'),
+                streak: calculateHabitStreakBriefing(h, doneSet, todayISO, globalHabitStartDate),
+            });
+        }
+        streakRanking.sort((a, b) => b.streak - a.streak);
+        const rate = scheduledSlots > 0 ? Math.round((doneSlots / scheduledSlots) * 100) : 0;
+
+        const hLines = ['<b>HABITUDES SUR LE CYCLE</b>'];
+        if (userHabits.length === 0) {
+            hLines.push('• Aucune habitude active suivie.');
+        } else {
+            hLines.push(`• Réussite récente : <b>${doneSlots}/${scheduledSlots}</b> (${rate}%)`);
+            const best = streakRanking.filter((s) => s.streak > 0).slice(0, 3);
+            if (best.length > 0) {
+                hLines.push(`• Meilleures séries : ${best.map((b) => `<b>${escapeHtml(b.name)}</b> (${b.streak} j)`).join(', ')}`);
+            }
+        }
+        blocks.push(hLines.join('\n'));
+    }
+
+    if (cfg.sections.todos) {
+        const accessibleListIds = new Set<string>(['default']);
+        for (const l of todoLists || []) if (String(l.user_id) === userId) accessibleListIds.add(String(l.id));
+        if (cleanEmail) {
+            for (const sh of todoListShares || []) if (normalizeEmail(sh.user_email) === cleanEmail) accessibleListIds.add(String(sh.list_id));
+        }
+        const activeTodos = (todos || []).filter((t) => {
+            if (!t || t.completed || String(t.status || '').toLowerCase() === 'done') return false;
+            const lid = String(t.list_id || t.listId || 'default');
+            if (lid === 'default') return String(t.user_id) === userId;
+            return accessibleListIds.has(lid);
+        });
+        const overdue = activeTodos.filter((t) => t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) && String(t.deadline).slice(0, 10) < todayISO);
+        const nextWeek = activeTodos.filter((t) => t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) && String(t.deadline).slice(0, 10) >= todayISO && String(t.deadline).slice(0, 10) <= nextWeekEndISO);
+        const highPri = activeTodos.filter((t) => t.priority === 'high');
+
+        const tLines = [`<b>TÂCHES & PRIORITÉS (${activeTodos.length} en cours)</b>`];
+        tLines.push(`• Retards : <b>${overdue.length}</b> · À boucler cette semaine : <b>${nextWeek.length}</b>`);
+        const focus = [...overdue, ...highPri.filter((h) => !overdue.includes(h)), ...nextWeek.filter((n) => !overdue.includes(n) && !highPri.includes(n))].slice(0, 4);
+        for (const t of focus) {
+            const dl = t.deadline ? ` (${toShortDateFr(String(t.deadline).slice(0, 10))})` : '';
+            tLines.push(`• ${escapeHtml(t.text || 'Tâche')}${escapeHtml(dl)}`);
+        }
+        blocks.push(tLines.join('\n'));
+    }
+
+    if (cfg.sections.projects) {
+        const finishedSet = new Set(['terminé', 'termine', 'done', 'completed', 'archived', 'archivé', 'archive', 'annulé', 'annule', 'cancelled', 'canceled']);
+        const sharedProjIds = new Set<string>(
+            (projectShares || []).filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail).map((s) => String(s.project_id))
+        );
+        const activeProjects = (projects || []).filter((p) => (!p.user_id || String(p.user_id) === userId || sharedProjIds.has(String(p.id))) && !finishedSet.has(String(p.status || '').trim().toLowerCase()));
+        const upcomingDeadlines: string[] = [];
+        for (const p of activeProjects) {
+            if (p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline)) && String(p.deadline).slice(0, 10) <= nextWeekEndISO) {
+                upcomingDeadlines.push(`${p.title || 'Projet'} (${toShortDateFr(String(p.deadline).slice(0, 10))})`);
+            }
+            for (const step of flattenIncompleteProjectSteps(p.objectives || [])) {
+                if (step.dueDate <= nextWeekEndISO) upcomingDeadlines.push(`${p.title || 'Projet'} › ${step.title} (${toShortDateFr(step.dueDate)})`);
+            }
+        }
+        const pLines = [`<b>PROJETS ACTIFS (${activeProjects.length})</b>`];
+        if (activeProjects.length === 0) {
+            pLines.push('• Aucun projet actif.');
+        } else {
+            for (const p of activeProjects.slice(0, 4)) pLines.push(`• <b>${escapeHtml(p.title || 'Projet')}</b> — <b>${Number(p.progress) || 0}%</b>`);
+            if (upcomingDeadlines.length > 0) pLines.push(`• Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
+        }
+        blocks.push(pLines.join('\n'));
+    }
+
+    if (cfg.sections.nextWeek) {
+        const partsByEv = new Map<string, Array<{ email: string; status: string }>>();
+        for (const ep of eventParticipants || []) {
+            const k = String(ep.event_id);
+            const arr = partsByEv.get(k) || [];
+            arr.push({ email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+            partsByEv.set(k, arr);
+        }
+        const nextEvs: Array<{ ms: number; dateLabel: string; timeLabel: string; title: string }> = [];
+        for (const ev of calendarEvents || []) {
+            const isOwner = String(ev.user_id) === userId;
+            const parts = partsByEv.get(String(ev.id)) || [];
+            const myPart = cleanEmail ? parts.find((p) => p.email === cleanEmail) : undefined;
+            const legacyInv = Boolean(cleanEmail && hasInvitedEmail(ev.invited_email, cleanEmail));
+            if (!isOwner && !myPart && !legacyInv) continue;
+            if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+            if (!isOwner && myPart?.status === 'declined') continue;
+            const sDt = ev.start_time ? new Date(String(ev.start_time)) : null;
+            if (!sDt || Number.isNaN(sDt.getTime())) continue;
+            const sLoc = getLocalDateAndMinutes(sDt, timezone);
+            if (sLoc.dateISO <= todayISO || sLoc.dateISO > nextWeekEndISO) continue;
+            nextEvs.push({ ms: sDt.getTime(), dateLabel: toShortDateFr(sLoc.dateISO), timeLabel: ev.is_all_day ? 'Journée' : sLoc.timeStr, title: String(ev.title || 'Événement') });
+        }
+        nextEvs.sort((a, b) => a.ms - b.ms);
+        const eLines = [`<b>SEMAINE À VENIR (${nextEvs.length} RDV)</b>`];
+        if (nextEvs.length === 0) eLines.push('• Aucun événement planifié sur les 7 prochains jours.');
+        else for (const ev of nextEvs.slice(0, 6)) eLines.push(`• <b>${escapeHtml(ev.dateLabel)} ${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
+        blocks.push(eLines.join('\n'));
+    }
+
+    if (blocks.length === 1) blocks.push('• Aucune section activée dans Paramètres → Bilan Hebdomadaire.');
+    let message = blocks.join('\n\n');
+    if (message.length > 3950) message = `${message.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
+    return message;
+};
 
 async function sendTelegramMessage(
     botToken: string,
@@ -1666,6 +2169,8 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
     if (/^\/(aide|help)(?:@\w+)?$/i.test(raw)) return { intent: 'help' as const };
     if (/^\/(annuler|cancel|stop)(?:@\w+)?$/i.test(raw)) return { intent: 'cancel' as const };
     if (/^\/briefing(?:@\w+)?$/i.test(raw)) return { intent: 'briefing' as const };
+    if (/^\/hebdo(?:@\w+)?$/i.test(raw)) return { intent: 'weekly_review' as const };
+    if (/^\/plafonds?(?:@\w+)?$/i.test(raw)) return { intent: 'query_category_budgets' as const };
     if (/^\/habitudes?(?:@\w+)?$/i.test(raw)) return { intent: 'habits_status' as const };
 
     if (
@@ -1689,6 +2194,17 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
 
     const text = stripBotConversationalWrapper(raw) || raw;
     const norm = normalizeSearch(text);
+
+    if (/\b(?:bilan hebdo|bilan de la semaine|recap de la semaine|recap semaine|resume semaine|resume de la semaine|rapport hebdo|ma semaine)\b/i.test(norm)) {
+        return { intent: 'weekly_review' as const };
+    }
+
+    if (
+        /\b(?:plafonds?|limites? budget|rapport categories?|budget par categorie|depenses? par categorie|etat.*plafonds?)\b/i.test(norm) ||
+        /\b(?:ou en sont mes plafonds|suivi.*plafonds|categories? budget)\b/i.test(norm)
+    ) {
+        return { intent: 'query_category_budgets' as const };
+    }
 
     if (/\b(?:briefing|resume du jour|recap du jour|mon recap|bilan du jour|fais moi le point)\b/i.test(norm)) {
         return { intent: 'briefing' as const };
@@ -1861,6 +2377,55 @@ const localDateTimeToUTC = (dateISO: string, timeHHMM: string, timeZone: string)
     return new Date(naiveUtc - offset2);
 };
 
+const buildHabitPendingKeyboard = (params: {
+    userId: string;
+    timezone: string;
+    todayISO: string;
+    globalHabitStartDate: string;
+    habits: any[];
+    habitLogs: any[];
+    includeCatchup: boolean;
+}) => {
+    const { userId, timezone, todayISO, globalHabitStartDate, habits, habitLogs, includeCatchup } = params;
+    const logsByHabit = new Map<string, Set<string>>();
+    for (const l of habitLogs || []) {
+        if (!l || l.completed === false) continue;
+        if (l.user_id && String(l.user_id) !== userId) continue;
+        const dISO = resolveDateISOInTZ(l.date, timezone);
+        if (!dISO) continue;
+        const k = String(l.habit_id);
+        if (!logsByHabit.has(k)) logsByHabit.set(k, new Set());
+        logsByHabit.get(k)!.add(dISO);
+    }
+
+    const pending: Array<{ id: any; name: string }> = [];
+    for (const h of habits || []) {
+        if (!h || h.is_archived || (h.user_id && String(h.user_id) !== userId)) continue;
+        const doneSet = logsByHabit.get(String(h.id)) || new Set<string>();
+        const ev = evaluateHabitCycleBriefing(h, doneSet, todayISO, todayISO, globalHabitStartDate);
+        const wd = ev.weekDays.find((d) => d.dateStr === todayISO);
+        if (!wd || !wd.isActiveDay || wd.isDone || doneSet.has(todayISO)) continue;
+        if (wd.status === 'due' || (includeCatchup && wd.status === 'catchup')) {
+            pending.push({ id: h.id, name: String(h.name || 'Habitude') });
+        }
+    }
+
+    if (pending.length === 0) return null;
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+    for (let i = 0; i < Math.min(pending.length, 8); i += 2) {
+        rows.push(
+            pending.slice(i, i + 2).map((p) => ({
+                text: `✓ ${p.name.slice(0, 20)}`,
+                callback_data: `hab:tog:${p.id}:${todayISO}`,
+            }))
+        );
+    }
+    if (pending.length >= 2) {
+        rows.push([{ text: `✓ Tout valider (${pending.length})`, callback_data: `hab:all:${todayISO}` }]);
+    }
+    return { inline_keyboard: rows };
+};
+
 const BOT_MAIN_MENU_MARKUP = {
     inline_keyboard: [
         [
@@ -1877,11 +2442,15 @@ const BOT_MAIN_MENU_MARKUP = {
         ],
         [
             { text: 'Comptes & Solde', callback_data: 'q:bal' },
-            { text: 'Mes Tâches', callback_data: 'q:todo' },
+            { text: 'Plafonds', callback_data: 'q:ceil' },
         ],
         [
+            { text: 'Mes Tâches', callback_data: 'q:todo' },
             { text: 'Planning du jour', callback_data: 'q:plan' },
+        ],
+        [
             { text: 'Briefing complet', callback_data: 'm:brief' },
+            { text: 'Bilan Hebdo', callback_data: 'q:week' },
         ],
     ],
 };
@@ -2045,16 +2614,20 @@ Deno.serve(async (req: Request) => {
                 '• <i>valide le sport</i> / <i>j’ai fait lecture</i> / <i>décoche sport</i>\n' +
                 '• <i>fini la tâche appeler Paul</i>\n\n' +
                 '<b>3. Consulter tes données</b>\n' +
-                '• <i>j’ai combien sur mes comptes ?</i> / <i>mon planning demain</i>\n' +
-                '• <i>mes tâches</i> / <i>mes habitudes</i> / <i>mes projets</i> / <i>briefing</i>',
+                '• <i>j’ai combien sur mes comptes ?</i> / <i>mes plafonds</i>\n' +
+                '• <i>mon planning demain</i> / <i>mes tâches</i> / <i>mes habitudes</i>\n' +
+                '• <i>mes projets</i> / <i>briefing</i> / <i>bilan hebdo</i>',
                 {
                     inline_keyboard: [
                         [
                             { text: 'Habitudes du jour', callback_data: 'q:hab' },
-                            { text: 'Mes Tâches', callback_data: 'q:todo' },
+                            { text: 'Plafonds catégories', callback_data: 'q:ceil' },
                         ],
                         [
                             { text: 'Comptes & Solde', callback_data: 'q:bal' },
+                            { text: 'Bilan Hebdo', callback_data: 'q:week' },
+                        ],
+                        [
                             { text: 'Menu principal', callback_data: 'm:menu' },
                         ],
                     ],
@@ -3130,17 +3703,54 @@ Deno.serve(async (req: Request) => {
                 if (insErr) {
                     await reply(`Oups, impossible d’enregistrer : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, preferEdit);
                 } else {
+                    let ceilingNotice = '';
+                    if (curFlow === 'expense' && profSettings?.categoryBudgets && typeof profSettings.categoryBudgets === 'object') {
+                        const [accRes, shRes, txRes] = await Promise.all([
+                            supabaseAdmin.from('accounts').select('id, user_id, name'),
+                            supabaseAdmin.from('account_shares').select('account_id, user_email'),
+                            fetchAllTransactions(supabaseAdmin),
+                        ]);
+                        const catEval = evaluateCategoryBudgetCeilingsData({
+                            userId,
+                            userEmail,
+                            timezone: tz,
+                            now: nowHook,
+                            categoryBudgets: profSettings.categoryBudgets,
+                            hiddenAccounts: profSettings.hidden_accounts || [],
+                            accounts: accRes.data || [],
+                            accountShares: shRes.data || [],
+                            transactions: txRes.data || [],
+                        });
+                        const normCat = normalizeSearch(resolveBotCategoryLabel(row.category, 'expense'));
+                        const matchCeil = catEval.items.find((c) => c.normCategory === normCat);
+                        if (matchCeil) {
+                            if (matchCeil.status === 'exceeded') {
+                                ceilingNotice =
+                                    `\n\n<b>Plafond dépassé (${escapeHtml(matchCeil.category)}) :</b> ` +
+                                    `<b>${escapeHtml(formatEuroSigned(matchCeil.spent).replace(/^\+/, ''))}</b> / ${escapeHtml(formatEuroSigned(matchCeil.ceiling).replace(/^\+/, ''))} (<b>${Math.round(matchCeil.pct)}%</b>)`;
+                            } else if (matchCeil.status === 'warning') {
+                                ceilingNotice =
+                                    `\n\n<b>Attention plafond (${escapeHtml(matchCeil.category)}) :</b> ` +
+                                    `<b>${Math.round(matchCeil.pct)}%</b> atteint — reste <b>${escapeHtml(formatEuroSigned(matchCeil.remaining).replace(/^\+/, ''))}</b> ce mois-ci`;
+                            } else if (matchCeil.status === 'fast_pace') {
+                                ceilingNotice =
+                                    `\n\n<i>Rythme rapide (${escapeHtml(matchCeil.category)}) : ${Math.round(matchCeil.pct)}% consommé pour ${matchCeil.monthElapsedPct}% du mois.</i>`;
+                            }
+                        }
+                    }
+
                     const lbl = curFlow === 'income' ? '✓ Revenu enregistré' : '✓ Dépense enregistrée';
                     await reply(
                         `<b>${lbl}</b>\n\n` +
                         `${escapeHtml(formatEuroSigned(curFlow === 'expense' ? -row.amount : row.amount))} — ${escapeHtml(row.description)}\n` +
-                        `Compte : <b>${escapeHtml(curDraft.accountName)}</b> · ${escapeHtml(row.category)}`,
+                        `Compte : <b>${escapeHtml(curDraft.accountName)}</b> · ${escapeHtml(row.category)}${ceilingNotice}`,
                         {
                             inline_keyboard: [
                                 [
                                     { text: 'Voir mes comptes', callback_data: 'q:bal' },
-                                    { text: 'Menu principal', callback_data: 'm:menu' },
+                                    { text: 'Mes plafonds', callback_data: 'q:ceil' },
                                 ],
+                                [{ text: 'Menu principal', callback_data: 'm:menu' }],
                             ],
                         },
                         preferEdit
@@ -3280,6 +3890,8 @@ Deno.serve(async (req: Request) => {
                 now: nowHook,
                 briefingConfig: tgCfg.morningBriefing,
                 globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+                categoryBudgets: profSettings.categoryBudgets || {},
+                hiddenAccounts: profSettings.hidden_accounts || [],
                 calendarEvents: evRes.data || [],
                 eventParticipants: epRes.data || [],
                 accounts: accRes.data || [],
@@ -3302,11 +3914,106 @@ Deno.serve(async (req: Request) => {
                     inline_keyboard: [
                         [
                             { text: 'Valider mes habitudes', callback_data: 'q:hab' },
-                            { text: 'Menu principal', callback_data: 'm:menu' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
                         ],
+                        [{ text: 'Menu principal', callback_data: 'm:menu' }],
                     ],
                 },
                 false
+            );
+        };
+
+        const runCategoryCeilingsQuery = async (preferEdit = false) => {
+            await saveSession(null, null, {});
+            const [accRes, shRes, txRes] = await Promise.all([
+                supabaseAdmin.from('accounts').select('id, user_id, name'),
+                supabaseAdmin.from('account_shares').select('account_id, user_email'),
+                fetchAllTransactions(supabaseAdmin),
+            ]);
+            const catEval = evaluateCategoryBudgetCeilingsData({
+                userId,
+                userEmail,
+                timezone: tz,
+                now: nowHook,
+                categoryBudgets: profSettings.categoryBudgets || {},
+                hiddenAccounts: profSettings.hidden_accounts || [],
+                accounts: accRes.data || [],
+                accountShares: shRes.data || [],
+                transactions: txRes.data || [],
+            });
+            const msg = buildCategoryCeilingsReportHtml(catEval, todayISO);
+            await reply(
+                msg,
+                {
+                    inline_keyboard: [
+                        [
+                            { text: '+ Dépense', callback_data: 'm:exp' },
+                            { text: 'Mes comptes', callback_data: 'q:bal' },
+                        ],
+                        [{ text: 'Menu principal', callback_data: 'm:menu' }],
+                    ],
+                },
+                preferEdit
+            );
+        };
+
+        const runWeeklyReviewSummary = async (preferEdit = false) => {
+            await saveSession(null, null, {});
+            const min8d = new Date(nowHook.getTime() - 8 * 24 * 3600_000).toISOString();
+            const max8d = new Date(nowHook.getTime() + 8 * 24 * 3600_000).toISOString();
+            const dMinus30 = new Date(nowHook.getTime() - 30 * 24 * 3600_000).toISOString().slice(0, 10);
+            const [
+                evRes, epRes, accRes, accShRes, txRes,
+                tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
+            ] = await Promise.all([
+                supabaseAdmin.from('calendar_events').select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status').gte('start_time', min8d).lte('start_time', max8d),
+                supabaseAdmin.from('event_participants').select('event_id, user_email, status'),
+                supabaseAdmin.from('accounts').select('id, user_id, name'),
+                supabaseAdmin.from('account_shares').select('account_id, user_email'),
+                fetchAllTransactions(supabaseAdmin),
+                supabaseAdmin.from('todos').select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id').neq('completed', true),
+                supabaseAdmin.from('todo_lists').select('id, user_id, name'),
+                supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
+                supabaseAdmin.from('projects').select('id, user_id, title, status, deadline, progress, objectives'),
+                supabaseAdmin.from('project_shares').select('project_id, user_email'),
+                supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week, icon').eq('user_id', userId),
+                supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', userId).gte('date', dMinus30),
+            ]);
+            const msg = buildWeeklyReviewHtml({
+                userId,
+                userEmail,
+                timezone: tz,
+                now: nowHook,
+                weeklyConfig: { ...normalizeWeeklyReview(tgCfg.weeklyReview), enabled: true },
+                globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+                categoryBudgets: profSettings.categoryBudgets || {},
+                hiddenAccounts: profSettings.hidden_accounts || [],
+                accounts: accRes.data || [],
+                accountShares: accShRes.data || [],
+                transactions: txRes.data || [],
+                habits: habRes.data || [],
+                habitLogs: habLogRes.data || [],
+                todos: tdRes.data || [],
+                todoLists: tdListRes.data || [],
+                todoListShares: tdShRes.data || [],
+                projects: projRes.data || [],
+                projectShares: projShRes.data || [],
+                calendarEvents: evRes.data || [],
+                eventParticipants: epRes.data || [],
+            });
+            await reply(
+                msg,
+                {
+                    inline_keyboard: [
+                        [
+                            { text: 'Habitudes', callback_data: 'q:hab' },
+                            { text: 'Mes Tâches', callback_data: 'q:todo' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
+                        ],
+                        [{ text: 'Menu principal', callback_data: 'm:menu' }],
+                    ],
+                },
+                preferEdit
             );
         };
 
@@ -3370,6 +4077,240 @@ Deno.serve(async (req: Request) => {
             if (cbData === 'q:proj') {
                 await runProjectsQuery(true);
                 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'q:ceil') {
+                await runCategoryCeilingsQuery(true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'q:week') {
+                await reply('Je prépare le bilan de ta semaine...', null, true);
+                await runWeeklyReviewSummary(false);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'al:ack') {
+                await saveSession(null, null, {});
+                const oldText = String(msgObj?.text || 'Alerte consultée');
+                await reply(`${escapeHtml(oldText)}\n\n<i>✓ Vu</i>`, { inline_keyboard: [] }, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('td:postpone:')) {
+                await saveSession(null, null, {});
+                const parts = cbData.split(':');
+                const tid = parts[2];
+                const nextDateISO = /^\d{4}-\d{2}-\d{2}$/.test(parts[3] || '') ? parts[3] : tomorrowISO;
+                const { data: td } = await supabaseAdmin.from('todos').select('id, user_id, text, list_id, scheduled_date').eq('id', tid).maybeSingle();
+                if (!td) {
+                    await reply('Tâche introuvable ou supprimée.', null, true);
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                const lid = String(td.list_id || 'default');
+                let allowed = lid === 'default' ? String(td.user_id) === userId : false;
+                if (lid !== 'default') {
+                    const [lRes, sRes] = await Promise.all([
+                        supabaseAdmin.from('todo_lists').select('id, user_id').eq('id', lid).maybeSingle(),
+                        supabaseAdmin.from('todo_list_shares').select('list_id, user_email').eq('list_id', lid),
+                    ]);
+                    allowed = Boolean((lRes.data && String(lRes.data.user_id) === userId) || (sRes.data || []).some((s: any) => userEmail && normalizeEmail(s.user_email) === userEmail));
+                }
+                if (!allowed) {
+                    await reply('Accès non autorisé sur cette tâche.', null, true);
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                const updatePayload: Record<string, any> = { deadline: nextDateISO };
+                if (td.scheduled_date && String(td.scheduled_date).includes('T')) {
+                    const oldSched = new Date(String(td.scheduled_date));
+                    if (!Number.isNaN(oldSched.getTime())) {
+                        updatePayload.scheduled_date = new Date(oldSched.getTime() + 24 * 3600_000).toISOString();
+                    }
+                }
+                const { error: updErr } = await supabaseAdmin.from('todos').update(updatePayload).eq('id', tid);
+                if (updErr) {
+                    await reply(`Erreur lors du report : ${escapeHtml(updErr.message)}`, null, false);
+                } else {
+                    await reply(
+                        `→ Tâche reportée au <b>${escapeHtml(formatFrDayHeader(nextDateISO))}</b>\n\n<b>${escapeHtml(td.text || 'Tâche')}</b>`,
+                        { inline_keyboard: [[{ text: 'Mes Tâches', callback_data: 'q:todo' }, { text: 'Menu', callback_data: 'm:menu' }]] },
+                        true
+                    );
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('ev:acc:') || cbData.startsWith('ev:dec:')) {
+                await saveSession(null, null, {});
+                const accept = cbData.startsWith('ev:acc:');
+                const epId = cbData.slice(7);
+                const { data: ep } = await supabaseAdmin.from('event_participants').select('id, event_id, user_email').eq('id', epId).maybeSingle();
+                if (!ep || !userEmail || normalizeEmail(ep.user_email) !== userEmail) {
+                    await reply('Invitation Agenda introuvable ou expirée.', null, true);
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                const newStatus = accept ? 'accepted' : 'declined';
+                const { error: epErr } = await supabaseAdmin.from('event_participants').update({ status: newStatus }).eq('id', epId);
+                if (epErr) {
+                    await reply(`Impossible de répondre : ${escapeHtml(epErr.message)}`, null, false);
+                } else {
+                    const { data: ev } = await supabaseAdmin.from('calendar_events').select('title').eq('id', ep.event_id).maybeSingle();
+                    await supabaseAdmin.from('notifications').update({ is_read: true }).eq('user_email', userEmail).eq('type', 'calendar_invite').eq('is_read', false);
+                    await reply(
+                        `${accept ? '✓ Invitation Agenda acceptée' : '✕ Invitation Agenda refusée'}\n\n<b>${escapeHtml(ev?.title || 'Événement')}</b>`,
+                        { inline_keyboard: [[{ text: 'Mon planning', callback_data: 'q:plan' }, { text: 'Menu', callback_data: 'm:menu' }]] },
+                        true
+                    );
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('chat:acc:') || cbData.startsWith('chat:dec:')) {
+                await saveSession(null, null, {});
+                const accept = cbData.startsWith('chat:acc:');
+                const cpId = cbData.slice(9);
+                const { data: cp } = await supabaseAdmin.from('chat_participants').select('id, room_id, user_email, user_id').eq('id', cpId).maybeSingle();
+                if (!cp || (normalizeEmail(cp.user_email) !== userEmail && String(cp.user_id || '') !== userId)) {
+                    await reply('Invitation de groupe introuvable ou expirée.', null, true);
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                const { data: room } = await supabaseAdmin.from('chat_rooms').select('name').eq('id', cp.room_id).maybeSingle();
+                if (accept) {
+                    const { error: uErr } = await supabaseAdmin.from('chat_participants').update({ status: 'accepted', user_id: userId, last_read_at: new Date().toISOString() }).eq('id', cpId);
+                    if (uErr) {
+                        await reply(`Erreur : ${escapeHtml(uErr.message)}`, null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                } else {
+                    await supabaseAdmin.from('chat_participants').delete().eq('id', cpId);
+                }
+                await reply(
+                    `${accept ? '✓ Tu as rejoint le groupe' : '✕ Invitation de groupe refusée'}\n\n<b>${escapeHtml(room?.name || 'Discussion')}</b>`,
+                    { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
+                    true
+                );
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('chat:read:')) {
+                await saveSession(null, null, {});
+                const cpId = cbData.slice(10);
+                const { data: cp } = await supabaseAdmin.from('chat_participants').select('id, user_email, user_id').eq('id', cpId).maybeSingle();
+                if (cp && (normalizeEmail(cp.user_email) === userEmail || String(cp.user_id || '') === userId)) {
+                    await supabaseAdmin.from('chat_participants').update({ last_read_at: new Date().toISOString() }).eq('id', cpId);
+                }
+                const oldText = String(msgObj?.text || 'Message');
+                await reply(`${escapeHtml(oldText)}\n\n<i>✓ Marqué comme lu</i>`, { inline_keyboard: [] }, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('ct:acc:') || cbData.startsWith('ct:dec:')) {
+                await saveSession(null, null, {});
+                const accept = cbData.startsWith('ct:acc:');
+                const cid = cbData.slice(7);
+                const { data: ct } = await supabaseAdmin.from('contacts').select('id, contact_email, sender_email').eq('id', cid).maybeSingle();
+                if (!ct || !userEmail || normalizeEmail(ct.contact_email) !== userEmail) {
+                    await reply('Demande de contact introuvable ou déjà traitée.', null, true);
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                const senderEmail = normalizeEmail(ct.sender_email);
+                if (accept) {
+                    const { error: uErr } = await supabaseAdmin.from('contacts').update({ status: 'accepted' }).eq('id', cid);
+                    if (uErr) {
+                        await reply(`Erreur : ${escapeHtml(uErr.message)}`, null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                    if (senderEmail) {
+                        await supabaseAdmin.from('notifications').insert({
+                            user_email: senderEmail,
+                            title: "Demande d'ami acceptée",
+                            message: `${userEmail} a accepté votre demande de contact !`,
+                            type: 'contact_accepted',
+                            is_read: false,
+                            link: '?module=contacts',
+                        });
+                    }
+                } else {
+                    await supabaseAdmin.from('contacts').delete().eq('id', cid);
+                }
+                await reply(
+                    `${accept ? '✓ Contact accepté' : '✕ Demande refusée'}\n\n<b>${escapeHtml(senderEmail || 'Collaborateur')}</b>`,
+                    { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
+                    true
+                );
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('nt:read:')) {
+                await saveSession(null, null, {});
+                const nid = cbData.slice(8);
+                if (userEmail) {
+                    await supabaseAdmin.from('notifications').update({ is_read: true }).eq('id', nid).ilike('user_email', userEmail);
+                }
+                const oldText = String(msgObj?.text || 'Notification');
+                await reply(`${escapeHtml(oldText)}\n\n<i>✓ Marqué comme lu</i>`, { inline_keyboard: [] }, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData.startsWith('reply:dm:') || cbData.startsWith('reply:chat:') || cbData.startsWith('reply:vchat:')) {
+                if (cbData.startsWith('reply:dm:')) {
+                    const dmId = cbData.slice(9);
+                    const { data: dm } = await supabaseAdmin.from('direct_messages').select('id, sender_email, receiver_email').eq('id', dmId).maybeSingle();
+                    if (!dm || normalizeEmail(dm.receiver_email) !== userEmail) {
+                        await reply('Message direct introuvable.', null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                    const targetEmail = String(dm.sender_email || '').trim();
+                    await saveSession('reply', 'text', { kind: 'dm', targetEmail, label: targetEmail });
+                    await reply(
+                        `<b>Répondre à ${escapeHtml(targetEmail)}</b>\n\nÉcris ta réponse ci-dessous :`,
+                        { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                        false
+                    );
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                if (cbData.startsWith('reply:chat:')) {
+                    const cmId = cbData.slice(11);
+                    const { data: cm } = await supabaseAdmin.from('chat_messages').select('id, room_id').eq('id', cmId).maybeSingle();
+                    if (!cm) {
+                        await reply('Discussion introuvable.', null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                    const { data: part } = await supabaseAdmin
+                        .from('chat_participants')
+                        .select('id, status, chat_rooms(name)')
+                        .eq('room_id', cm.room_id)
+                        .or(`user_id.eq.${userId}${userEmail ? `,user_email.ilike.${userEmail}` : ''}`)
+                        .maybeSingle();
+                    if (!part || String(part.status || '').toLowerCase() !== 'accepted') {
+                        await reply('Accès non autorisé sur ce groupe.', null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                    const rName = String((part as any)?.chat_rooms?.name || 'Discussion');
+                    await saveSession('reply', 'text', { kind: 'chat', roomId: cm.room_id, partId: part.id, label: rName });
+                    await reply(
+                        `<b>Répondre dans « ${escapeHtml(rName)} »</b>\n\nÉcris ton message ci-dessous :`,
+                        { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                        false
+                    );
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                if (cbData.startsWith('reply:vchat:')) {
+                    const vcId = cbData.slice(12);
+                    const { data: vc } = await supabaseAdmin.from('venture_chats').select('id, venture_id').eq('id', vcId).maybeSingle();
+                    if (!vc) {
+                        await reply('Workspace introuvable.', null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                    const [vRes, shRes] = await Promise.all([
+                        supabaseAdmin.from('ventures').select('id, user_id, title').eq('id', vc.venture_id).maybeSingle(),
+                        supabaseAdmin.from('venture_shares').select('venture_id, user_email').eq('venture_id', vc.venture_id),
+                    ]);
+                    const isOwner = vRes.data && String(vRes.data.user_id) === userId;
+                    const isGuest = (shRes.data || []).some((s: any) => userEmail && normalizeEmail(s.user_email) === userEmail);
+                    if (!isOwner && !isGuest) {
+                        await reply('Accès non autorisé sur ce Workspace.', null, false);
+                        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                    }
+                    const vTitle = String(vRes.data?.title || 'Workspace');
+                    await saveSession('reply', 'text', { kind: 'vchat', ventureId: vc.venture_id, label: vTitle });
+                    await reply(
+                        `<b>Répondre dans Workspace « ${escapeHtml(vTitle)} »</b>\n\nÉcris ton message ci-dessous :`,
+                        { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
+                        false
+                    );
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
             }
 
             if (cbData.startsWith('hab:tog:') || cbData.startsWith('hab:unc:')) {
@@ -3575,6 +4516,63 @@ Deno.serve(async (req: Request) => {
         const isCancelPhrase = /^(?:annuler|stop|abandonner|quitter|laisse tomber|laisser tomber|tant pis)[\s!?.,]*$/i.test(normMsg);
 
         if (curFlow && curStep && incomingText && !isExplicitSlashCmd && !isCancelPhrase && curFlow !== 'ambiguous') {
+            if (curFlow === 'reply' && curStep === 'text') {
+                await saveSession(null, null, {});
+                if (curDraft.kind === 'dm' && curDraft.targetEmail && userEmail) {
+                    const { error: dmErr } = await supabaseAdmin.from('direct_messages').insert({
+                        sender_email: userEmail,
+                        receiver_email: normalizeEmail(curDraft.targetEmail),
+                        content: incomingText,
+                    });
+                    if (dmErr) {
+                        await reply(`Impossible d’envoyer le message : ${escapeHtml(dmErr.message)}`, null, false);
+                    } else {
+                        await reply(
+                            `✓ Message envoyé à <b>${escapeHtml(curDraft.label)}</b> !`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
+                            false
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                if (curDraft.kind === 'chat' && curDraft.roomId) {
+                    const { error: cmErr } = await supabaseAdmin.from('chat_messages').insert({
+                        room_id: curDraft.roomId,
+                        sender_id: userId,
+                        content: incomingText,
+                    });
+                    if (cmErr) {
+                        await reply(`Impossible d’envoyer : ${escapeHtml(cmErr.message)}`, null, false);
+                    } else {
+                        if (curDraft.partId) {
+                            await supabaseAdmin.from('chat_participants').update({ last_read_at: new Date().toISOString() }).eq('id', curDraft.partId);
+                        }
+                        await reply(
+                            `✓ Message envoyé dans <b>${escapeHtml(curDraft.label)}</b> !`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
+                            false
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+                if (curDraft.kind === 'vchat' && curDraft.ventureId && userEmail) {
+                    const { error: vcErr } = await supabaseAdmin.from('venture_chats').insert({
+                        venture_id: curDraft.ventureId,
+                        user_email: userEmail,
+                        message: incomingText,
+                    });
+                    if (vcErr) {
+                        await reply(`Impossible d’envoyer : ${escapeHtml(vcErr.message)}`, null, false);
+                    } else {
+                        await reply(
+                            `✓ Message posté sur Workspace <b>${escapeHtml(curDraft.label)}</b> !`,
+                            { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
+                            false
+                        );
+                    }
+                    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+                }
+            }
             if (curStep === 'confirm') {
                 if (/^(?:oui|ok|vas[- ]?y|valide|confirme|go|c'est bon|parfait|enregistre|yep|yes|ouais)[\s!.]*$/i.test(normMsg)) {
                     await executeConfirmSave(curFlow, curDraft, false, false);
@@ -3697,6 +4695,14 @@ Deno.serve(async (req: Request) => {
         }
         if (parsedIntent.intent === 'briefing') {
             await runImmediateBriefing();
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'weekly_review') {
+            await runWeeklyReviewSummary(false);
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'query_category_budgets') {
+            await runCategoryCeilingsQuery(false);
             return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
         }
         if (parsedIntent.intent === 'habits_status') {
@@ -3882,6 +4888,8 @@ Deno.serve(async (req: Request) => {
                         { command: 'note', description: 'Ajouter une note' },
                         { command: 'rdv', description: 'Ajouter un événement Agenda' },
                         { command: 'briefing', description: 'Recevoir le briefing du jour' },
+                        { command: 'hebdo', description: 'Recevoir le bilan de la semaine' },
+                        { command: 'plafonds', description: 'Voir mes plafonds catégories' },
                         { command: 'habitudes', description: 'Valider ou voir mes habitudes' },
                         { command: 'aide', description: 'Exemples et guide rapide' },
                         { command: 'annuler', description: 'Annuler l’action en cours' },
@@ -4090,6 +5098,8 @@ Deno.serve(async (req: Request) => {
             now: nowTest,
             briefingConfig: briefingCfg,
             globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+            categoryBudgets: profSettings.categoryBudgets || {},
+            hiddenAccounts: profSettings.hidden_accounts || [],
             calendarEvents: evRes.data || [],
             eventParticipants: epRes.data || [],
             accounts: accRes.data || [],
@@ -4179,7 +5189,23 @@ Deno.serve(async (req: Request) => {
             habitLogs: habLogRes.data || [],
         });
 
-        const tgRes = await sendTelegramMessage(botToken, targetChatId, built.message);
+        const todayTestISO = getLocalDateAndMinutes(nowTest, tz).dateISO;
+        const habMarkup = buildHabitPendingKeyboard({
+            userId: String(user.id),
+            timezone: tz,
+            todayISO: todayTestISO,
+            globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+            habits: habRes.data || [],
+            habitLogs: habLogRes.data || [],
+            includeCatchup: eveningCfg.includeCatchup,
+        });
+
+        const tgRes = await sendTelegramMessage(
+            botToken,
+            targetChatId,
+            built.message,
+            habMarkup ? { reply_markup: habMarkup } : {}
+        );
         if (!tgRes.ok) {
             return new Response(
                 JSON.stringify({ ok: false, error: tgRes.description }),
@@ -4257,6 +5283,8 @@ Deno.serve(async (req: Request) => {
             budgetAlertOptions,
             notifyProjects,
             recurringMeta: profSettings.recurringMeta || {},
+            categoryBudgets: profSettings.categoryBudgets || {},
+            hiddenAccounts: profSettings.hidden_accounts || [],
             accounts: accRes.data || [],
             accountShares: accShRes.data || [],
             transactions: txRes.data || [],
@@ -4268,7 +5296,21 @@ Deno.serve(async (req: Request) => {
         });
 
         const htmlMsg = buildBudgetAndProjectsSummaryHtml(evalRes);
-        const tgRes = await sendTelegramMessage(botToken, targetChatId, htmlMsg);
+        const tgRes = await sendTelegramMessage(
+            botToken,
+            targetChatId,
+            htmlMsg,
+            {
+                reply_markup: {
+                    inline_keyboard: [
+                        [
+                            { text: 'Mes plafonds', callback_data: 'q:ceil' },
+                            { text: 'Mes comptes', callback_data: 'q:bal' },
+                        ],
+                    ],
+                },
+            }
+        );
         if (!tgRes.ok) {
             return new Response(
                 JSON.stringify({ ok: false, error: tgRes.description }),
@@ -4278,6 +5320,122 @@ Deno.serve(async (req: Request) => {
 
         return new Response(
             JSON.stringify({ ok: true, message: 'Contrôle Budget & Projets envoyé sur Telegram.' }),
+            { status: 200, headers: JSON_HEADERS }
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // MODE 1E : TEST MANUEL BILAN HEBDOMADAIRE (JWT utilisateur requis)
+    // -------------------------------------------------------------------------
+    if (mode === 'weekly_review_test') {
+        const authHeader = req.headers.get('Authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Authentification requise.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const { data: authRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authRes?.user) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Session expirée ou invalide.' }),
+                { status: 401, headers: JSON_HEADERS }
+            );
+        }
+
+        const user = authRes.user;
+        const { data: prof } = await supabaseAdmin
+            .from('profiles')
+            .select('settings')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        const profSettings = (prof?.settings as Record<string, any> | null) || {};
+        const tgCfg = profSettings.telegram || {};
+        const targetChatId = String(body?.chatId ?? tgCfg.chatId ?? '').trim();
+        const tz = safeTimezone(body?.timezone ?? tgCfg.timezone);
+        const weeklyCfg = normalizeWeeklyReview(body?.weeklyReviewConfig ?? tgCfg.weeklyReview);
+
+        if (!isValidChatId(targetChatId)) {
+            return new Response(
+                JSON.stringify({ ok: false, error: 'Chat ID Telegram invalide (format numérique attendu).' }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        const nowTest = new Date();
+        const min8d = new Date(nowTest.getTime() - 8 * 24 * 3600_000).toISOString();
+        const max8d = new Date(nowTest.getTime() + 8 * 24 * 3600_000).toISOString();
+        const min30d = new Date(nowTest.getTime() - 30 * 24 * 3600_000).toISOString().slice(0, 10);
+
+        const [
+            evRes, epRes, accRes, accShRes, txRes,
+            tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
+        ] = await Promise.all([
+            supabaseAdmin.from('calendar_events').select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status').gte('start_time', min8d).lte('start_time', max8d),
+            supabaseAdmin.from('event_participants').select('event_id, user_email, status'),
+            supabaseAdmin.from('accounts').select('id, user_id, name'),
+            supabaseAdmin.from('account_shares').select('account_id, user_email'),
+            fetchAllTransactions(supabaseAdmin),
+            supabaseAdmin.from('todos').select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id').neq('completed', true),
+            supabaseAdmin.from('todo_lists').select('id, user_id, name'),
+            supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
+            supabaseAdmin.from('projects').select('id, user_id, title, status, deadline, progress, objectives'),
+            supabaseAdmin.from('project_shares').select('project_id, user_email'),
+            supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week').eq('user_id', user.id),
+            supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', user.id).gte('date', min30d),
+        ]);
+
+        const htmlMsg = buildWeeklyReviewHtml({
+            userId: String(user.id),
+            userEmail: normalizeEmail(user.email),
+            timezone: tz,
+            now: nowTest,
+            weeklyConfig: weeklyCfg,
+            globalHabitStartDate: String(profSettings.habitTrackerStartDate || ''),
+            categoryBudgets: profSettings.categoryBudgets || {},
+            hiddenAccounts: profSettings.hidden_accounts || [],
+            accounts: accRes.data || [],
+            accountShares: accShRes.data || [],
+            transactions: txRes.data || [],
+            habits: habRes.data || [],
+            habitLogs: habLogRes.data || [],
+            todos: tdRes.data || [],
+            todoLists: tdListRes.data || [],
+            todoListShares: tdShRes.data || [],
+            projects: projRes.data || [],
+            projectShares: projShRes.data || [],
+            calendarEvents: evRes.data || [],
+            eventParticipants: epRes.data || [],
+        });
+
+        const tgRes = await sendTelegramMessage(
+            botToken,
+            targetChatId,
+            htmlMsg,
+            {
+                reply_markup: {
+                    inline_keyboard: [
+                        [
+                            { text: 'Habitudes', callback_data: 'q:hab' },
+                            { text: 'Mes tâches', callback_data: 'q:todo' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
+                        ],
+                    ],
+                },
+            }
+        );
+        if (!tgRes.ok) {
+            return new Response(
+                JSON.stringify({ ok: false, error: tgRes.description }),
+                { status: 400, headers: JSON_HEADERS }
+            );
+        }
+
+        return new Response(
+            JSON.stringify({ ok: true, message: 'Bilan Hebdomadaire envoyé sur Telegram.' }),
             { status: 200, headers: JSON_HEADERS }
         );
     }
@@ -4297,6 +5455,8 @@ Deno.serve(async (req: Request) => {
     const nowMs = now.getTime();
     const isoMinus48h = new Date(nowMs - 48 * 3600_000).toISOString();
     const isoPlus48h = new Date(nowMs + 48 * 3600_000).toISOString();
+    const isoMinus8d = new Date(nowMs - 8 * 24 * 3600_000).toISOString();
+    const isoPlus8d = new Date(nowMs + 8 * 24 * 3600_000).toISOString();
     const isoMinus30m = new Date(nowMs - 30 * 60_000).toISOString();
     const isoMinus15m = new Date(nowMs - 15 * 60_000).toISOString();
     const isoMinus30d = new Date(nowMs - 30 * 24 * 3600_000).toISOString();
@@ -4348,6 +5508,7 @@ Deno.serve(async (req: Request) => {
         const tg = p.settings.telegram;
         const morningBriefing = normalizeMorningBriefing(tg.morningBriefing);
         const habitEveningReminder = normalizeHabitEveningReminder(tg.habitEveningReminder);
+        const weeklyReview = normalizeWeeklyReview(tg.weeklyReview);
         return {
             id: String(p.id),
             email: userEmailById.get(String(p.id)) || '',
@@ -4364,6 +5525,9 @@ Deno.serve(async (req: Request) => {
             budgetAlertOptions: normalizeBudgetAlertOptions(tg.budgetAlertOptions),
             morningBriefing,
             habitEveningReminder,
+            weeklyReview,
+            categoryBudgets: (p.settings?.categoryBudgets && typeof p.settings.categoryBudgets === 'object') ? p.settings.categoryBudgets : {},
+            hiddenAccounts: Array.isArray(p.settings?.hidden_accounts) ? p.settings.hidden_accounts : [],
             recurringMeta: p.settings?.recurringMeta || {},
             globalHabitStartDate: String(p.settings?.habitTrackerStartDate || ''),
             timezone: safeTimezone(tg.timezone),
@@ -4389,14 +5553,22 @@ Deno.serve(async (req: Request) => {
         const targetEnd = Math.min(1439, targetMin + 15);
         return tzLoc.minutesOfDay >= targetMin && tzLoc.minutesOfDay <= targetEnd;
     });
+    const needWeeklyReview = users.some((u) => {
+        if (!u.weeklyReview.enabled) return false;
+        if (getLocalWeekdayNumber(now, u.timezone) !== u.weeklyReview.dayOfWeek) return false;
+        const tzLoc = getLocalDateAndMinutes(now, u.timezone);
+        const targetMin = parseMorningMinutes(u.weeklyReview.time);
+        const targetEnd = Math.min(1439, targetMin + 15);
+        return tzLoc.minutesOfDay >= targetMin && tzLoc.minutesOfDay <= targetEnd;
+    });
     const isoMinus366dDate = new Date(nowMs - 366 * 24 * 3600_000).toISOString().slice(0, 10);
-    const needHabitsData = needBriefing || needHabitEvening;
-    const needBudgetSafetyData = needBriefing || users.some((u) => u.notifyBudget && u.budgetAlertOptions.safetyThreshold);
+    const needHabitsData = needBriefing || needHabitEvening || needWeeklyReview;
+    const needBudgetSafetyData = needBriefing || needWeeklyReview || users.some((u) => u.notifyBudget && (u.budgetAlertOptions.safetyThreshold || u.budgetAlertOptions.categoryCeilings));
     const needBudgetOpsData = needBriefing || users.some((u) => u.notifyBudget && u.budgetAlertOptions.dueOperations);
-    const needBudgetAccounts = needBriefing || needInvites || users.some((u) => u.notifyBudget);
-    const needProjectsData = needBriefing || needInvites || users.some((u) => u.notifyProjects);
-    const needEvents = needBriefing || users.some((u) => u.notifyEvents || u.notifyInvites);
-    const needTodos = needBriefing || users.some((u) => u.notifyTodos || u.notifyInvites);
+    const needBudgetAccounts = needBriefing || needWeeklyReview || needInvites || users.some((u) => u.notifyBudget);
+    const needProjectsData = needBriefing || needWeeklyReview || needInvites || users.some((u) => u.notifyProjects);
+    const needEvents = needBriefing || needWeeklyReview || users.some((u) => u.notifyEvents || u.notifyInvites);
+    const needTodos = needBriefing || needWeeklyReview || users.some((u) => u.notifyTodos || u.notifyInvites);
     const needInvites = users.some((u) => u.notifyInvites);
     const needMessages = users.some((u) => u.notifyMessages);
 
@@ -4441,15 +5613,15 @@ Deno.serve(async (req: Request) => {
             ? supabaseAdmin
                 .from('calendar_events')
                 .select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status, organizer_email')
-                .gte('start_time', isoMinus48h)
-                .lte('start_time', isoPlus48h)
+                .gte('start_time', needWeeklyReview ? isoMinus8d : isoMinus48h)
+                .lte('start_time', needWeeklyReview ? isoPlus8d : isoPlus48h)
             : Promise.resolve({ data: [] }),
         needEvents
             ? supabaseAdmin
                 .from('event_participants')
                 .select('id, event_id, user_email, status, created_at')
             : Promise.resolve({ data: [] }),
-        (needBriefing || users.some((u) => u.notifyTodos))
+        (needBriefing || needWeeklyReview || users.some((u) => u.notifyTodos))
             ? supabaseAdmin
                 .from('todos')
                 .select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id')
@@ -4468,7 +5640,7 @@ Deno.serve(async (req: Request) => {
         needInvites
             ? supabaseAdmin
                 .from('notifications')
-                .select('id, user_email, title, message, type, is_read, created_at')
+                .select('id, user_email, title, message, type, link, is_read, created_at')
                 .gte('created_at', isoMinus30m)
             : Promise.resolve({ data: [] }),
         needMessages
@@ -4655,7 +5827,13 @@ Deno.serve(async (req: Request) => {
     let totalSent = 0;
     let totalErrors = 0;
 
-    const claimAndSend = async (userId: string, chatId: string, dispatchKey: string, htmlMessage: string) => {
+    const claimAndSend = async (
+        userId: string,
+        chatId: string,
+        dispatchKey: string,
+        htmlMessage: string,
+        replyMarkup: Record<string, unknown> | null = null
+    ) => {
         const cacheKey = `${userId}::${dispatchKey}`;
         if (sentKeysSet.has(cacheKey)) return;
 
@@ -4675,7 +5853,12 @@ Deno.serve(async (req: Request) => {
         sentKeysSet.add(cacheKey);
 
         try {
-            const res = await sendTelegramMessage(botToken, chatId, htmlMessage);
+            const res = await sendTelegramMessage(
+                botToken,
+                chatId,
+                htmlMessage,
+                replyMarkup ? { reply_markup: replyMarkup } : {}
+            );
             if (res.ok) {
                 totalSent += 1;
             } else {
@@ -4731,6 +5914,9 @@ Deno.serve(async (req: Request) => {
                 const organizerLine = !isOwner && ev.organizer_email
                     ? `\nOrganisé par : ${escapeHtml(ev.organizer_email)}`
                     : '';
+                const evMarkup = !isOwner && myPart?.status === 'pending'
+                    ? { inline_keyboard: [[{ text: '✓ Accepter', callback_data: `ev:acc:${myPart.id}` }, { text: '✕ Refuser', callback_data: `ev:dec:${myPart.id}` }]] }
+                    : { inline_keyboard: [[{ text: '✓ Vu', callback_data: 'al:ack' }, { text: 'Planning', callback_data: 'q:plan' }]] };
 
                 if (ev.is_all_day) {
                     const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
@@ -4746,7 +5932,7 @@ Deno.serve(async (req: Request) => {
                                 `<b>Rappel Agenda (Aujourd’hui)</b>\n` +
                                 `<b>${title}</b>\n` +
                                 `Journée entière (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, evMarkup);
                         }
                     }
                     if (
@@ -4759,7 +5945,7 @@ Deno.serve(async (req: Request) => {
                             `<b>Rappel Agenda (Demain)</b>\n` +
                             `<b>${title}</b>\n` +
                             `Journée entière demain (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
-                        await claimAndSend(user.id, user.chatId, key, msg);
+                        await claimAndSend(user.id, user.chatId, key, msg, evMarkup);
                     }
                 } else {
                     const evLocal = getLocalDateAndMinutes(startDt, user.timezone);
@@ -4773,7 +5959,7 @@ Deno.serve(async (req: Request) => {
                             `<b>${escapeHtml(heading)}</b>\n` +
                             `<b>${title}</b>\n` +
                             `Heure : <b>${escapeHtml(evLocal.timeStr)}</b> (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
-                        await claimAndSend(user.id, user.chatId, key, msg);
+                        await claimAndSend(user.id, user.chatId, key, msg, evMarkup);
                     }
                 }
             }
@@ -4808,6 +5994,14 @@ Deno.serve(async (req: Request) => {
                 const listLabel = lid !== 'default' && listNameById.get(lid)
                     ? `\nListe : ${escapeHtml(listNameById.get(lid))}`
                     : '';
+                const tdMarkup = {
+                    inline_keyboard: [
+                        [
+                            { text: '✓ Terminer', callback_data: `td:done:${t.id}` },
+                            { text: 'Reporter demain', callback_data: `td:postpone:${t.id}:${tomorrowLocalISO}` },
+                        ],
+                    ],
+                };
 
                 if (t.scheduled_date && String(t.scheduled_date).includes('T')) {
                     const schedDt = new Date(String(t.scheduled_date));
@@ -4824,7 +6018,7 @@ Deno.serve(async (req: Request) => {
                                 `<b>${escapeHtml(heading)}</b>\n` +
                                 `<b>${taskLabel}</b>\n` +
                                 `Créneau : <b>${escapeHtml(schedLocal.timeStr)}</b>${listLabel}`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, tdMarkup);
                         }
                     }
                 }
@@ -4842,7 +6036,7 @@ Deno.serve(async (req: Request) => {
                             const msg =
                                 `<b>Échéance To-Do aujourd’hui</b>\n` +
                                 `<b>${taskLabel}</b>${listLabel}`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, tdMarkup);
                         }
                     }
                     if (
@@ -4854,7 +6048,7 @@ Deno.serve(async (req: Request) => {
                         const msg =
                             `<b>Échéance To-Do demain (${escapeHtml(dueDateStr)})</b>\n` +
                             `<b>${taskLabel}</b>${listLabel}`;
-                        await claimAndSend(user.id, user.chatId, key, msg);
+                        await claimAndSend(user.id, user.chatId, key, msg, tdMarkup);
                     }
                 }
             }
@@ -4869,7 +6063,51 @@ Deno.serve(async (req: Request) => {
                 const msg =
                     `<b>${escapeHtml(n.title || 'Nouvelle alerte')}</b>\n` +
                     `${escapeHtml(n.message || '')}`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+
+                const nRows: Array<Array<{ text: string; callback_data: string }>> = [];
+                const nMsgNorm = normalizeSearch(n.message || '');
+                const nType = String(n.type || '').toLowerCase();
+                if (nType === 'calendar_invite') {
+                    const matchedEp = (eventPartsRes.data || []).find((ep: any) => {
+                        if (String(ep.status || '').toLowerCase() !== 'pending') return false;
+                        if (normalizeEmail(ep.user_email) !== user.email) return false;
+                        const evT = normalizeSearch(eventById.get(String(ep.event_id))?.title || '');
+                        return !evT || nMsgNorm.includes(evT);
+                    });
+                    if (matchedEp) {
+                        nRows.push([
+                            { text: '✓ Accepter', callback_data: `ev:acc:${matchedEp.id}` },
+                            { text: '✕ Refuser', callback_data: `ev:dec:${matchedEp.id}` },
+                        ]);
+                    }
+                } else if (nType === 'chat_invite') {
+                    const matchedCp = (chatPartsRes.data || []).find((cp: any) => {
+                        if (String(cp.status || '').toLowerCase() !== 'pending') return false;
+                        if (normalizeEmail(cp.user_email) !== user.email) return false;
+                        const rN = normalizeSearch(chatRoomById.get(String(cp.room_id))?.name || '');
+                        return !rN || nMsgNorm.includes(rN);
+                    });
+                    if (matchedCp) {
+                        nRows.push([
+                            { text: '✓ Rejoindre', callback_data: `chat:acc:${matchedCp.id}` },
+                            { text: '✕ Refuser', callback_data: `chat:dec:${matchedCp.id}` },
+                        ]);
+                    }
+                } else if (nType === 'contact_request') {
+                    const matchedCt = (contactsRes.data || []).find((c: any) => {
+                        if (normalizeEmail(c.contact_email) !== user.email) return false;
+                        const sE = normalizeEmail(c.sender_email || '');
+                        return !sE || nMsgNorm.includes(sE);
+                    });
+                    if (matchedCt) {
+                        nRows.push([
+                            { text: '✓ Accepter', callback_data: `ct:acc:${matchedCt.id}` },
+                            { text: '✕ Refuser', callback_data: `ct:dec:${matchedCt.id}` },
+                        ]);
+                    }
+                }
+                nRows.push([{ text: '✓ Marquer lu', callback_data: `nt:read:${n.id}` }]);
+                await claimAndSend(user.id, user.chatId, key, msg, { inline_keyboard: nRows });
             }
 
             // 1. Invitations à un groupe de discussion (chat_participants pending)
@@ -4883,7 +6121,12 @@ Deno.serve(async (req: Request) => {
                 const msg =
                     `<b>Invitation à un groupe</b>\n` +
                     `Vous avez été invité dans la discussion <b>${escapeHtml(roomName)}</b>.`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+                await claimAndSend(user.id, user.chatId, key, msg, {
+                    inline_keyboard: [[
+                        { text: '✓ Rejoindre', callback_data: `chat:acc:${cp.id}` },
+                        { text: '✕ Refuser', callback_data: `chat:dec:${cp.id}` },
+                    ]],
+                });
             }
 
             // 2. Demandes de contact
@@ -4895,7 +6138,12 @@ Deno.serve(async (req: Request) => {
                 const msg =
                     `<b>Nouvelle demande de contact</b>\n` +
                     `<b>${escapeHtml(sender)}</b> souhaite vous ajouter à ses contacts.`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+                await claimAndSend(user.id, user.chatId, key, msg, {
+                    inline_keyboard: [[
+                        { text: '✓ Accepter', callback_data: `ct:acc:${c.id}` },
+                        { text: '✕ Refuser', callback_data: `ct:dec:${c.id}` },
+                    ]],
+                });
             }
 
             // 3. Invitations Agenda (si événement créé récemment hors range start_time)
@@ -4910,7 +6158,12 @@ Deno.serve(async (req: Request) => {
                 const msg =
                     `<b>Invitation Agenda</b>\n` +
                     `Vous êtes invité à <b>${escapeHtml(evTitle)}</b>.`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+                await claimAndSend(user.id, user.chatId, key, msg, {
+                    inline_keyboard: [[
+                        { text: '✓ Accepter', callback_data: `ev:acc:${ep.id}` },
+                        { text: '✕ Refuser', callback_data: `ev:dec:${ep.id}` },
+                    ]],
+                });
             }
 
             // 4. Partages Workspace / Carnet / To-Do / Projets / Comptes / Démarchage
@@ -4970,10 +6223,12 @@ Deno.serve(async (req: Request) => {
                 const msg =
                     `<b>Message direct de ${escapeHtml(dm.sender_email)}</b>\n` +
                     `${escapeHtml(String(dm.content || '').slice(0, 350))}`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+                await claimAndSend(user.id, user.chatId, key, msg, {
+                    inline_keyboard: [[{ text: '↩ Répondre', callback_data: `reply:dm:${dm.id}` }]],
+                });
             }
 
-            const myAcceptedRooms = new Map<string, { name: string; lastReadMs: number }>();
+            const myAcceptedRooms = new Map<string, { partId: string; name: string; lastReadMs: number }>();
             for (const cp of chatPartsRes.data || []) {
                 if (String(cp.status || '').toLowerCase() !== 'accepted') continue;
                 const emailMatch = normalizeEmail(cp.user_email) === user.email;
@@ -4983,6 +6238,7 @@ Deno.serve(async (req: Request) => {
                 const lastReadMs = cp.last_read_at ? new Date(cp.last_read_at).getTime() : 0;
                 const roomName = chatRoomById.get(String(cp.room_id))?.name || 'Discussion';
                 myAcceptedRooms.set(String(cp.room_id), {
+                    partId: String(cp.id),
                     name: roomName,
                     lastReadMs: Number.isFinite(lastReadMs) ? lastReadMs : 0,
                 });
@@ -5000,7 +6256,12 @@ Deno.serve(async (req: Request) => {
                     `<b>Nouveau message — ${escapeHtml(roomMeta.name)}</b>\n` +
                     `De : ${escapeHtml(senderEmail)}\n` +
                     `${escapeHtml(String(cm.content || '').slice(0, 350))}`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+                await claimAndSend(user.id, user.chatId, key, msg, {
+                    inline_keyboard: [[
+                        { text: '↩ Répondre', callback_data: `reply:chat:${cm.id}` },
+                        { text: '✓ Lu', callback_data: `chat:read:${roomMeta.partId}` },
+                    ]],
+                });
             }
 
             const myVentureIds = new Set<string>();
@@ -5024,7 +6285,9 @@ Deno.serve(async (req: Request) => {
                     `<b>Chat Workspace — ${escapeHtml(vTitle)}</b>\n` +
                     `De : ${escapeHtml(vc.user_email || 'Collaborateur')}\n` +
                     `${escapeHtml(String(vc.message || '').slice(0, 350))}`;
-                await claimAndSend(user.id, user.chatId, key, msg);
+                await claimAndSend(user.id, user.chatId, key, msg, {
+                    inline_keyboard: [[{ text: '↩ Répondre', callback_data: `reply:vchat:${vc.id}` }]],
+                });
             }
         }
 
@@ -5047,6 +6310,8 @@ Deno.serve(async (req: Request) => {
                         now,
                         briefingConfig: user.morningBriefing,
                         globalHabitStartDate: user.globalHabitStartDate,
+                        categoryBudgets: user.categoryBudgets,
+                        hiddenAccounts: user.hiddenAccounts,
                         calendarEvents: eventsRes.data || [],
                         eventParticipants: eventPartsRes.data || [],
                         accounts: accountsRes.data || [],
@@ -5063,7 +6328,12 @@ Deno.serve(async (req: Request) => {
                         habits: habitsRes.data || [],
                         habitLogs: habitLogsRes.data || [],
                     });
-                    await claimAndSend(user.id, user.chatId, key, htmlMsg);
+                    await claimAndSend(user.id, user.chatId, key, htmlMsg, {
+                        inline_keyboard: [[
+                            { text: 'Habitudes', callback_data: 'q:hab' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
+                        ]],
+                    });
                 }
             }
         }
@@ -5085,13 +6355,22 @@ Deno.serve(async (req: Request) => {
                         habitLogs: habitLogsRes.data || [],
                     });
                     if (built.shouldSend) {
-                        await claimAndSend(user.id, user.chatId, key, built.message);
+                        const habMarkup = buildHabitPendingKeyboard({
+                            userId: user.id,
+                            timezone: user.timezone,
+                            todayISO: localNow.dateISO,
+                            globalHabitStartDate: user.globalHabitStartDate,
+                            habits: habitsRes.data || [],
+                            habitLogs: habitLogsRes.data || [],
+                            includeCatchup: user.habitEveningReminder.includeCatchup,
+                        });
+                        await claimAndSend(user.id, user.chatId, key, built.message, habMarkup);
                     }
                 }
             }
         }
 
-        // G. ALERTES BUDGET (seuil de sécurité + opérations dues) & ÉCHÉANCES PROJETS / ÉTAPES
+        // G. ALERTES BUDGET (seuil de sécurité, opérations dues, plafonds catégories) & PROJETS
         if (user.notifyBudget || user.notifyProjects) {
             const bpEval = evaluateBudgetAndProjectAlertsData({
                 userId: user.id,
@@ -5102,6 +6381,8 @@ Deno.serve(async (req: Request) => {
                 budgetAlertOptions: user.budgetAlertOptions,
                 notifyProjects: user.notifyProjects,
                 recurringMeta: user.recurringMeta,
+                categoryBudgets: user.categoryBudgets,
+                hiddenAccounts: user.hiddenAccounts,
                 accounts: accountsRes.data || [],
                 accountShares: accountSharesRes.data || [],
                 transactions: transactionsRes.data || [],
@@ -5119,7 +6400,35 @@ Deno.serve(async (req: Request) => {
                         `<b>Alerte Seuil de Sécurité — ${escapeHtml(sb.accountName)}</b>\n` +
                         `Solde actuel : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b>\n` +
                         `Sous votre seuil de <b>${escapeHtml(formatEuroSigned(sb.safetyAmount))}</b> (${escapeHtml(formatEuroSigned(sb.deficit))})`;
-                    await claimAndSend(user.id, user.chatId, sb.dispatchKey, msg);
+                    await claimAndSend(user.id, user.chatId, sb.dispatchKey, msg, {
+                        inline_keyboard: [[{ text: 'Mes comptes', callback_data: 'q:bal' }, { text: 'Plafonds', callback_data: 'q:ceil' }]],
+                    });
+                }
+            }
+
+            // 1B. Alertes mensuelles Plafonds par Catégorie (80% & Dépassement)
+            if (user.notifyBudget && user.budgetAlertOptions.categoryCeilings !== false) {
+                for (const c of bpEval.categoryCeilings || []) {
+                    if (c.status === 'exceeded') {
+                        const key = `cat-budget-exceed:${c.monthPrefix}:${c.normCategory}:${c.ceiling}`;
+                        const over = Math.abs(c.remaining);
+                        const msg =
+                            `<b>Plafond dépassé — ${escapeHtml(c.category)}</b>\n\n` +
+                            `Tu es à <b>${Math.round(c.pct)}%</b> ce mois-ci (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))}).\n` +
+                            `Dépassement : <b>+${escapeHtml(formatEuroSigned(over).replace(/^\+/, ''))}</b>`;
+                        await claimAndSend(user.id, user.chatId, key, msg, {
+                            inline_keyboard: [[{ text: 'Mes plafonds', callback_data: 'q:ceil' }, { text: '+ Dépense', callback_data: 'm:exp' }]],
+                        });
+                    } else if (c.status === 'warning') {
+                        const key = `cat-budget-warn:${c.monthPrefix}:${c.normCategory}:${c.ceiling}`;
+                        const msg =
+                            `<b>Plafond bientôt atteint — ${escapeHtml(c.category)}</b>\n\n` +
+                            `Tu as déjà utilisé <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))}).\n` +
+                            `Reste disponible ce mois-ci : <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b> (mois à ${c.monthElapsedPct}%).`;
+                        await claimAndSend(user.id, user.chatId, key, msg, {
+                            inline_keyboard: [[{ text: 'Mes plafonds', callback_data: 'q:ceil' }]],
+                        });
+                    }
                 }
             }
 
@@ -5134,6 +6443,9 @@ Deno.serve(async (req: Request) => {
                 localNow.minutesOfDay <= 18 * 60 + 15;
 
             if (user.notifyBudget && user.budgetAlertOptions.dueOperations) {
+                const dueMarkup = {
+                    inline_keyboard: [[{ text: 'Mes comptes', callback_data: 'q:bal' }, { text: 'Plafonds', callback_data: 'q:ceil' }]],
+                };
                 if (inSameMorningWin) {
                     for (const op of bpEval.budgetDueToday) {
                         const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
@@ -5144,7 +6456,7 @@ Deno.serve(async (req: Request) => {
                             `<b>${kindLabel}</b>\n` +
                             `<b>${escapeHtml(op.description)}</b>\n` +
                             `Montant : <b>${escapeHtml(formatEuroSigned(signAmt))}</b> · Compte : ${escapeHtml(op.accountName)}`;
-                        await claimAndSend(user.id, user.chatId, key, msg);
+                        await claimAndSend(user.id, user.chatId, key, msg, dueMarkup);
                     }
                 }
                 if (inDayBeforeWin) {
@@ -5157,12 +6469,13 @@ Deno.serve(async (req: Request) => {
                             `<b>${kindLabel} (${escapeHtml(op.dateISO)})</b>\n` +
                             `<b>${escapeHtml(op.description)}</b>\n` +
                             `Montant : <b>${escapeHtml(formatEuroSigned(signAmt))}</b> · Compte : ${escapeHtml(op.accountName)}`;
-                        await claimAndSend(user.id, user.chatId, key, msg);
+                        await claimAndSend(user.id, user.chatId, key, msg, dueMarkup);
                     }
                 }
             }
 
             if (user.notifyProjects) {
+                const projMarkup = { inline_keyboard: [[{ text: 'Mes projets', callback_data: 'q:proj' }]] };
                 if (inSameMorningWin) {
                     for (const item of bpEval.projectDueToday) {
                         if (item.kind === 'project') {
@@ -5171,7 +6484,7 @@ Deno.serve(async (req: Request) => {
                                 `<b>Échéance Projet aujourd’hui</b>\n` +
                                 `<b>${escapeHtml(item.title)}</b>\n` +
                                 `Progression : <b>${item.progress}%</b>`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         } else if (item.kind === 'steps') {
                             const key = `project-steps:${item.projectId}:${item.dateISO}:j0`;
                             const stepsList = (item.stepNames || []).slice(0, 6).map((s) => `• ${escapeHtml(s)}`).join('\n');
@@ -5179,7 +6492,7 @@ Deno.serve(async (req: Request) => {
                             const msg =
                                 `<b>Étapes de projet aujourd’hui — ${escapeHtml(item.title)}</b>\n` +
                                 `${stepsList}${extra}`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         }
                     }
                 }
@@ -5191,7 +6504,7 @@ Deno.serve(async (req: Request) => {
                                 `<b>Échéance Projet demain (${escapeHtml(item.dateISO)})</b>\n` +
                                 `<b>${escapeHtml(item.title)}</b>\n` +
                                 `Progression : <b>${item.progress}%</b>`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         } else if (item.kind === 'steps') {
                             const key = `project-steps:${item.projectId}:${item.dateISO}:j1`;
                             const stepsList = (item.stepNames || []).slice(0, 6).map((s) => `• ${escapeHtml(s)}`).join('\n');
@@ -5199,9 +6512,49 @@ Deno.serve(async (req: Request) => {
                             const msg =
                                 `<b>Étapes de projet demain (${escapeHtml(item.dateISO)}) — ${escapeHtml(item.title)}</b>\n` +
                                 `${stepsList}${extra}`;
-                            await claimAndSend(user.id, user.chatId, key, msg);
+                            await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         }
                     }
+                }
+            }
+        }
+
+        // H. BILAN HEBDOMADAIRE AUTOMATIQUE (Dimanche soir / jour choisi)
+        if (user.weeklyReview.enabled && getLocalWeekdayNumber(now, user.timezone) === user.weeklyReview.dayOfWeek) {
+            const targetMin = parseMorningMinutes(user.weeklyReview.time);
+            const targetEnd = Math.min(1439, targetMin + 15);
+            if (localNow.minutesOfDay >= targetMin && localNow.minutesOfDay <= targetEnd) {
+                const key = `weekly-review:${localNow.dateISO}:${user.weeklyReview.time}`;
+                if (!sentKeysSet.has(`${user.id}::${key}`)) {
+                    const weeklyMsg = buildWeeklyReviewHtml({
+                        userId: user.id,
+                        userEmail: user.email,
+                        timezone: user.timezone,
+                        now,
+                        weeklyConfig: user.weeklyReview,
+                        globalHabitStartDate: user.globalHabitStartDate,
+                        categoryBudgets: user.categoryBudgets,
+                        hiddenAccounts: user.hiddenAccounts,
+                        accounts: accountsRes.data || [],
+                        accountShares: accountSharesRes.data || [],
+                        transactions: transactionsRes.data || [],
+                        habits: habitsRes.data || [],
+                        habitLogs: habitLogsRes.data || [],
+                        todos: todosRes.data || [],
+                        todoLists: todoListsRes.data || [],
+                        todoListShares: todoSharesRes.data || [],
+                        projects: projectsRes.data || [],
+                        projectShares: projectSharesRes.data || [],
+                        calendarEvents: eventsRes.data || [],
+                        eventParticipants: eventPartsRes.data || [],
+                    });
+                    await claimAndSend(user.id, user.chatId, key, weeklyMsg, {
+                        inline_keyboard: [[
+                            { text: 'Habitudes', callback_data: 'q:hab' },
+                            { text: 'Mes tâches', callback_data: 'q:todo' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
+                        ]],
+                    });
                 }
             }
         }

@@ -78,9 +78,38 @@ export const DEFAULT_HABIT_EVENING_REMINDER = {
     includeStreakRisk: true,
 };
 
+export const TELEGRAM_WEEKLY_DAY_OPTIONS = [
+    { value: 0, label: 'Dimanche soir' },
+    { value: 6, label: 'Samedi soir' },
+    { value: 5, label: 'Vendredi soir' },
+    { value: 1, label: 'Lundi matin' },
+];
+
+export const TELEGRAM_WEEKLY_SECTIONS = [
+    { id: 'budget', label: 'Budget 7 jours & plafonds catégories' },
+    { id: 'habits', label: 'Taux habitudes & séries de la semaine' },
+    { id: 'todos', label: 'Tâches prioritaires & retards' },
+    { id: 'projects', label: 'Avancement projets & échéances' },
+    { id: 'nextWeek', label: 'Aperçu agenda des 7 prochains jours' },
+];
+
+export const DEFAULT_WEEKLY_REVIEW = {
+    enabled: false,
+    dayOfWeek: 0,
+    time: '19:30',
+    sections: {
+        budget: true,
+        habits: true,
+        todos: true,
+        projects: true,
+        nextWeek: true,
+    },
+};
+
 export const DEFAULT_BUDGET_ALERT_OPTIONS = {
     safetyThreshold: true,
     dueOperations: true,
+    categoryCeilings: true,
 };
 
 export const DEFAULT_TELEGRAM_SETTINGS = {
@@ -99,6 +128,7 @@ export const DEFAULT_TELEGRAM_SETTINGS = {
     budgetAlertOptions: { ...DEFAULT_BUDGET_ALERT_OPTIONS },
     morningBriefing: { ...DEFAULT_MORNING_BRIEFING, sections: { ...DEFAULT_MORNING_BRIEFING.sections } },
     habitEveningReminder: { ...DEFAULT_HABIT_EVENING_REMINDER },
+    weeklyReview: { ...DEFAULT_WEEKLY_REVIEW, sections: { ...DEFAULT_WEEKLY_REVIEW.sections } },
     timezone: 'Europe/Paris',
 };
 
@@ -194,11 +224,31 @@ export function normalizeHabitEveningReminder(raw) {
     };
 }
 
+export function normalizeWeeklyReview(raw) {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    const sec = obj.sections && typeof obj.sections === 'object' ? obj.sections : {};
+    const rawDow = Number(obj.dayOfWeek);
+    const validDow = [0, 1, 5, 6].includes(rawDow) ? rawDow : DEFAULT_WEEKLY_REVIEW.dayOfWeek;
+    return {
+        enabled: Boolean(obj.enabled),
+        dayOfWeek: validDow,
+        time: normalizeTimeHHMM(obj.time, DEFAULT_WEEKLY_REVIEW.time),
+        sections: {
+            budget: sec.budget !== undefined ? Boolean(sec.budget) : true,
+            habits: sec.habits !== undefined ? Boolean(sec.habits) : true,
+            todos: sec.todos !== undefined ? Boolean(sec.todos) : true,
+            projects: sec.projects !== undefined ? Boolean(sec.projects) : true,
+            nextWeek: sec.nextWeek !== undefined ? Boolean(sec.nextWeek) : true,
+        },
+    };
+}
+
 export function normalizeBudgetAlertOptions(raw) {
     const obj = raw && typeof raw === 'object' ? raw : {};
     return {
         safetyThreshold: obj.safetyThreshold !== undefined ? Boolean(obj.safetyThreshold) : DEFAULT_BUDGET_ALERT_OPTIONS.safetyThreshold,
         dueOperations: obj.dueOperations !== undefined ? Boolean(obj.dueOperations) : DEFAULT_BUDGET_ALERT_OPTIONS.dueOperations,
+        categoryCeilings: obj.categoryCeilings !== undefined ? Boolean(obj.categoryCeilings) : DEFAULT_BUDGET_ALERT_OPTIONS.categoryCeilings,
     };
 }
 
@@ -231,6 +281,7 @@ export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null
             'deadlineReminders' in settings ||
             'morningBriefing' in settings ||
             'habitEveningReminder' in settings ||
+            'weeklyReview' in settings ||
             'budgetAlertOptions' in settings ||
             'notifyBudget' in settings ||
             'notifyProjects' in settings ||
@@ -260,6 +311,7 @@ export function normalizeTelegramSettings(settings = {}, fallbackTimezone = null
         budgetAlertOptions: normalizeBudgetAlertOptions(raw.budgetAlertOptions),
         morningBriefing: normalizeMorningBriefing(raw.morningBriefing),
         habitEveningReminder: normalizeHabitEveningReminder(raw.habitEveningReminder),
+        weeklyReview: normalizeWeeklyReview(raw.weeklyReview),
         timezone,
     };
 }
@@ -272,6 +324,7 @@ export function mergeTelegramIntoSettings(baseSettings = {}, telegramPatch = {})
         ...(telegramPatch.budgetAlertOptions ? { budgetAlertOptions: normalizeBudgetAlertOptions(telegramPatch.budgetAlertOptions) } : {}),
         ...(telegramPatch.morningBriefing ? { morningBriefing: normalizeMorningBriefing(telegramPatch.morningBriefing) } : {}),
         ...(telegramPatch.habitEveningReminder ? { habitEveningReminder: normalizeHabitEveningReminder(telegramPatch.habitEveningReminder) } : {}),
+        ...(telegramPatch.weeklyReview ? { weeklyReview: normalizeWeeklyReview(telegramPatch.weeklyReview) } : {}),
     };
     const nextTelegram = normalizeTelegramSettings(mergedRaw, current.timezone);
     return {
