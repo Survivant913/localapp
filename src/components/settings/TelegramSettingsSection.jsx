@@ -868,10 +868,10 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
                             <Terminal size={16} className="text-sky-500 shrink-0" />
                             <div>
                                 <p className="text-sm font-bold text-zinc-900 dark:text-white">
-                                    Assistant Interactif Telegram (Capture rapide)
+                                    Assistant Interactif Telegram (Langage naturel & Actions)
                                 </p>
                                 <p className="text-xs text-zinc-500">
-                                    Ajoutez dépenses, revenus, tâches, notes ou RDV depuis Telegram par boutons guidés (catégorie, compte, date...).
+                                    Parlez-lui naturellement pour ajouter dépenses, tâches, notes ou RDV, consulter vos comptes/planning ou valider vos habitudes en 1 clic.
                                 </p>
                             </div>
                         </div>
@@ -889,22 +889,22 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-400 pt-1">
                         <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
-                            <b className="text-zinc-900 dark:text-white">/menu</b> ou <b>bonjour</b> → Boutons guidés
+                            <b className="text-zinc-900 dark:text-white">salut</b> / <b className="text-zinc-900 dark:text-white">/menu</b> → Menu guidé
                         </div>
                         <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
-                            <b className="text-zinc-900 dark:text-white">dépense 24,50 carrefour</b> → Montant + catégorie
+                            <b className="text-zinc-900 dark:text-white">15€ tacos</b> → Dépense + catégorie
                         </div>
                         <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
-                            <b className="text-zinc-900 dark:text-white">revenu 1200 client</b> → Compte + catégorie
+                            <b className="text-zinc-900 dark:text-white">valide le sport</b> → Coche l’habitude
                         </div>
                         <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
-                            <b className="text-zinc-900 dark:text-white">tâche appeler demain</b> → Liste + priorité
+                            <b className="text-zinc-900 dark:text-white">faut que j’appelle Paul</b> → To-Do
                         </div>
                         <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
-                            <b className="text-zinc-900 dark:text-white">note Idée : ...</b> → Bloc-notes + couleur
+                            <b className="text-zinc-900 dark:text-white">j’ai combien ?</b> → Solde comptes
                         </div>
                         <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800">
-                            <b className="text-zinc-900 dark:text-white">rdv Dentiste demain 14h</b> → Agenda
+                            <b className="text-zinc-900 dark:text-white">dentiste vendredi 14h</b> → Agenda
                         </div>
                     </div>
                 </div>

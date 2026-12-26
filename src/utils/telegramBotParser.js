@@ -1,6 +1,6 @@
-// Parseur conversationnel & moteur de suggestion de catégories pour l'Assistant Telegram.
-// Permet à n'importe quel utilisateur (même sans connaître les commandes `/`)
-// d'enregistrer Dépenses, Revenus, Tâches To-Do, Notes et Événements par étapes.
+// Parseur conversationnel avancé & moteur d'intentions pour l'Assistant Telegram.
+// Comprend les commandes `/`, le langage naturel familier, les questions directes,
+// la validation d'habitudes/tâches et la capture pré-remplie avec clarification.
 
 import { DEFAULT_BUDGET_CATEGORIES } from './budgetEngine.js';
 
@@ -9,13 +9,21 @@ export const normalizeTextToken = (str) =>
         .toLowerCase()
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[’']/g, "'")
         .replace(/\s+/g, ' ')
         .trim();
+
+const addDaysISO = (isoDate, deltaDays) => {
+    const [y, m, d] = String(isoDate || '').split('-').map(Number);
+    if (!y || !m || !d) return isoDate;
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    return dt.toISOString().slice(0, 10);
+};
 
 export function parseAmountInput(rawText) {
     const str = String(rawText ?? '').trim();
     if (!str) return null;
-    const match = str.match(/(-?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d{1,2})?|-?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?)?/i);
+    const match = str.match(/(-?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d{1,2})?|-?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?|balles?)?/i);
     if (!match) return null;
     const numeric = Number(match[1].replace(/[\s\u00A0]/g, '').replace(',', '.'));
     if (!Number.isFinite(numeric) || numeric <= 0) return null;
@@ -26,7 +34,15 @@ export function extractAmountAndLabel(rawText) {
     const str = String(rawText ?? '').trim();
     if (!str) return { amount: null, description: '' };
 
-    const match = str.match(/(?:^|\s)(-?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d{1,2})?|-?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?)?(?=\s|$)/i);
+    // Protège les horaires ("14h30", "14 h") et dates ("28/12") contre la capture en montant
+    const masked = str
+        .replace(/\b(?:[01]?\d|2[0-3])\s*(?:h|:)\s*(?:[0-5]\d|\d)?\b/gi, (m) => ' '.repeat(m.length))
+        .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/g, (m) => ' '.repeat(m.length))
+        .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, (m) => ' '.repeat(m.length));
+
+    const match = masked.match(
+        /(?:^|\s)(-?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d{1,2})?|-?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?|balles?)?(?=\s|$|[.,!?])/i
+    );
     if (!match) {
         return { amount: null, description: str };
     }
@@ -40,7 +56,9 @@ export function extractAmountAndLabel(rawText) {
     const after = str.slice((match.index || 0) + match[0].length).trim();
     let combined = `${before} ${after}`.trim();
     combined = combined
-        .replace(/^(?:pour|de|du|des|d'|chez|au|aux|a|à)\s+/i, '')
+        .replace(/^(?:pour|de|du|des|d['’]|chez|au|aux|a|à|en|dans|sur)\s+/i, '')
+        .replace(/^(?:un|une|des|le|la|l['’])\s+/i, '')
+        .replace(/\s+(?:pour|de|du|d['’]|chez|au|aux|a|à|en)$/i, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
     if (combined) {
@@ -63,13 +81,24 @@ export function parseTimeInput(rawText) {
     return `${hh}:${mm}`;
 }
 
+const FR_WEEKDAY_MAP = {
+    dimanche: 0,
+    lundi: 1,
+    mardi: 2,
+    mercredi: 3,
+    jeudi: 4,
+    vendredi: 5,
+    samedi: 6,
+};
+
 export function parseDateInput(rawText, todayISO, tomorrowISO) {
     const raw = String(rawText ?? '').trim();
     const norm = normalizeTextToken(raw);
     if (!norm) return null;
 
-    if (/\b(aujourd'hui|aujourdhui|auj)\b/.test(norm)) return todayISO;
-    if (/\b(demain)\b/.test(norm)) return tomorrowISO;
+    if (/\b(?:apres[- ]demain)\b/.test(norm)) return addDaysISO(todayISO, 2);
+    if (/\b(?:aujourd'hui|aujourdhui|auj|ce soir)\b/.test(norm)) return todayISO;
+    if (/\b(?:demain)\b/.test(norm)) return tomorrowISO || addDaysISO(todayISO, 1);
 
     const isoMatch = raw.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
     if (isoMatch) {
@@ -98,13 +127,36 @@ export function parseDateInput(rawText, todayISO, tomorrowISO) {
         }
     }
 
+    // Jours de semaine en français ("vendredi", "lundi prochain")
+    const wdMatch = norm.match(/\b(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?:\s+prochain)?\b/);
+    if (wdMatch && /^\d{4}-\d{2}-\d{2}$/.test(String(todayISO || ''))) {
+        const targetDow = FR_WEEKDAY_MAP[wdMatch[1]];
+        const [ty, tm, td] = todayISO.split('-').map(Number);
+        const baseDt = new Date(Date.UTC(ty, tm - 1, td));
+        const todayDow = baseDt.getUTCDay();
+        let delta = (targetDow - todayDow + 7) % 7;
+        if (delta === 0) delta = 7;
+        return addDaysISO(todayISO, delta);
+    }
+
     return null;
 }
+
+const stripDetectedDateAndTime = (rawText) =>
+    String(rawText ?? '')
+        .replace(/\b(?:aujourd['’]?hui|auj|demain|apr[eè]s[- ]demain|ce soir)\b/gi, '')
+        .replace(/\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?:\s+prochain)?\b/gi, '')
+        .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, '')
+        .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/g, '')
+        .replace(/\b(?:[01]?\d|2[0-3])\s*(?:h|:)\s*(?:[0-5]\d|\d)?\b/gi, '')
+        .replace(/\b(?:a|à|pour|le)\s*$/i, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
 
 const EXPENSE_KEYWORD_MAP = [
     { keys: ['carrefour', 'leclerc', 'auchan', 'lidl', 'intermarche', 'monoprix', 'franprix', 'picard', 'course', 'courses', 'supermarche'], match: 'courses' },
     { keys: ['boulangerie', 'pain', 'croissant', 'patisserie'], match: 'boulangerie' },
-    { keys: ['mcdo', 'kfc', 'burger', 'pizza', 'kebab', 'uber eats', 'ubereats', 'deliveroo', 'fast food', 'snack'], match: 'fast-food' },
+    { keys: ['mcdo', 'kfc', 'burger', 'pizza', 'kebab', 'tacos', 'uber eats', 'ubereats', 'deliveroo', 'fast food', 'snack', 'sandwich'], match: 'fast-food' },
     { keys: ['resto', 'restaurant', 'brasserie', 'sushi', 'bistro', 'diner', 'dejeuner'], match: 'restaurants' },
     { keys: ['cafe', 'starbucks', 'bar', 'verre', 'biere', 'soiree'], match: 'cafes' },
     { keys: ['essence', 'gazole', 'diesel', 'total', 'shell', 'carburant', 'plein', 'electrique', 'recharge'], match: 'carburant' },
@@ -181,49 +233,242 @@ export function suggestCategoriesForText(description, userCategories, type = 'ex
     return scored.map((s) => s.cat);
 }
 
+const isNearEditDistanceOne = (a, b) => {
+    if (a === b) return true;
+    if (Math.abs(a.length - b.length) > 1 || Math.min(a.length, b.length) < 4) return false;
+    let i = 0;
+    let j = 0;
+    let diffs = 0;
+    while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) {
+            i++;
+            j++;
+        } else {
+            diffs++;
+            if (diffs > 1) return false;
+            if (a.length > b.length) i++;
+            else if (b.length > a.length) j++;
+            else {
+                i++;
+                j++;
+            }
+        }
+    }
+    if (i < a.length || j < b.length) diffs++;
+    return diffs <= 1;
+};
+
+/**
+ * Classe une liste d'éléments (habitudes, tâches...) selon leur proximité avec la requête.
+ */
+export function matchItemsByQuery(queryText, items, getLabel = (x) => x?.name || x?.text || '') {
+    const qNorm = normalizeTextToken(queryText)
+        .replace(/^(?:l['’]|la |le |les |mon |ma |mes |un |une |de |du |des |d['’])+/, '')
+        .trim();
+    if (!qNorm || !Array.isArray(items) || items.length === 0) return [];
+    const qWords = qNorm.split(' ').filter((w) => w.length >= 2);
+
+    const scored = [];
+    for (const item of items) {
+        const label = String(getLabel(item) || '').trim();
+        const lNorm = normalizeTextToken(label);
+        if (!lNorm) continue;
+        const lWords = lNorm.split(' ').filter(Boolean);
+
+        let score = 0;
+        if (lNorm === qNorm) score = 1000;
+        else if (lNorm.startsWith(qNorm)) score = 700;
+        else if (lWords.includes(qNorm)) score = 550;
+        else if (lNorm.includes(qNorm) && qNorm.length >= 3) score = 400;
+        else if (qNorm.includes(lNorm) && lNorm.length >= 3) score = 350;
+
+        for (const qw of qWords) {
+            if (lWords.includes(qw)) score += 160;
+            else if (lWords.some((lw) => lw.startsWith(qw) || (qw.length >= 4 && isNearEditDistanceOne(qw, lw)))) {
+                score += 110;
+            }
+        }
+
+        if (score > 0) scored.push({ item, score, label });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored;
+}
+
+const LEADING_GREETING_RE = /^(?:bonjour|salut|hello|coucou|bonsoir|hey|yo|slt|bjr|bsr|cc|re)(?:(?:\s+(?:ça\s+va|ca\s+va|cv|frero|bro|chef|l['’]ami|mon\s+gars|à\s+toi|a\s+toi|comment\s+(?:tu\s+vas|allez[- ]vous|va)))*(?:\s*[,!?.:;-]+\s*|\s+))/i;
+const LEADING_POLITE_RE = /^(?:(?:est[- ]ce\s+que\s+)?tu\s+peux|peux[- ]tu|pourrais[- ]tu|stp|s['’]il\s+te\s+pla[iî]t|s['’]il\s+vous\s+pla[iî]t|dis[- ]moi|dis|j['’]aimerais|je\s+voudrais|je\s+veux|va\s+y|vas[- ]y)\s+/i;
+
+const stripConversationalWrapper = (rawText) => {
+    let s = String(rawText ?? '').trim();
+    let hadGreeting = false;
+    for (let i = 0; i < 3; i++) {
+        const before = s;
+        if (LEADING_GREETING_RE.test(s)) {
+            const candidate = s.replace(LEADING_GREETING_RE, '').trim();
+            if (candidate) {
+                s = candidate;
+                hadGreeting = true;
+            }
+        }
+        s = s.replace(LEADING_POLITE_RE, '').trim();
+        s = s.replace(/^(?:me|m['’])\s+(?=(?:noter|ajouter|rajouter|rappeler|faire|valider|cocher|enregistrer|donner|montrer)\b)/i, '').trim();
+        s = s.replace(/^(?:noter|ajouter|rajouter|mettre|enregistrer|sauvegarder)\s+(?=\d|(?:une?\s+|la\s+|le\s+|mon\s+|ma\s+)?(?:d[eé]pense|revenu|t[aâ]che|todo|to-do|note|id[eé]e|rdv|rendez[- ]vous|[eé]v[eéè]nement))/i, '').trim();
+        s = s.replace(/\s+(?:stp|s['’]il\s+te\s+pla[iî]t|merci)\s*[!?.]*$/i, '').trim();
+        if (s === before) break;
+    }
+    return { cleaned: s, hadGreeting };
+};
+
 /**
  * Analyse une commande `/...` ou une phrase naturelle envoyée par l'utilisateur.
  */
 export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
-    const text = String(rawText ?? '').trim();
-    const norm = normalizeTextToken(text);
+    const raw = String(rawText ?? '').trim();
+    const rawNorm = normalizeTextToken(raw);
 
-    if (!text) return { intent: 'menu' };
+    if (!raw) return { intent: 'menu', isGreeting: false };
 
-    if (/^\/(start|menu|aide|help)(?:@\w+)?$/i.test(text) || /^(?:bonjour|salut|hello|coucou|hey|aide|menu|help|\?)[\s!?.,:;]*$/i.test(norm)) {
-        return { intent: 'menu' };
+    // 1. Commandes slash explicites
+    if (/^\/(start|menu)(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'menu', isGreeting: false };
+    }
+    if (/^\/(aide|help)(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'help' };
+    }
+    if (/^\/(annuler|cancel|stop)(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'cancel' };
+    }
+    if (/^\/briefing(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'briefing' };
+    }
+    if (/^\/habitudes?(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'habits_status' };
     }
 
-    if (/^\/(annuler|cancel|stop)(?:@\w+)?$/i.test(text) || /^(?:annuler|stop|abandonner|quitter)[\s!?.,:;]*$/i.test(norm)) {
+    // 2. Salutations pures / small talk / remerciements / aide générale
+    if (
+        /^(?:bonjour|salut|hello|coucou|hey|yo|slt|bjr|bsr|bonsoir|cc|re|hi)(?:\s+(?:ça va|ca va|cv|comment tu vas|comment ca va|t es la|tes la|tu es la|mon gars|bro|frero|l'ami|toi))?[\s!?.,:;]*$/i.test(rawNorm) ||
+        /^(?:ca va|ça va|comment tu vas|comment ca va|t'es la|tu es la|menu|start)[\s!?.,:;]*$/i.test(rawNorm)
+    ) {
+        return { intent: 'menu', isGreeting: true, userText: raw };
+    }
+
+    if (/^(?:merci(?:\s+beaucoup|\s+frero|\s+bien)?|cimer|top|nickel|parfait|super|genial|bien vu|cool|impec|c'est top|c'est parfait)[\s!?.,:;]*$/i.test(rawNorm)) {
+        return { intent: 'thanks' };
+    }
+
+    if (/^(?:aide|help|\?|tu sais faire quoi|tu peux faire quoi|tu fais quoi|c'est quoi les commandes|comment ca marche|commandes|exemples)[\s!?.,:;]*$/i.test(rawNorm)) {
+        return { intent: 'help' };
+    }
+
+    if (/^(?:annuler|stop|abandonner|quitter|laisse tomber|laisser tomber|tant pis)[\s!?.,:;]*$/i.test(rawNorm)) {
         return { intent: 'cancel' };
     }
 
-    if (/^\/briefing(?:@\w+)?$/i.test(text) || /^(?:briefing|resume|recap|bonjour briefing)[\s!?.,:;]*$/i.test(norm)) {
+    // Nettoie les salutations/formules de politesse en tête ("salut tu peux me rajouter 15€ mcdo stp")
+    const { cleaned } = stripConversationalWrapper(raw);
+    const text = cleaned || raw;
+    const norm = normalizeTextToken(text);
+
+    // 3. Questions directes de consultation
+    if (
+        /\b(?:briefing|resume du jour|recap du jour|mon recap|bilan du jour|fais moi le point)\b/i.test(norm)
+    ) {
         return { intent: 'briefing' };
     }
 
-    if (/^\/habitudes?(?:@\w+)?$/i.test(text) || /^(?:habitudes|rappel habitudes|series)[\s!?.,:;]*$/i.test(norm)) {
-        return { intent: 'habits' };
+    if (
+        /\b(?:mon solde|mes comptes|j'ai combien|jai combien|combien j'ai|combien il me reste|il me reste combien|etat.*compte|niveau.*budget|mes finances|mon budget|combien sur)\b/i.test(norm)
+    ) {
+        return { intent: 'query_balance' };
     }
 
-    // Dépense
-    const expMatch = text.match(/^(?:\/d[eé]penses?(?:@\w+)?|(?:j['’]ai\s+)?(?:d[eé]pens[eé]r?|pay[eé]|achet[eé]|achat|frais))(?:\s+(.*))?$/is);
+    if (
+        /\b(?:j'ai quoi|jai quoi|quoi de prevu|mon planning|mon agenda|mes rdv|mes rendez[- ]vous|mes evenements|programme du jour|programme de demain|qu'est[- ]ce que j'ai|quest[- ]ce que j'ai)\b/i.test(norm)
+    ) {
+        const targetDate = /\bdemain\b/i.test(norm)
+            ? (tomorrowISO || addDaysISO(todayISO, 1))
+            : (parseDateInput(text, todayISO, tomorrowISO) || todayISO);
+        return { intent: 'query_planning', targetDate };
+    }
+
+    if (
+        /^(?:mes taches|ma todo|ma to[- ]do|taches du jour|mes retards|taches en retard|il me reste quoi a faire|quoi faire|qu'est ce que je dois faire)[\s!?.,]*$/i.test(norm) ||
+        /\b(?:liste de mes taches|voir mes taches|mes taches en cours|quoi a faire)\b/i.test(norm)
+    ) {
+        return { intent: 'query_todos' };
+    }
+
+    if (
+        /\b(?:mes projets|avancement.*projets?|ou en sont mes projets|echeances projets?)\b/i.test(norm)
+    ) {
+        return { intent: 'query_projects' };
+    }
+
+    if (
+        /^(?:habitudes|mes habitudes|rappel habitudes|series|mes series|habitudes du jour|quoi valider|suivi habitudes)[\s!?.,]*$/i.test(norm) ||
+        /\b(?:quelles habitudes|voir mes habitudes|etat.*habitudes)\b/i.test(norm)
+    ) {
+        return { intent: 'habits_status' };
+    }
+
+    // 4. Validation / Décochage d'habitudes ou Tâches en langage naturel
+    if (/^(?:tout valide|valide tout|valider tout|j'ai tout fait|jai tout fait|tout est fait|valide toutes les habitudes|toutes les habitudes faites)[\s!?.,]*$/i.test(norm)) {
+        return { intent: 'habit_validate_all' };
+    }
+
+    const uncheckMatch = text.match(/^(?:d[eé]coche[rz]?|annule[rz]?|retire[rz]?|enl[eè]ve[rz]?)\s+(?:l['’]habitude\s+|mon\s+habitude\s+)?(.+)$/is);
+    if (uncheckMatch) {
+        const q = String(uncheckMatch[1] || '').replace(/^(?:l['’]|la |le |mon |ma )/, '').trim();
+        if (q) return { intent: 'habit_toggle', action: 'uncheck', query: q };
+    }
+
+    const explicitHabitToggle = text.match(/^(?:valide[rz]?|coche[rz]?|j['’]ai\s+(?:fait|valid[eé]|boucl[eé]|termin[eé]|fini)|jai\s+(?:fait|valid[eé]|fini))\s+(?:l['’]?habitude|mon\s+habitude|l['’]?activit[eé])(?:\s+(.*))?$/is);
+    if (explicitHabitToggle) {
+        return { intent: 'habit_toggle', action: 'check', query: String(explicitHabitToggle[1] || '').trim() };
+    }
+
+    const explicitTodoComplete = text.match(/^(?:valide[rz]?|coche[rz]?|termine[rz]?|fini[rs]?|j['’]ai\s+(?:fait|termin[eé]|fini))\s+(?:la\s+t[aâ]che|ma\s+t[aâ]che|t[aâ]che)\s+(.+)$/is);
+    if (explicitTodoComplete) {
+        return { intent: 'todo_complete', query: String(explicitTodoComplete[1] || '').trim() };
+    }
+
+    const doneActionMatch = text.match(/^(?:valide[rz]?|coche[rz]?|j['’]ai\s+(?:fait|valid[eé]|boucl[eé]|termin[eé]|fini)|jai\s+(?:fait|valid[eé]|fini)|termine[rz]?|fini)\s+(.+)$/is);
+    if (doneActionMatch) {
+        const q = String(doneActionMatch[1] || '').trim();
+        // Si c'est un montant ou verbe de budget, ne pas confondre avec une habitude
+        if (q && !/\d+(?:[.,]\d+)?\s*(?:€|eur|euros?|balles?)\b/i.test(q)) {
+            return { intent: 'complete_action', query: q };
+        }
+    }
+
+    const suffixDoneMatch = text.match(/^(.{2,45}?)\s+(?:valid[eé]e?s?|fait|faite|faits|coch[eé]e?|termin[eé]e?|ok)[\s!.]*$/is);
+    if (suffixDoneMatch) {
+        const q = String(suffixDoneMatch[1] || '').trim();
+        if (q && !/^(?:\/|d[eé]pense|revenu|todo|to-do|t[aâ]che|note|id[eé]e|rdv|rendez[- ]vous|[eé]v[eéè]nement|tout|c'est|ce|ca|ça|oui|non)\b/i.test(normalizeTextToken(q))) {
+            return { intent: 'complete_action', query: q };
+        }
+    }
+
+    // 5. Dépense explicite
+    const expMatch = text.match(/^(?:\/d[eé]penses?(?:@\w+)?|(?:ajoute[rz]?\s+|rajoute[rz]?\s+|mets?\s+|enregistre[rz]?\s+)?(?:une\s+|ma\s+)?(?:d[eé]penses?|frais)|(?:j['’]ai\s+)?(?:d[eé]pens[eé]r?|pay[eé]|achet[eé]|claqu[eé]|mis)|achat|facture)(?:\s+(.*))?$/is);
     if (expMatch) {
         const rest = String(expMatch[1] || '').trim();
         const { amount, description } = extractAmountAndLabel(rest);
         return { intent: 'flow', flow: 'expense', prefill: { amount, description } };
     }
 
-    // Revenu
-    const incMatch = text.match(/^(?:\/revenus?(?:@\w+)?|(?:j['’]ai\s+)?(?:revenu|recette|encaiss[eé]|gagn[eé]|gain|salaire))(?:\s+(.*))?$/is);
+    // 6. Revenu explicite
+    const incMatch = text.match(/^(?:\/revenus?(?:@\w+)?|(?:ajoute[rz]?\s+|rajoute[rz]?\s+|enregistre[rz]?\s+)?(?:un\s+)?(?:revenu|recette|gain|salaire|remboursement)|(?:j['’]ai\s+)?(?:encaiss[eé]r?|gagn[eé]|re[cç]u|touch[eé]|vendu|rembours[eé]))(?:\s+(.*))?$/is);
     if (incMatch) {
         const rest = String(incMatch[1] || '').trim();
         const { amount, description } = extractAmountAndLabel(rest);
         return { intent: 'flow', flow: 'income', prefill: { amount, description } };
     }
 
-    // Tâche To-Do
-    const todoMatch = text.match(/^(?:\/(?:todo|t[aâ]che)s?(?:@\w+)?|(?:nouvelle\s+)?(?:todo|to-do|t[aâ]che|rappelle[- ]moi(?:\s+d['’]|\s+de)?|[aà]\s+faire))(?:\s+(.*))?$/is);
+    // 7. Tâche To-Do explicite
+    const todoMatch = text.match(/^(?:\/(?:todo|t[aâ]che)s?(?:@\w+)?|(?:ajoute[rz]?\s+|rajoute[rz]?\s+|cr[eé]e[rz]?\s+)?(?:une\s+)?(?:nouvelle\s+)?(?:todo|to-do|t[aâ]che)|(?:rappelle[- ]moi(?:\s+d['’]|\s+de)?|pense\s+[aà]|penser\s+[aà]|n['’]oublie\s+pas\s+(?:d['’]|de)?|oublie\s+pas\s+(?:d['’]|de)?|faut\s+que\s+je|il\s+faut\s+(?:que\s+je)?|je\s+dois|[aà]\s+faire))(?:\s+(.*))?$/is);
     if (todoMatch) {
         let rest = String(todoMatch[1] || '').replace(/^[:\-\s]+/, '').trim();
         const detectedDate = parseDateInput(rest, todayISO, tomorrowISO);
@@ -232,10 +477,7 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
         else if (/\b(basse|faible)\b/i.test(normalizeTextToken(rest))) priority = 'low';
 
         if (detectedDate) {
-            rest = rest
-                .replace(/\b(?:aujourd['’]?hui|auj|demain)\b/gi, '')
-                .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, '')
-                .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/g, '');
+            rest = stripDetectedDateAndTime(rest);
         }
         rest = rest
             .replace(/\b(?:urgent|urgente|haute|prioritaire|basse|faible)\b/gi, '')
@@ -254,8 +496,8 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
         };
     }
 
-    // Note Bloc-notes
-    const noteMatch = text.match(/^(?:\/notes?(?:@\w+)?|(?:nouvelle\s+)?(?:note|id[eé]e|bloc[- ]?notes?))(?:\s+(.*))?$/is);
+    // 8. Note Bloc-notes explicite
+    const noteMatch = text.match(/^(?:\/notes?(?:@\w+)?|(?:ajoute[rz]?\s+|prends?\s+|note[rz]\s+)?(?:une\s+)?(?:nouvelle\s+)?(?:note|id[eé]e|bloc[- ]?notes?))(?:\s+(.*))?$/is);
     if (noteMatch) {
         const rest = String(noteMatch[1] || '').replace(/^[:\-\s]+/, '').trim();
         let title = '';
@@ -281,22 +523,15 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
         };
     }
 
-    // Événement Agenda
-    const evMatch = text.match(/^(?:\/(?:rdv|events?|[eé]v[eéè]nements?)(?:@\w+)?|(?:nouvel(?:le)?\s+|nouveau\s+)?(?:rdv|rendez[- ]vous|[eé]v[eéè]nements?|r[eé]union))(?:\s+(.*))?$/is);
+    // 9. Événement Agenda explicite
+    const evMatch = text.match(/^(?:\/(?:rdv|events?|[eé]v[eéè]nements?)(?:@\w+)?|(?:ajoute[rz]?\s+|planifie[rz]?\s+)?(?:un\s+|une\s+)?(?:nouvel(?:le)?\s+|nouveau\s+)?(?:rdv|rendez[- ]vous|[eé]v[eéè]nements?|r[eé]union|call|visio))(?:\s+(.*))?$/is);
     if (evMatch) {
         let rest = String(evMatch[1] || '').replace(/^[:\-\s]+/, '').trim();
         const detectedDate = parseDateInput(rest, todayISO, tomorrowISO);
         const detectedTime = parseTimeInput(rest);
-        if (detectedDate) {
-            rest = rest
-                .replace(/\b(?:aujourd['’]?hui|auj|demain)\b/gi, '')
-                .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, '')
-                .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/g, '');
+        if (detectedDate || detectedTime) {
+            rest = stripDetectedDateAndTime(rest);
         }
-        if (detectedTime) {
-            rest = rest.replace(/\b(?:[01]?\d|2[0-3])\s*(?:h|:)\s*(?:[0-5]\d|\d)?\b/gi, '');
-        }
-        rest = rest.replace(/\b(?:a|à)\s*$/i, '').replace(/\s{2,}/g, ' ').trim();
         if (rest) rest = rest.charAt(0).toUpperCase() + rest.slice(1);
 
         return {
@@ -310,5 +545,41 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
         };
     }
 
-    return { intent: 'unknown' };
+    // 10. Détection intelligente implicite (sans mot-clé de module)
+    const hasCurrencyCue = /(?:\d+(?:[.,]\d+)?\s*(?:€|(?:eur|euros?|balles?)(?=\s|$|[.,!?]))|^\s*\d+(?:[.,]\d{1,2})?\s+[a-zA-ZÀ-ÿ]|^[a-zA-ZÀ-ÿ].+\s+\d+(?:[.,]\d{1,2})?\s*(?:€|eur|euros?|balles?)\s*$)/i.test(text);
+    if (hasCurrencyCue) {
+        const { amount, description } = extractAmountAndLabel(text);
+        if (amount) {
+            const isLikelyIncome = /\b(?:salaire|prime|remboursement|rembourse|client|facture payee|virement recu|vente|vendu|caf|apl|dividende)\b/i.test(norm);
+            if (!description) {
+                return { intent: 'ambiguous_amount', amount };
+            }
+            return {
+                intent: 'flow',
+                flow: isLikelyIncome ? 'income' : 'expense',
+                prefill: { amount, description },
+            };
+        }
+    }
+
+    // Phrase avec une heure explicite ("Dentiste vendredi 14h30", "Coiffeur 16h")
+    const impliedTime = parseTimeInput(text);
+    if (impliedTime) {
+        const impliedDate = parseDateInput(text, todayISO, tomorrowISO);
+        const title = stripDetectedDateAndTime(text);
+        const capTitle = title ? title.charAt(0).toUpperCase() + title.slice(1) : '';
+        if (capTitle) {
+            return {
+                intent: 'flow',
+                flow: 'event',
+                prefill: {
+                    title: capTitle,
+                    dateISO: impliedDate,
+                    timeHHMM: impliedTime,
+                },
+            };
+        }
+    }
+
+    return { intent: 'unknown', rawText: text };
 }
