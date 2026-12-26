@@ -601,9 +601,37 @@ const evaluateCategoryBudgetCeilingsData = (params: {
     };
 };
 
-const renderBotGaugeBar = (pct: number): string => {
-    const filled = Math.min(10, Math.max(0, Math.round((Number(pct) || 0) / 10)));
-    return `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}]`;
+const renderBotGaugeBar = (pct: number, width = 10): string => {
+    const filled = Math.min(width, Math.max(0, Math.round(((Number(pct) || 0) / 100) * width)));
+    return `${'▰'.repeat(filled)}${'▱'.repeat(width - filled)}`;
+};
+
+const tgCard = (title: string, lines: string[], expandable = false): string => {
+    const body = (lines || []).filter(Boolean).join('\n');
+    const inner = title ? `<b>${escapeHtml(title)}</b>${body ? `\n${body}` : ''}` : body;
+    return expandable ? `<blockquote expandable>${inner}</blockquote>` : `<blockquote>${inner}</blockquote>`;
+};
+
+const joinTelegramBlocks = (
+    blocks: string[],
+    maxLen = 3950,
+    truncationNote = '<i>… (tronqué pour limite Telegram)</i>'
+): string => {
+    let out = '';
+    for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        if (!block) continue;
+        const sep = out ? '\n' : '';
+        const cand = `${out}${sep}${block}`;
+        if (cand.length > maxLen) {
+            if (!out) {
+                return `${block.slice(0, Math.max(0, maxLen - 60))}\n${truncationNote}`;
+            }
+            return `${out}\n${truncationNote}`;
+        }
+        out = cand;
+    }
+    return out;
 };
 
 const buildCategoryCeilingsReportHtml = (
@@ -611,37 +639,48 @@ const buildCategoryCeilingsReportHtml = (
     todayISO = ''
 ): string => {
     const { monthPrefix, monthElapsedPct, items } = evalRes;
+    const dateTag = todayISO ? ` · ${escapeHtml(toShortDateFr(todayISO))}` : '';
+    const header = `<b>PLAFONDS · ${escapeHtml(monthPrefix)}</b> · <i>Mois à ${monthElapsedPct}%${dateTag}</i>`;
+
     if (!items || items.length === 0) {
-        return (
-            `<b>Plafonds par catégorie (${escapeHtml(monthPrefix)})</b>\n\n` +
-            'Aucun plafond mensuel n’est encore configuré.\n\n' +
-            'Fixe tes limites dans <b>Budget & Finance → Paramètres</b> pour suivre tes catégories et recevoir des alertes.'
-        );
+        return joinTelegramBlocks([
+            header,
+            tgCard('AUCUN PLAFOND CONFIGURÉ', ['Fixe tes limites mensuelles dans <i>Budget &amp; Finance → Paramètres</i>.']),
+        ]);
     }
 
-    const lines = [
-        `<b>Plafonds par catégorie — ${escapeHtml(monthPrefix)}</b>`,
-        `Avancement du mois : <b>${monthElapsedPct}%</b>${todayISO ? ` (${escapeHtml(todayISO)})` : ''}`,
-    ];
-
-    const itemLines: string[] = [];
-    for (const c of items.slice(0, 12)) {
+    const formatCeilingEntry = (c: any) => {
         const badge = c.status === 'exceeded'
-            ? ' <b>[DÉPASSÉ]</b>'
+            ? ' · <b>DÉPASSÉ</b>'
             : (c.status === 'warning'
-                ? ' <b>[BIENTÔT ATTEINT]</b>'
-                : (c.status === 'fast_pace' ? ' <i>[rythme élevé]</i>' : ''));
+                ? ' · <b>BIENTÔT ATTEINT</b>'
+                : (c.status === 'fast_pace' ? ' · <i>rythme élevé</i>' : ''));
         const remText = c.remaining >= 0
             ? `reste <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b>`
-            : `dépassement de <b>${escapeHtml(formatEuroSigned(Math.abs(c.remaining)).replace(/^\+/, ''))}</b>`;
-        itemLines.push(
-            `• <b>${escapeHtml(c.category)}</b>${badge}\n` +
-            `  <code>${renderBotGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b> · ` +
+            : `<b>+${escapeHtml(formatEuroSigned(Math.abs(c.remaining)).replace(/^\+/, ''))}</b>`;
+        return (
+            `▸ <b>${escapeHtml(c.category)}</b>${badge}\n` +
+            `<code>${renderBotGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b> · ` +
             `${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))} (${remText})`
         );
-    }
+    };
 
-    return `${lines.join('\n')}\n\n${itemLines.join('\n\n')}`;
+    const sliced = items.slice(0, 12);
+    const alertItems = sliced.filter((c) => c.status !== 'ok');
+    const okItems = sliced.filter((c) => c.status === 'ok');
+
+    const blocks = [header];
+    if (alertItems.length > 0) {
+        blocks.push(tgCard(`À SURVEILLER (${alertItems.length})`, alertItems.map(formatCeilingEntry)));
+    }
+    if (okItems.length > 0) {
+        const cardTitle = alertItems.length > 0 ? `SOUS CONTRÔLE (${okItems.length})` : `CATÉGORIES (${okItems.length})`;
+        blocks.push(tgCard(cardTitle, okItems.map(formatCeilingEntry), okItems.length > 5 && alertItems.length > 0));
+    }
+    if (items.length > 12) {
+        blocks.push(`<i>+ ${items.length - 12} autre(s) catégorie(s)</i>`);
+    }
+    return joinTelegramBlocks(blocks);
 };
 
 const evaluateBudgetAndProjectAlertsData = (params: {
@@ -887,68 +926,64 @@ const buildBudgetAndProjectsSummaryHtml = (evalResult: ReturnType<typeof evaluat
         projectOverdue,
     } = evalResult;
 
-    const blocks = [`<b>CONTRÔLE BUDGET & PROJETS — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+    const blocks = [`<b>CONTRÔLE BUDGET & PROJETS · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
 
-    const bLines = ['<b>BUDGET & SÉCURITÉ</b>'];
+    const bLines: string[] = [];
     if (safetyBreaches.length === 0) {
-        bLines.push('• Tous vos comptes surveillés sont au-dessus de leur seuil de sécurité.');
+        bLines.push('✓ Seuils de sécurité respectés');
     } else {
         for (const sb of safetyBreaches) {
             bLines.push(
-                `• <b>[Sous seuil]</b> ${escapeHtml(sb.accountName)} : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b> (seuil ${escapeHtml(formatEuroSigned(sb.safetyAmount))})`
+                `! <b>Sous seuil</b> · ${escapeHtml(sb.accountName)} : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b> <i>(seuil ${escapeHtml(formatEuroSigned(sb.safetyAmount))})</i>`
             );
         }
     }
 
     const totalBudgetOps = budgetDueToday.length + budgetDueTomorrow.length;
     if (totalBudgetOps === 0) {
-        bLines.push('• Aucune opération planifiée ou récurrente due aujourd’hui ou demain.');
+        bLines.push('— Aucune échéance due (J0 / J+1)');
     } else {
         for (const op of budgetDueToday.slice(0, 5)) {
             const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
-            bLines.push(`• <b>[Aujourd’hui]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
+            bLines.push(`▸ <b>Auj.</b> · ${escapeHtml(op.description)} · <b>${escapeHtml(formatEuroSigned(signAmt))}</b> <i>(${escapeHtml(op.accountName)})</i>`);
         }
         for (const op of budgetDueTomorrow.slice(0, 5)) {
             const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
-            bLines.push(`• <b>[Demain]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
+            bLines.push(`▸ <b>Demain</b> · ${escapeHtml(op.description)} · <b>${escapeHtml(formatEuroSigned(signAmt))}</b> <i>(${escapeHtml(op.accountName)})</i>`);
         }
     }
     const alertCeilings = (categoryCeilings || []).filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
     if (alertCeilings.length > 0) {
         for (const c of alertCeilings.slice(0, 5)) {
-            const badge = c.status === 'exceeded' ? 'Plafond dépassé' : (c.status === 'warning' ? 'Bientôt atteint' : 'Rythme rapide');
+            const badge = c.status === 'exceeded' ? 'Dépassé' : (c.status === 'warning' ? 'Bientôt atteint' : 'Rythme élevé');
             bLines.push(
-                `• <b>[${badge}]</b> ${escapeHtml(c.category)} : <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))})`
+                `! <b>${badge}</b> · ${escapeHtml(c.category)} : <code>${renderBotGaugeBar(c.pct, 6)}</code> <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))})`
             );
         }
     } else if (categoryCeilings.length > 0) {
-        bLines.push(`• Plafonds catégories : tous sous contrôle (${categoryCeilings.length} configuré(s))`);
+        bLines.push(`✓ Plafonds : ${categoryCeilings.length} suivi(s) sous contrôle`);
     }
-    blocks.push(bLines.join('\n'));
+    blocks.push(tgCard('BUDGET & SÉCURITÉ', bLines));
 
-    const pLines = ['<b>PROJETS & ÉTAPES</b>'];
+    const pLines: string[] = [];
     if (projectOverdue.length === 0 && projectDueToday.length === 0 && projectDueTomorrow.length === 0) {
-        pLines.push('• Aucune échéance projet en retard, aujourd’hui ou demain.');
+        pLines.push('— Aucune échéance immédiate');
     } else {
         for (const o of projectOverdue.slice(0, 4)) {
-            pLines.push(`• <b>[${escapeHtml(o.label)}]</b> ${escapeHtml(o.title)}`);
+            pLines.push(`! <b>${escapeHtml(o.label)}</b> · ${escapeHtml(o.title)}`);
         }
         for (const p of projectDueToday.slice(0, 4)) {
             const desc = p.kind === 'steps' ? `${p.title} (${(p.stepNames || []).length} étape(s) : ${(p.stepNames || []).slice(0, 2).join(', ')})` : `${p.title} (${p.progress}%)`;
-            pLines.push(`• <b>[Aujourd’hui]</b> ${escapeHtml(desc)}`);
+            pLines.push(`▸ <b>Auj.</b> · ${escapeHtml(desc)}`);
         }
         for (const p of projectDueTomorrow.slice(0, 4)) {
             const desc = p.kind === 'steps' ? `${p.title} (${(p.stepNames || []).length} étape(s) : ${(p.stepNames || []).slice(0, 2).join(', ')})` : `${p.title} (${p.progress}%)`;
-            pLines.push(`• <b>[Demain]</b> ${escapeHtml(desc)}`);
+            pLines.push(`▸ <b>Demain</b> · ${escapeHtml(desc)}`);
         }
     }
-    blocks.push(pLines.join('\n'));
+    blocks.push(tgCard('PROJETS & ÉTAPES', pLines));
 
-    let msg = blocks.join('\n\n');
-    if (msg.length > 3950) {
-        msg = `${msg.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
-    }
-    return msg;
+    return joinTelegramBlocks(blocks);
 };
 
 const countTrailingCompletedBeforeMissBriefing = (weekDays: any[], todayISO: string, effectiveStart: string): number => {
@@ -1076,60 +1111,57 @@ const buildHabitEveningReminderHtml = (params: {
     if (userHabits.length === 0) {
         return {
             shouldSend: !cfg.onlyIfPending,
-            message: `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n• Aucune habitude active configurée.`,
+            message: joinTelegramBlocks([
+                `<b>HABITUDES · ${escapeHtml(headerDate)}</b>`,
+                tgCard('', ['Aucune habitude active configurée.']),
+            ]),
         };
     }
+
+    const donePct = totalDueTodayCount > 0 ? Math.round((doneTodayCount / totalDueTodayCount) * 100) : 100;
+    const progressLine = `<code>${renderBotGaugeBar(donePct)}</code> <b>${doneTodayCount}/${totalDueTodayCount}</b> · <i>${totalPending > 0 ? `Reste ${totalPending}` : 'Tout validé'}</i>`;
 
     if (totalPending === 0) {
         return {
             shouldSend,
-            message:
-                `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n` +
-                `• Toutes les habitudes prévues aujourd’hui sont validées (<b>${doneTodayCount}/${totalDueTodayCount}</b>).\n` +
-                `• Aucune série en danger ce soir.`,
+            message: joinTelegramBlocks([
+                `<b>BILAN HABITUDES · ${escapeHtml(headerDate)}</b>\n${progressLine}`,
+                tgCard('', ['✓ Toutes tes habitudes du jour sont validées. Aucune série en danger ce soir.']),
+            ]),
         };
     }
 
-    const lines = [
-        `<b>RAPPEL HABITUDES — ${escapeHtml(headerDate)} (${escapeHtml(cfg.time)})</b>`,
-        '',
-        `• Progression du jour : <b>${doneTodayCount}/${totalDueTodayCount}</b> validée(s)`,
-        `• Restantes ce soir : <b>${totalPending}</b>`,
+    const blocks = [
+        `<b>RAPPEL HABITUDES · ${escapeHtml(headerDate)}</b> · <i>${escapeHtml(cfg.time)}</i>\n${progressLine}`,
     ];
 
     if (pendingDue.length > 0) {
-        lines.push('', `<b>À VALIDER AVANT MINUIT (${pendingDue.length})</b>`);
+        const dLines: string[] = [];
         for (const item of pendingDue.slice(0, 8)) {
             let meta = '';
             if (cfg.includeStreakRisk && item.streak > 0) {
                 meta = item.breaksTonight
-                    ? ` — série en cours : <b>${item.streak}</b> <i>(risque de casse)</i>`
-                    : ` — série : <b>${item.streak}</b> <i>(rattrapable cycle ${item.cycleDays} j)</i>`;
+                    ? ` — série <b>${item.streak}</b> · <i>risque de casse</i>`
+                    : ` — série <b>${item.streak}</b> · <i>cycle ${item.cycleDays} j</i>`;
             }
-            lines.push(`• <b>${escapeHtml(item.name)}</b>${meta}`);
+            dLines.push(`▸ <b>${escapeHtml(item.name)}</b>${meta}`);
         }
-        if (pendingDue.length > 8) {
-            lines.push(`• <i>+ ${pendingDue.length - 8} autre(s) habitude(s)</i>`);
-        }
+        if (pendingDue.length > 8) dLines.push(`<i>+ ${pendingDue.length - 8} autre(s)</i>`);
+        blocks.push(tgCard(`À VALIDER AVANT MINUIT (${pendingDue.length})`, dLines));
     }
 
     if (activeCatchups.length > 0) {
-        lines.push('', `<b>RATTRAPAGE DISPONIBLE AUJOURD’HUI (${activeCatchups.length})</b>`);
+        const cLines: string[] = [];
         for (const item of activeCatchups.slice(0, 6)) {
-            const streakPart = cfg.includeStreakRisk && item.streak > 0 ? ` · série : <b>${item.streak}</b>` : '';
-            const urgencyPart = item.isLastCycleDay ? ' — <i>dernier jour du cycle !</i>' : ` — cycle ${item.cycleDays} j`;
-            lines.push(`• <b>${escapeHtml(item.name)}</b>${urgencyPart}${streakPart}`);
+            const streakPart = cfg.includeStreakRisk && item.streak > 0 ? ` · série <b>${item.streak}</b>` : '';
+            const urgencyPart = item.isLastCycleDay ? ' · <b>dernier jour</b>' : ` · cycle ${item.cycleDays} j`;
+            cLines.push(`▸ <b>${escapeHtml(item.name)}</b><i>${urgencyPart}</i>${streakPart}`);
         }
-        if (activeCatchups.length > 6) {
-            lines.push(`• <i>+ ${activeCatchups.length - 6} autre(s) rattrapage(s)</i>`);
-        }
+        if (activeCatchups.length > 6) cLines.push(`<i>+ ${activeCatchups.length - 6} autre(s)</i>`);
+        blocks.push(tgCard(`RATTRAPAGE DISPONIBLE (${activeCatchups.length})`, cLines));
     }
 
-    let message = lines.join('\n');
-    if (message.length > 3950) {
-        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
-    }
-    return { shouldSend, message };
+    return { shouldSend, message: joinTelegramBlocks(blocks) };
 };
 
 const flattenIncompleteProjectSteps = (objectives: any[]) => {
@@ -1211,7 +1243,7 @@ const buildMorningBriefingHtml = (params: {
     const todayISO = getLocalDateAndMinutes(now, timezone).dateISO;
     const yesterdayISO = addDaysISO(todayISO, -1);
 
-    const blocks = [`<b>BRIEFING DU JOUR — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+    const blocks = [`<b>BRIEFING · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
 
     if (cfg.sections.events) {
         const partsByEv = new Map<string, Array<{ email: string; status: string }>>();
@@ -1248,8 +1280,8 @@ const buildMorningBriefingHtml = (params: {
                 isAllDay: Boolean(ev.is_all_day),
                 startMs: startDt.getTime(),
                 timeLabel: ev.is_all_day
-                    ? 'Toute la journée'
-                    : (endLoc ? `${startLoc.timeStr} – ${endLoc.timeStr}` : startLoc.timeStr),
+                    ? 'Journée'
+                    : (endLoc ? `${startLoc.timeStr}–${endLoc.timeStr}` : startLoc.timeStr),
             });
         }
 
@@ -1258,18 +1290,16 @@ const buildMorningBriefingHtml = (params: {
             return a.startMs - b.startMs;
         });
 
-        const lines = [`<b>AGENDA DU JOUR (${todayEvents.length})</b>`];
+        const eLines: string[] = [];
         if (todayEvents.length === 0) {
-            lines.push('• Aucun événement prévu aujourd’hui');
+            eLines.push('— Libre aujourd’hui');
         } else {
             for (const item of todayEvents.slice(0, 8)) {
-                lines.push(`• <b>${escapeHtml(item.timeLabel)}</b> · ${escapeHtml(item.ev.title || 'Événement')}`);
+                eLines.push(`▸ <b>${escapeHtml(item.timeLabel)}</b> · ${escapeHtml(item.ev.title || 'Événement')}`);
             }
-            if (todayEvents.length > 8) {
-                lines.push(`• <i>+ ${todayEvents.length - 8} autre(s) événement(s)</i>`);
-            }
+            if (todayEvents.length > 8) eLines.push(`<i>+ ${todayEvents.length - 8} autre(s)</i>`);
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`AGENDA DU JOUR (${todayEvents.length})`, eLines));
     }
 
     if (cfg.sections.budget) {
@@ -1301,26 +1331,27 @@ const buildMorningBriefingHtml = (params: {
             safetyByAcc.set(String(sb.account_id), Number(sb.amount) || 0);
         }
 
-        const lines = ['<b>BUDGET & COMPTES</b>'];
+        const bLines: string[] = [];
         let totalBal = 0;
         if (accessibleAccounts.length === 0) {
-            lines.push('• Aucun compte configuré');
+            bLines.push('— Aucun compte configuré');
         } else {
+            const accRows: string[] = [];
             for (const acc of accessibleAccounts.slice(0, 10)) {
                 const bal = Math.round((balByAcc.get(String(acc.id)) || 0) * 100) / 100;
                 totalBal = Math.round((totalBal + bal) * 100) / 100;
                 const safety = safetyByAcc.get(String(acc.id)) || 0;
                 const lowWarn = safety > 0 && bal < safety ? ' <i>(sous seuil)</i>' : '';
-                lines.push(`• ${escapeHtml(acc.name || 'Compte')} : <b>${escapeHtml(formatEuroSigned(bal))}</b>${lowWarn}`);
+                accRows.push(`▪ ${escapeHtml(acc.name || 'Compte')} · <b>${escapeHtml(formatEuroSigned(bal))}</b>${lowWarn}`);
             }
             if (accessibleAccounts.length > 10) {
                 for (const acc of accessibleAccounts.slice(10)) {
                     const bal = Math.round((balByAcc.get(String(acc.id)) || 0) * 100) / 100;
                     totalBal = Math.round((totalBal + bal) * 100) / 100;
                 }
-                lines.push(`• <i>+ ${accessibleAccounts.length - 10} autre(s) compte(s)</i>`);
+                accRows.push(`<i>+ ${accessibleAccounts.length - 10} autre(s) compte(s)</i>`);
             }
-            lines.push(`• <b>Total global : ${escapeHtml(formatEuroSigned(totalBal))}</b>`);
+            bLines.push(`Total · <b>${escapeHtml(formatEuroSigned(totalBal))}</b>`, ...accRows);
         }
 
         const dueSched = (scheduled || []).filter(
@@ -1336,7 +1367,7 @@ const buildMorningBriefingHtml = (params: {
         );
         const pendingOpsCount = dueSched.length + dueRec.length;
         if (pendingOpsCount > 0) {
-            lines.push(`• <i>Opérations à valider aujourd’hui : ${pendingOpsCount}</i>`);
+            bLines.push(`▸ <i>${pendingOpsCount} opération(s) à valider aujourd’hui</i>`);
         }
 
         const catEval = evaluateCategoryBudgetCeilingsData({
@@ -1355,11 +1386,11 @@ const buildMorningBriefingHtml = (params: {
             const catSummary = alertCats
                 .slice(0, 3)
                 .map((c) => `${c.category} (${Math.round(c.pct)}%)`)
-                .join(', ');
-            lines.push(`• Plafonds : <b>${escapeHtml(catSummary)}</b>`);
+                .join(' · ');
+            bLines.push(`! Plafonds : <b>${escapeHtml(catSummary)}</b>`);
         }
 
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard('BUDGET & COMPTES', bLines));
     }
 
     const accessibleListIds = new Set<string>(['default']);
@@ -1415,24 +1446,21 @@ const buildMorningBriefingHtml = (params: {
 
     if (cfg.sections.todos) {
         const totalAction = todayTodos.length + overdueTodos.length;
-        const lines = [`<b>TO-DO DU JOUR (${todayTodos.length}) · ${overdueTodos.length} EN RETARD</b>`];
+        const tLines: string[] = [];
         if (totalAction === 0) {
-            lines.push('• Aucune tâche prévue ou en retard aujourd’hui');
+            tLines.push('✓ Aucune tâche prévue ou en retard');
         } else {
-            lines.push(`• Total à traiter : <b>${totalAction} tâche(s)</b> (${activeTodos.length} actives au total)`);
             for (const item of overdueTodos.slice(0, 5)) {
-                lines.push(`• <b>[Retard · ${escapeHtml(toShortDateFr(item.dateRef))}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+                tLines.push(`! <b>Retard · ${escapeHtml(toShortDateFr(item.dateRef))}</b> · ${escapeHtml(item.todo.text || 'Tâche')}`);
             }
             for (const item of todayTodos.slice(0, 6)) {
-                const tag = item.schedTime ? `Planifié ${item.schedTime}` : 'Aujourd’hui';
-                lines.push(`• <b>[${escapeHtml(tag)}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+                const tag = item.schedTime ? item.schedTime : 'Auj.';
+                tLines.push(`▸ <b>${escapeHtml(tag)}</b> · ${escapeHtml(item.todo.text || 'Tâche')}`);
             }
             const shown = Math.min(overdueTodos.length, 5) + Math.min(todayTodos.length, 6);
-            if (totalAction > shown) {
-                lines.push(`• <i>+ ${totalAction - shown} autre(s) tâche(s)</i>`);
-            }
+            if (totalAction > shown) tLines.push(`<i>+ ${totalAction - shown} autre(s) (${activeTodos.length} actives)</i>`);
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`TO-DO DU JOUR (${todayTodos.length} · ${overdueTodos.length} retard)`, tLines, totalAction > 5));
     }
 
     if (cfg.sections.projects) {
@@ -1454,7 +1482,7 @@ const buildMorningBriefingHtml = (params: {
                 const dISO = String(p.deadline).trim().slice(0, 10);
                 if (dISO <= soonLimitISO) {
                     const diffDays = Math.round((new Date(`${dISO}T12:00:00Z`).getTime() - new Date(`${todayISO}T12:00:00Z`).getTime()) / 86400_000);
-                    const lbl = diffDays < 0 ? `Retard ${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Aujourd’hui' : toShortDateFr(dISO));
+                    const lbl = diffDays < 0 ? `Retard ${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Auj.' : toShortDateFr(dISO));
                     alerts.push({ sortDate: dISO, label: lbl, title: String(p.title || 'Projet'), progress: Number(p.progress) || 0, isStep: false });
                 }
             }
@@ -1462,26 +1490,24 @@ const buildMorningBriefingHtml = (params: {
             for (const step of flattenIncompleteProjectSteps(p.objectives || [])) {
                 if (step.dueDate <= soonLimitISO) {
                     const diffDays = Math.round((new Date(`${step.dueDate}T12:00:00Z`).getTime() - new Date(`${todayISO}T12:00:00Z`).getTime()) / 86400_000);
-                    const lbl = diffDays < 0 ? `Étape retard ${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Étape aujourd’hui' : `Étape ${toShortDateFr(step.dueDate)}`);
+                    const lbl = diffDays < 0 ? `Étape -${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Étape auj.' : `Étape ${toShortDateFr(step.dueDate)}`);
                     alerts.push({ sortDate: step.dueDate, label: lbl, title: `${p.title || 'Projet'} › ${step.title}`, isStep: true });
                 }
             }
         }
 
         alerts.sort((a, b) => a.sortDate.localeCompare(b.sortDate));
-        const lines = [`<b>PROJETS & ÉTAPES (${alerts.length})</b>`];
+        const pLines: string[] = [];
         if (alerts.length === 0) {
-            lines.push('• Aucune échéance projet immédiate (sous 3 jours)');
+            pLines.push('— Aucune échéance sous 3 jours');
         } else {
             for (const a of alerts.slice(0, 7)) {
-                const pStr = !a.isStep ? ` (${a.progress}%)` : '';
-                lines.push(`• <b>[${escapeHtml(a.label)}]</b> ${escapeHtml(a.title)}${pStr}`);
+                const pStr = !a.isStep ? ` · <b>${a.progress}%</b>` : '';
+                pLines.push(`▸ <b>${escapeHtml(a.label)}</b> · ${escapeHtml(a.title)}${pStr}`);
             }
-            if (alerts.length > 7) {
-                lines.push(`• <i>+ ${alerts.length - 7} autre(s) échéance(s)</i>`);
-            }
+            if (alerts.length > 7) pLines.push(`<i>+ ${alerts.length - 7} autre(s)</i>`);
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`PROJETS & ÉTAPES (${alerts.length})`, pLines, alerts.length > 5));
     }
 
     if (cfg.sections.yesterdayRecap) {
@@ -1546,34 +1572,31 @@ const buildMorningBriefingHtml = (params: {
         }
 
         const yesterdayTodosUnfinished = overdueTodos.filter((o) => o.dateRef === yesterdayISO);
-        const lines = [`<b>BILAN D’HIER (${escapeHtml(formatFrDayHeader(yesterdayISO))})</b>`];
-        lines.push(`• Tâches d’hier non bouclées : <b>${yesterdayTodosUnfinished.length}</b> (total en retard : ${overdueTodos.length})`);
+        const yLines: string[] = [];
+        yLines.push(`▪ Tâches non bouclées : <b>${yesterdayTodosUnfinished.length}</b> <i>(${overdueTodos.length} en retard)</i>`);
 
         if (userHabits.length === 0) {
-            lines.push('• Habitudes : aucune habitude active');
+            yLines.push('▪ Habitudes : aucune active');
         } else {
-            lines.push(`• Habitudes hier : <b>${yesterdayDone}/${yesterdayTotal}</b> validée(s)`);
+            const yRate = yesterdayTotal > 0 ? Math.round((yesterdayDone / yesterdayTotal) * 100) : 100;
+            yLines.push(`▪ Habitudes : <code>${renderBotGaugeBar(yRate, 6)}</code> <b>${yesterdayDone}/${yesterdayTotal}</b>`);
             for (const m of missedHabits.slice(0, 5)) {
-                lines.push(`  – Ratée : <b>${escapeHtml(m.name)}</b> <i>(${escapeHtml(m.reason)})</i>`);
+                yLines.push(`  ✕ Ratée : <b>${escapeHtml(m.name)}</b> <i>(${escapeHtml(m.reason)})</i>`);
             }
             for (const df of deferredHabits.slice(0, 5)) {
-                lines.push(`  – Reportée à rattraper : <b>${escapeHtml(df.name)}</b> <i>(cycle ${df.cycleDays} j)</i>`);
+                yLines.push(`  → Reportée : <b>${escapeHtml(df.name)}</b> <i>(cycle ${df.cycleDays} j)</i>`);
             }
-            const catchupNote = todayCatchupCount > 0 ? ` (dont ${todayCatchupCount} rattrapage)` : '';
-            lines.push(`• Habitudes prévues aujourd’hui : <b>${todayDueCount}</b>${catchupNote}`);
+            const catchupNote = todayCatchupCount > 0 ? ` <i>(${todayCatchupCount} rattrapage)</i>` : '';
+            yLines.push(`▪ Prévues aujourd’hui : <b>${todayDueCount}</b>${catchupNote}`);
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`BILAN D’HIER · ${toShortDateFr(yesterdayISO)}`, yLines, missedHabits.length + deferredHabits.length > 3));
     }
 
     if (blocks.length === 1) {
-        blocks.push('• Aucun bloc activé dans Paramètres → Briefing Matinal.');
+        blocks.push(tgCard('', ['Aucune section activée dans Paramètres → Briefing Matinal.']));
     }
 
-    let message = blocks.join('\n\n');
-    if (message.length > 3950) {
-        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
-    }
-    return message;
+    return joinTelegramBlocks(blocks);
 };
 
 const hasInvitedEmail = (invitedStr: unknown, targetEmail: string): boolean => {
@@ -1656,7 +1679,7 @@ const buildWeeklyReviewHtml = (params: {
     const nextWeekEndISO = addDaysISO(todayISO, 7);
 
     const blocks = [
-        `<b>BILAN DE LA SEMAINE — ${escapeHtml(toShortDateFr(weekStartISO))} au ${escapeHtml(toShortDateFr(todayISO))}</b>`,
+        `<b>BILAN DE LA SEMAINE · ${escapeHtml(toShortDateFr(weekStartISO))} – ${escapeHtml(toShortDateFr(todayISO))}</b>`,
     ];
 
     if (cfg.sections.budget) {
@@ -1694,11 +1717,11 @@ const buildWeeklyReviewHtml = (params: {
         const net = Math.round((weekIncome - weekExpense) * 100) / 100;
         const topCats = Array.from(catSpentMap.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3);
 
-        const bLines = ['<b>BUDGET DE LA SEMAINE</b>'];
-        bLines.push(`• Revenus : <b>${escapeHtml(formatEuroSigned(weekIncome))}</b> · Dépenses : <b>${escapeHtml(formatEuroSigned(-weekExpense))}</b>`);
-        bLines.push(`• Bilan net 7 j : <b>${escapeHtml(formatEuroSigned(net))}</b>`);
+        const bLines: string[] = [];
+        bLines.push(`▪ Net 7 j : <b>${escapeHtml(formatEuroSigned(net))}</b>`);
+        bLines.push(`▪ Entrées <b>${escapeHtml(formatEuroSigned(weekIncome))}</b> · Sorties <b>${escapeHtml(formatEuroSigned(-weekExpense))}</b>`);
         if (topCats.length > 0) {
-            bLines.push(`• Top postes : ${topCats.map(([c, a]) => `${escapeHtml(c)} (${escapeHtml(formatEuroSigned(a).replace(/^\+/, ''))})`).join(', ')}`);
+            bLines.push(`▪ Top : ${topCats.map(([c, a]) => `${escapeHtml(c)} (<b>${escapeHtml(formatEuroSigned(a).replace(/^\+/, ''))}</b>)`).join(' · ')}`);
         }
 
         const catEval = evaluateCategoryBudgetCeilingsData({
@@ -1714,11 +1737,11 @@ const buildWeeklyReviewHtml = (params: {
         });
         const alertCats = catEval.items.filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
         if (alertCats.length > 0) {
-            bLines.push(`• Plafonds à surveiller : ${alertCats.slice(0, 3).map((c) => `<b>${escapeHtml(c.category)}</b> (${Math.round(c.pct)}%)`).join(', ')}`);
+            bLines.push(`! Plafonds : ${alertCats.slice(0, 3).map((c) => `<b>${escapeHtml(c.category)}</b> (${Math.round(c.pct)}%)`).join(' · ')}`);
         } else if (catEval.items.length > 0) {
-            bLines.push(`• Plafonds mensuels : tous sous contrôle (${catEval.items.length} suivi(s))`);
+            bLines.push(`✓ Plafonds : tous sous contrôle (${catEval.items.length})`);
         }
-        blocks.push(bLines.join('\n'));
+        blocks.push(tgCard('BUDGET 7 JOURS', bLines));
     }
 
     if (cfg.sections.habits) {
@@ -1754,17 +1777,17 @@ const buildWeeklyReviewHtml = (params: {
         streakRanking.sort((a, b) => b.streak - a.streak);
         const rate = scheduledSlots > 0 ? Math.round((doneSlots / scheduledSlots) * 100) : 0;
 
-        const hLines = ['<b>HABITUDES SUR LE CYCLE</b>'];
+        const hLines: string[] = [];
         if (userHabits.length === 0) {
-            hLines.push('• Aucune habitude active suivie.');
+            hLines.push('— Aucune habitude active suivie');
         } else {
-            hLines.push(`• Réussite récente : <b>${doneSlots}/${scheduledSlots}</b> (${rate}%)`);
+            hLines.push(`<code>${renderBotGaugeBar(rate)}</code> <b>${rate}%</b> <i>(${doneSlots}/${scheduledSlots})</i>`);
             const best = streakRanking.filter((s) => s.streak > 0).slice(0, 3);
             if (best.length > 0) {
-                hLines.push(`• Meilleures séries : ${best.map((b) => `<b>${escapeHtml(b.name)}</b> (${b.streak} j)`).join(', ')}`);
+                hLines.push(`▪ Séries : ${best.map((b) => `<b>${escapeHtml(b.name)}</b> (${b.streak} j)`).join(' · ')}`);
             }
         }
-        blocks.push(hLines.join('\n'));
+        blocks.push(tgCard('HABITUDES', hLines));
     }
 
     if (cfg.sections.todos) {
@@ -1783,14 +1806,14 @@ const buildWeeklyReviewHtml = (params: {
         const nextWeek = activeTodos.filter((t) => t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) && String(t.deadline).slice(0, 10) >= todayISO && String(t.deadline).slice(0, 10) <= nextWeekEndISO);
         const highPri = activeTodos.filter((t) => t.priority === 'high');
 
-        const tLines = [`<b>TÂCHES & PRIORITÉS (${activeTodos.length} en cours)</b>`];
-        tLines.push(`• Retards : <b>${overdue.length}</b> · À boucler cette semaine : <b>${nextWeek.length}</b>`);
+        const tLines: string[] = [];
+        tLines.push(`▪ Retards : <b>${overdue.length}</b> · À boucler (7 j) : <b>${nextWeek.length}</b>`);
         const focus = [...overdue, ...highPri.filter((h) => !overdue.includes(h)), ...nextWeek.filter((n) => !overdue.includes(n) && !highPri.includes(n))].slice(0, 4);
         for (const t of focus) {
-            const dl = t.deadline ? ` (${toShortDateFr(String(t.deadline).slice(0, 10))})` : '';
-            tLines.push(`• ${escapeHtml(t.text || 'Tâche')}${escapeHtml(dl)}`);
+            const dl = t.deadline ? ` <i>(${toShortDateFr(String(t.deadline).slice(0, 10))})</i>` : '';
+            tLines.push(`▸ ${escapeHtml(t.text || 'Tâche')}${dl}`);
         }
-        blocks.push(tLines.join('\n'));
+        blocks.push(tgCard(`TO-DO (${activeTodos.length} actives)`, tLines));
     }
 
     if (cfg.sections.projects) {
@@ -1808,14 +1831,17 @@ const buildWeeklyReviewHtml = (params: {
                 if (step.dueDate <= nextWeekEndISO) upcomingDeadlines.push(`${p.title || 'Projet'} › ${step.title} (${toShortDateFr(step.dueDate)})`);
             }
         }
-        const pLines = [`<b>PROJETS ACTIFS (${activeProjects.length})</b>`];
+        const pLines: string[] = [];
         if (activeProjects.length === 0) {
-            pLines.push('• Aucun projet actif.');
+            pLines.push('— Aucun projet actif');
         } else {
-            for (const p of activeProjects.slice(0, 4)) pLines.push(`• <b>${escapeHtml(p.title || 'Projet')}</b> — <b>${Number(p.progress) || 0}%</b>`);
-            if (upcomingDeadlines.length > 0) pLines.push(`• Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
+            for (const p of activeProjects.slice(0, 4)) {
+                const prog = Number(p.progress) || 0;
+                pLines.push(`▸ <b>${escapeHtml(p.title || 'Projet')}</b>\n  <code>${renderBotGaugeBar(prog, 8)}</code> <b>${prog}%</b>`);
+            }
+            if (upcomingDeadlines.length > 0) pLines.push(`▪ Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
         }
-        blocks.push(pLines.join('\n'));
+        blocks.push(tgCard(`PROJETS ACTIFS (${activeProjects.length})`, pLines));
     }
 
     if (cfg.sections.nextWeek) {
@@ -1842,16 +1868,14 @@ const buildWeeklyReviewHtml = (params: {
             nextEvs.push({ ms: sDt.getTime(), dateLabel: toShortDateFr(sLoc.dateISO), timeLabel: ev.is_all_day ? 'Journée' : sLoc.timeStr, title: String(ev.title || 'Événement') });
         }
         nextEvs.sort((a, b) => a.ms - b.ms);
-        const eLines = [`<b>SEMAINE À VENIR (${nextEvs.length} RDV)</b>`];
-        if (nextEvs.length === 0) eLines.push('• Aucun événement planifié sur les 7 prochains jours.');
-        else for (const ev of nextEvs.slice(0, 6)) eLines.push(`• <b>${escapeHtml(ev.dateLabel)} ${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
-        blocks.push(eLines.join('\n'));
+        const eLines: string[] = [];
+        if (nextEvs.length === 0) eLines.push('— Aucun événement sur les 7 prochains jours');
+        else for (const ev of nextEvs.slice(0, 6)) eLines.push(`▸ <b>${escapeHtml(ev.dateLabel)} ${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
+        blocks.push(tgCard(`SEMAINE À VENIR (${nextEvs.length} RDV)`, eLines));
     }
 
-    if (blocks.length === 1) blocks.push('• Aucune section activée dans Paramètres → Bilan Hebdomadaire.');
-    let message = blocks.join('\n\n');
-    if (message.length > 3950) message = `${message.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
-    return message;
+    if (blocks.length === 1) blocks.push(tgCard('', ['Aucune section activée dans Paramètres → Bilan Hebdomadaire.']));
+    return joinTelegramBlocks(blocks);
 };
 
 async function sendTelegramMessage(
@@ -2631,23 +2655,23 @@ Deno.serve(async (req: Request) => {
         const tomorrowISO = addDaysISO(todayISO, 1);
 
         const DEFAULT_MENU_INTRO =
-            '<b>Salut ! Je gère ton espace Thuban OS.</b>\n\n' +
-            'Choisis une action ci-dessous ou écris-moi normalement :\n\n' +
-            '• <i>14,50 mcdo</i> — ou <i>j’ai payé 30€ d’essence</i>\n' +
-            '• <i>faut que j’appelle Marc demain urgent</i>\n' +
-            '• <i>valide le sport</i> — ou <i>mes habitudes</i>\n' +
-            '• <i>j’ai combien sur mes comptes ?</i> — ou <i>mon planning</i>';
+            '<b>THUBAN OS · ASSISTANT</b>\n' +
+            tgCard('RACCOURCIS DIRECTS', [
+                '▪ <i>15€ tacos</i> · <i>revenu 1200 client</i>',
+                '▪ <i>valide le sport</i> · <i>faut que j’appelle Marc</i>',
+                '▪ <i>mon planning</i> · <i>mes comptes</i> · <i>plafonds</i>',
+            ]);
 
         const pickGreetingIntro = (userGreeting: string): string => {
             const g = normalizeSearch(userGreeting);
             if (g.includes('bonsoir') || g.includes('bsr')) {
-                return '<b>Bonsoir !</b> Comment ça va ?\n\nDis-moi ce que tu veux noter, vérifier ou valider ce soir :';
+                return `<b>BONSOIR · THUBAN OS</b>\n${tgCard('EN DIRECT', ['Dis-moi ce que tu veux noter, valider ou consulter :'])}`;
             }
             if (g.includes('ca va') || g.includes('comment tu vas') || g.includes('cv')) {
-                return '<b>Ça va nickel, merci !</b> Toujours prêt à t’aider.\n\nQu’est-ce qu’on enregistre ou qu’est-ce qu’on coche maintenant ?';
+                return `<b>THUBAN OS · PRÊT</b>\n${tgCard('EN DIRECT', ['Nickel, prêt à enregistrer ou vérifier tes modules :'])}`;
             }
             if (g.includes('t es la') || g.includes('tu es la')) {
-                return '<b>Oui, je suis là !</b> Dis-moi ce dont tu as besoin :';
+                return `<b>THUBAN OS · EN LIGNE</b>\n${tgCard('EN DIRECT', ['Présent. Choisis une action ou écris directement :'])}`;
             }
             return DEFAULT_MENU_INTRO;
         };
@@ -2660,28 +2684,29 @@ Deno.serve(async (req: Request) => {
         const sendHelp = async (editCurrent = false) => {
             await saveSession(null, null, {});
             await reply(
-                '<b>Ce que je sais faire pour toi</b>\n\n' +
-                '<b>1. Capturer en langage naturel</b>\n' +
-                '• Dépense : <i>15€ tacos</i>, <i>j’ai payé 42,50 carrefour</i>\n' +
-                '• Revenu : <i>revenu 1200 client</i>, <i>reçu 200€ remboursement</i>\n' +
-                '• Tâche To-Do : <i>faut que j’appelle Paul demain urgent</i>\n' +
-                '• Événement : <i>rdv dentiste vendredi 14h30</i>\n' +
-                '• Note : <i>note Idée : lancer l’app mobile</i>\n\n' +
-                '<b>2. Agir en direct</b>\n' +
-                '• <i>valide le sport</i> / <i>j’ai fait lecture</i> / <i>décoche sport</i>\n' +
-                '• <i>fini la tâche appeler Paul</i>\n\n' +
-                '<b>3. Consulter tes données</b>\n' +
-                '• <i>j’ai combien sur mes comptes ?</i> / <i>mes plafonds</i>\n' +
-                '• <i>mon planning demain</i> / <i>mes tâches</i> / <i>mes habitudes</i>\n' +
-                '• <i>mes projets</i> / <i>briefing</i> / <i>bilan hebdo</i>',
+                joinTelegramBlocks([
+                    '<b>THUBAN OS · GUIDE RAPIDE</b>',
+                    tgCard('SAISIE NATURELLE', [
+                        '▸ Dépense : <i>15€ tacos</i> · <i>payé 42,50 carrefour</i>',
+                        '▸ Revenu : <i>revenu 1200 client</i>',
+                        '▸ Tâche : <i>faut que j’appelle Paul demain urgent</i>',
+                        '▸ Agenda : <i>rdv dentiste vendredi 14h30</i>',
+                        '▸ Note : <i>note Idée : lancer l’app mobile</i>',
+                    ]),
+                    tgCard('ACTIONS & CONSULTATION', [
+                        '▸ Cocher : <i>valide le sport</i> · <i>fini tâche Paul</i>',
+                        '▸ Finances : <i>mes comptes</i> · <i>mes plafonds</i>',
+                        '▸ Suivi : <i>mon planning</i> · <i>mes projets</i> · <i>briefing</i>',
+                    ]),
+                ]),
                 {
                     inline_keyboard: [
                         [
-                            { text: 'Habitudes du jour', callback_data: 'q:hab' },
-                            { text: 'Plafonds catégories', callback_data: 'q:ceil' },
+                            { text: 'Habitudes', callback_data: 'q:hab' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
                         ],
                         [
-                            { text: 'Comptes & Solde', callback_data: 'q:bal' },
+                            { text: 'Comptes', callback_data: 'q:bal' },
                             { text: 'Bilan Hebdo', callback_data: 'q:week' },
                         ],
                         [
@@ -2815,15 +2840,15 @@ Deno.serve(async (req: Request) => {
             const snaps = await fetchUserHabitsSnapshot(todayISO);
             const active = snaps.filter((s) => s.isActiveDay);
 
+            const noteBlock = headerNote ? (headerNote.includes('<') ? headerNote : `<b>${headerNote}</b>`) : '';
             if (active.length === 0) {
                 await reply(
-                    `<b>Tes habitudes — ${escapeHtml(formatFrDayHeader(todayISO))}</b>\n\n` +
-                    'Tu n’as aucune habitude active configurée pour aujourd’hui.',
-                    {
-                        inline_keyboard: [
-                            [{ text: 'Menu principal', callback_data: 'm:menu' }],
-                        ],
-                    },
+                    joinTelegramBlocks([
+                        noteBlock,
+                        `<b>HABITUDES · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`,
+                        tgCard('', ['Aucune habitude active prévue aujourd’hui.']),
+                    ]),
+                    { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
                     preferEdit
                 );
                 return;
@@ -2834,40 +2859,35 @@ Deno.serve(async (req: Request) => {
             const completed = active.filter((s) => s.doneToday);
             const totalPending = duePending.length + catchups.length;
             const totalTarget = totalPending + completed.length;
+            const pct = totalTarget > 0 ? Math.round((completed.length / totalTarget) * 100) : 100;
 
             const parts: string[] = [];
-            if (headerNote) parts.push(headerNote);
+            if (noteBlock) parts.push(noteBlock);
             parts.push(
-                `<b>Habitudes — ${escapeHtml(formatFrDayHeader(todayISO))}</b>\n` +
-                `Progression du jour : <b>${completed.length}/${totalTarget}</b>`
+                `<b>HABITUDES · ${escapeHtml(formatFrDayHeader(todayISO))}</b>\n` +
+                `<code>${renderBotGaugeBar(pct)}</code> <b>${completed.length}/${totalTarget}</b> · <i>${pct}%</i>`
             );
 
             if (duePending.length > 0) {
-                const l = [`<b>À faire aujourd’hui (${duePending.length})</b>`];
-                for (const s of duePending.slice(0, 8)) {
-                    l.push(`• ${escapeHtml(s.name)}${s.streak > 0 ? ` — série : <b>${s.streak} j</b>` : ''}`);
-                }
-                parts.push(l.join('\n'));
+                parts.push(tgCard(
+                    `À FAIRE (${duePending.length})`,
+                    duePending.slice(0, 8).map((s) => `▸ <b>${escapeHtml(s.name)}</b>${s.streak > 0 ? ` · série <b>${s.streak} j</b>` : ''}`)
+                ));
             }
 
             if (catchups.length > 0) {
-                const l = [`<b>Rattrapage disponible (${catchups.length})</b>`];
-                for (const s of catchups.slice(0, 6)) {
-                    l.push(`• ${escapeHtml(s.name)}${s.isLastCycleDay ? ' — <i>dernier jour du cycle !</i>' : ` — cycle ${s.cycleDays} j`}`);
-                }
-                parts.push(l.join('\n'));
+                parts.push(tgCard(
+                    `RATTRAPAGE (${catchups.length})`,
+                    catchups.slice(0, 6).map((s) => `▸ <b>${escapeHtml(s.name)}</b>${s.isLastCycleDay ? ' · <b>dernier jour</b>' : ` · cycle ${s.cycleDays} j`}`)
+                ));
             }
 
             if (completed.length > 0) {
-                const l = [`<b>Déjà validées (${completed.length})</b>`];
-                for (const s of completed.slice(0, 8)) {
-                    l.push(`✓ <b>${escapeHtml(s.name)}</b>${s.streak > 0 ? ` — série : ${s.streak} j` : ''}`);
-                }
-                parts.push(l.join('\n'));
-            }
-
-            if (totalPending === 0 && completed.length > 0) {
-                parts.push('Toutes tes habitudes du jour sont bouclées, bien joué !');
+                parts.push(tgCard(
+                    `VALIDÉES (${completed.length})`,
+                    completed.slice(0, 8).map((s) => `✓ <b>${escapeHtml(s.name)}</b>${s.streak > 0 ? ` · série <b>${s.streak} j</b>` : ''}`),
+                    completed.length > 4 && totalPending > 0
+                ));
             }
 
             const rows: Array<Array<{ text: string; callback_data: string }>> = [];
@@ -2892,7 +2912,7 @@ Deno.serve(async (req: Request) => {
             }
             rows.push([{ text: 'Menu principal', callback_data: 'm:menu' }]);
 
-            await reply(parts.join('\n\n'), { inline_keyboard: rows }, preferEdit);
+            await reply(joinTelegramBlocks(parts), { inline_keyboard: rows }, preferEdit);
         };
 
         const setHabitLoggedState = async (habitId: number | string, dateISO: string, shouldBeDone: boolean) => {
@@ -2930,29 +2950,32 @@ Deno.serve(async (req: Request) => {
             const balances = await getAccessibleAccountBalances();
             if (balances.length === 0) {
                 await reply(
-                    '<b>Tes comptes</b>\n\nAucun compte bancaire configuré pour le moment dans Budget & Finance.',
+                    joinTelegramBlocks([
+                        `<b>COMPTES · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`,
+                        tgCard('', ['Aucun compte configuré dans Budget &amp; Finance.']),
+                    ]),
                     { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
                     preferEdit
                 );
                 return;
             }
             const total = Math.round(balances.reduce((acc, b) => acc + b.balance, 0) * 100) / 100;
-            const lines = [`<b>État de tes comptes — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
-            lines.push(`Total cumulé : <b>${escapeHtml(formatEuroSigned(total))}</b>`);
-
             const accLines: string[] = [];
             for (const b of balances) {
                 let extra = '';
                 if (b.safety > 0) {
                     extra = b.headroom >= 0
-                        ? ` <i>(marge +${escapeHtml(formatEuroSigned(b.headroom)).replace(/^\+/, '')})</i>`
-                        : ` <i>(sous seuil de ${escapeHtml(formatEuroSigned(b.headroom))})</i>`;
+                        ? ` · <i>marge +${escapeHtml(formatEuroSigned(b.headroom)).replace(/^\+/, '')}</i>`
+                        : ` · <b>sous seuil (${escapeHtml(formatEuroSigned(b.headroom))})</b>`;
                 }
-                accLines.push(`• <b>${escapeHtml(b.name)}</b> : <b>${escapeHtml(formatEuroSigned(b.balance))}</b>${extra}`);
+                accLines.push(`▸ <b>${escapeHtml(b.name)}</b> : <b>${escapeHtml(formatEuroSigned(b.balance))}</b>${extra}`);
             }
 
             await reply(
-                `${lines.join('\n\n')}\n\n${accLines.join('\n')}`,
+                joinTelegramBlocks([
+                    `<b>COMPTES · ${escapeHtml(formatFrDayHeader(todayISO))}</b>\nTotal · <b>${escapeHtml(formatEuroSigned(total))}</b>`,
+                    tgCard(`SOLDE PAR COMPTE (${balances.length})`, accLines),
+                ]),
                 {
                     inline_keyboard: [
                         [
@@ -2960,8 +2983,9 @@ Deno.serve(async (req: Request) => {
                             { text: '+ Revenu', callback_data: 'm:inc' },
                         ],
                         [
-                            { text: 'Briefing complet', callback_data: 'm:brief' },
-                            { text: 'Menu principal', callback_data: 'm:menu' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
+                            { text: 'Briefing', callback_data: 'm:brief' },
+                            { text: 'Menu', callback_data: 'm:menu' },
                         ],
                     ],
                 },
@@ -3008,7 +3032,7 @@ Deno.serve(async (req: Request) => {
                     title: String(ev.title || 'Événement'),
                     isAllDay: Boolean(ev.is_all_day),
                     startMs: sDt.getTime(),
-                    timeLabel: ev.is_all_day ? 'Journée' : (eLoc ? `${sLoc.timeStr} – ${eLoc.timeStr}` : sLoc.timeStr),
+                    timeLabel: ev.is_all_day ? 'Journée' : (eLoc ? `${sLoc.timeStr}–${eLoc.timeStr}` : sLoc.timeStr),
                 });
             }
             dayEvents.sort((a, b) => (a.isAllDay !== b.isAllDay ? (a.isAllDay ? -1 : 1) : a.startMs - b.startMs));
@@ -3016,31 +3040,33 @@ Deno.serve(async (req: Request) => {
             const dayTodos = todos.filter((t: any) => t.dueISO === targetDateISO);
             const dayTag = targetDateISO === todayISO ? 'Aujourd’hui' : (targetDateISO === tomorrowISO ? 'Demain' : formatFrDayHeader(targetDateISO));
 
-            const blocks = [`<b>Planning — ${escapeHtml(dayTag)} (${escapeHtml(formatFrDayHeader(targetDateISO))})</b>`];
+            const blocks = [`<b>PLANNING · ${escapeHtml(dayTag)}</b> · <i>${escapeHtml(toShortDateFr(targetDateISO))}</i>`];
             if (dayEvents.length === 0) {
-                blocks.push('<b>Agenda</b>\n• Rien de bloqué sur ton agenda');
+                blocks.push(tgCard('AGENDA (0)', ['— Libre']));
             } else {
-                const l = [`<b>Agenda (${dayEvents.length})</b>`];
-                for (const ev of dayEvents.slice(0, 10)) l.push(`• <b>${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
-                blocks.push(l.join('\n'));
+                blocks.push(tgCard(
+                    `AGENDA (${dayEvents.length})`,
+                    dayEvents.slice(0, 10).map((ev) => `▸ <b>${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`)
+                ));
             }
             if (dayTodos.length > 0) {
-                const l = [`<b>Tâches prévues (${dayTodos.length})</b>`];
-                for (const t of dayTodos.slice(0, 8)) l.push(`• ${escapeHtml(t.text)} <i>(${escapeHtml(t.listName)})</i>`);
-                blocks.push(l.join('\n'));
+                blocks.push(tgCard(
+                    `TÂCHES (${dayTodos.length})`,
+                    dayTodos.slice(0, 8).map((t: any) => `▪ ${escapeHtml(t.text)} <i>(${escapeHtml(t.listName)})</i>`)
+                ));
             }
 
             await reply(
-                blocks.join('\n\n'),
+                joinTelegramBlocks(blocks),
                 {
                     inline_keyboard: [
                         [
                             { text: '+ Événement', callback_data: 'm:ev' },
-                            { text: '+ Tâche To-Do', callback_data: 'm:todo' },
+                            { text: '+ Tâche', callback_data: 'm:todo' },
                         ],
                         [
-                            { text: 'Briefing complet', callback_data: 'm:brief' },
-                            { text: 'Menu principal', callback_data: 'm:menu' },
+                            { text: 'Briefing', callback_data: 'm:brief' },
+                            { text: 'Menu', callback_data: 'm:menu' },
                         ],
                     ],
                 },
@@ -3051,9 +3077,14 @@ Deno.serve(async (req: Request) => {
         const runTodosQuery = async (preferEdit = false, headerNote = '') => {
             await saveSession(null, null, {});
             const todos = await fetchAccessibleTodoItems();
+            const noteBlock = headerNote ? (headerNote.includes('<') ? headerNote : `<b>${headerNote}</b>`) : '';
             if (todos.length === 0) {
                 await reply(
-                    `${headerNote ? `${headerNote}\n\n` : ''}<b>Tes tâches To-Do</b>\n\nTout est propre : aucune tâche en attente.`,
+                    joinTelegramBlocks([
+                        noteBlock,
+                        '<b>TÂCHES TO-DO</b>',
+                        tgCard('', ['✓ Aucune tâche en attente.']),
+                    ]),
                     {
                         inline_keyboard: [
                             [{ text: '+ Nouvelle tâche', callback_data: 'm:todo' }],
@@ -3075,33 +3106,32 @@ Deno.serve(async (req: Request) => {
             });
 
             const blocks: string[] = [];
-            if (headerNote) blocks.push(headerNote);
-            blocks.push(`<b>Tes tâches en cours (${todos.length})</b>`);
+            if (noteBlock) blocks.push(noteBlock);
 
             const lines: string[] = [];
             for (const t of todos.slice(0, 10)) {
                 const badges: string[] = [];
-                if (t.dueISO && t.dueISO < todayISO) badges.push(`en retard : ${t.dueISO}`);
-                else if (t.dueISO === todayISO) badges.push('aujourd’hui');
-                else if (t.dueISO) badges.push(t.dueISO);
-                if (t.priority === 'high') badges.push('urgent');
-                const meta = badges.length > 0 ? ` — <i>${escapeHtml(badges.join(' · '))}</i>` : '';
-                lines.push(`• <b>${escapeHtml(t.text)}</b>${meta}`);
+                if (t.dueISO && t.dueISO < todayISO) badges.push(`Retard ${toShortDateFr(t.dueISO)}`);
+                else if (t.dueISO === todayISO) badges.push('Auj.');
+                else if (t.dueISO) badges.push(toShortDateFr(t.dueISO));
+                if (t.priority === 'high') badges.push('Urgent');
+                const prefix = t.dueISO && t.dueISO < todayISO ? '!' : '▸';
+                const meta = badges.length > 0 ? ` · <i>${escapeHtml(badges.join(' · '))}</i>` : '';
+                lines.push(`${prefix} <b>${escapeHtml(t.text)}</b>${meta}`);
             }
-            if (todos.length > 10) lines.push(`<i>+ ${todos.length - 10} autre(s) tâche(s)</i>`);
-            blocks.push(lines.join('\n'));
-            blocks.push('Appuie sur une tâche ci-dessous pour la marquer terminée :');
+            if (todos.length > 10) lines.push(`<i>+ ${todos.length - 10} autre(s)</i>`);
+            blocks.push(tgCard(`TÂCHES EN COURS (${todos.length})`, lines));
 
             const rows: Array<Array<{ text: string; callback_data: string }>> = [];
             for (const t of todos.slice(0, 6)) {
                 rows.push([{ text: `✓ ${String(t.text || 'Tâche').slice(0, 32)}`, callback_data: `td:done:${t.id}` }]);
             }
             rows.push([
-                { text: '+ Nouvelle tâche', callback_data: 'm:todo' },
-                { text: 'Menu principal', callback_data: 'm:menu' },
+                { text: '+ Tâche', callback_data: 'm:todo' },
+                { text: 'Menu', callback_data: 'm:menu' },
             ]);
 
-            await reply(blocks.join('\n\n'), { inline_keyboard: rows }, preferEdit);
+            await reply(joinTelegramBlocks(blocks), { inline_keyboard: rows }, preferEdit);
         };
 
         const runProjectsQuery = async (preferEdit = false) => {
@@ -3124,27 +3154,27 @@ Deno.serve(async (req: Request) => {
 
             if (activeProjects.length === 0) {
                 await reply(
-                    '<b>Tes projets</b>\n\nAucun projet actif pour le moment.',
+                    joinTelegramBlocks(['<b>PROJETS</b>', tgCard('', ['Aucun projet actif pour le moment.'])]),
                     { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
                     preferEdit
                 );
                 return;
             }
 
-            const lines = [`<b>Tes projets actifs (${activeProjects.length})</b>`];
             const itemLines: string[] = [];
             for (const p of activeProjects.slice(0, 8)) {
                 const prog = Number(p.progress) || 0;
-                const dl = p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline)) ? ` · échéance ${String(p.deadline).slice(0, 10)}` : '';
-                itemLines.push(`• <b>${escapeHtml(p.title || 'Projet')}</b> — <b>${prog}%</b>${escapeHtml(dl)}`);
+                const dl = p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline)) ? ` · <i>${toShortDateFr(String(p.deadline).slice(0, 10))}</i>` : '';
+                itemLines.push(`▸ <b>${escapeHtml(p.title || 'Projet')}</b>${dl}\n  <code>${renderBotGaugeBar(prog, 8)}</code> <b>${prog}%</b>`);
             }
-            lines.push(itemLines.join('\n'));
+            if (activeProjects.length > 8) itemLines.push(`<i>+ ${activeProjects.length - 8} autre(s)</i>`);
+
             await reply(
-                lines.join('\n\n'),
+                joinTelegramBlocks([tgCard(`PROJETS ACTIFS (${activeProjects.length})`, itemLines)]),
                 {
                     inline_keyboard: [
                         [
-                            { text: 'Briefing complet', callback_data: 'm:brief' },
+                            { text: 'Briefing', callback_data: 'm:brief' },
                             { text: 'Menu principal', callback_data: 'm:menu' },
                         ],
                     ],
@@ -3304,9 +3334,11 @@ Deno.serve(async (req: Request) => {
                 const newStreak = updatedOne?.streak || (hSnap.streak + 1);
                 const remainingCount = updatedSnaps.filter((x) => x.isActiveDay && !x.doneToday && (x.status === 'due' || x.status === 'catchup')).length;
                 await reply(
-                    `✓ C’est validé pour <b>${escapeHtml(hSnap.name)}</b> !\n\n` +
-                    `Série actuelle : <b>${newStreak} jour(s)</b>\n` +
-                    (remainingCount > 0 ? `Il te reste <b>${remainingCount}</b> habitude(s) aujourd’hui.` : 'Toutes tes habitudes du jour sont validées !'),
+                    `✓ <b>${escapeHtml(hSnap.name)}</b> validée\n` +
+                    tgCard('', [
+                        `Série · <b>${newStreak} j</b>`,
+                        remainingCount > 0 ? `Reste <b>${remainingCount}</b> habitude(s) aujourd’hui` : '✓ Objectifs du jour complétés',
+                    ]),
                     {
                         inline_keyboard: [
                             [
@@ -3343,7 +3375,7 @@ Deno.serve(async (req: Request) => {
                     return;
                 }
                 await reply(
-                    `✓ Tâche terminée : <b>${escapeHtml(res.text)}</b> !`,
+                    `✓ <b>Tâche terminée</b>\n${tgCard('', [`<b>${escapeHtml(res.text)}</b>`])}`,
                     {
                         inline_keyboard: [
                             [
@@ -3394,12 +3426,15 @@ Deno.serve(async (req: Request) => {
             if (navRow.length > 0) rows.push(navRow);
             rows.push([{ text: 'Annuler', callback_data: 'm:cancel' }]);
 
-            const lbl = flowType === 'income' ? 'Revenu' : 'Dépense';
+            const lbl = flowType === 'income' ? 'REVENU' : 'DÉPENSE';
             await saveSession(flowType, 'category', { ...draft, catPage: safePage });
             await reply(
-                `<b>${lbl} · ${escapeHtml(formatEuroSigned(draft.amount))}</b> — ${escapeHtml(draft.description)}\n\n` +
-                `Compte : <b>${escapeHtml(draft.accountName)}</b>\n\n` +
-                'Dans quelle <b>catégorie</b> tu veux le ranger ? <i>(Tu peux aussi écrire un mot pour filtrer.)</i>',
+                `<b>${lbl} · ${escapeHtml(formatEuroSigned(draft.amount))}</b>\n` +
+                tgCard('', [
+                    `Libellé · <b>${escapeHtml(draft.description)}</b>`,
+                    `Compte · <b>${escapeHtml(draft.accountName)}</b>`,
+                ]) +
+                '\nChoisis une catégorie <i>(ou écris un mot-clé)</i> :',
                 { inline_keyboard: rows },
                 preferEdit
             );
@@ -3409,9 +3444,9 @@ Deno.serve(async (req: Request) => {
             const d = { ...draftInput };
             if (!d.amount || Number(d.amount) <= 0) {
                 await saveSession(flowType, 'amount', d);
-                const lbl = flowType === 'income' ? 'revenu' : 'dépense';
+                const lbl = flowType === 'income' ? 'NOUVEAU REVENU' : 'NOUVELLE DÉPENSE';
                 await reply(
-                    `<b>Nouveau ${lbl}</b>\n\nCombien tu veux noter ? <i>(Exemple : <code>24,50</code>)</i>`,
+                    `<b>${lbl}</b>\n${tgCard('', ['Montant ? <i>(ex : <code>24,50</code>)</i>'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3420,7 +3455,7 @@ Deno.serve(async (req: Request) => {
             if (!d.description) {
                 await saveSession(flowType, 'desc', d);
                 await reply(
-                    `C’est noté pour <b>${escapeHtml(formatEuroSigned(d.amount))}</b>.\n\nC’était pour quoi exactement ? <i>(Ex : Carrefour, Essence, Client...)</i>`,
+                    `<b>${escapeHtml(formatEuroSigned(d.amount))}</b>\n${tgCard('', ['Libellé ? <i>(ex : Carrefour, Essence, Client)</i>'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3438,7 +3473,7 @@ Deno.serve(async (req: Request) => {
                 if (accs.length === 0) {
                     await saveSession(null, null, {});
                     await reply(
-                        'Tu n’as pas encore de compte dans <b>Budget & Finance</b>.\n\nCrée d’abord un compte sur le site pour y enregistrer tes opérations.',
+                        tgCard('AUCUN COMPTE', ['Crée un compte dans <b>Budget &amp; Finance</b> sur le site avant d’ajouter une opération.']),
                         BOT_MAIN_MENU_MARKUP,
                         preferEdit
                     );
@@ -3454,7 +3489,7 @@ Deno.serve(async (req: Request) => {
                     const rows = accOptions.map((a, idx) => [{ text: a.name, callback_data: `acc:${idx}` }]);
                     rows.push([{ text: 'Annuler', callback_data: 'm:cancel' }]);
                     await reply(
-                        `<b>${escapeHtml(formatEuroSigned(d.amount))}</b> — ${escapeHtml(d.description)}\n\nSur quel <b>compte</b> tu veux enregistrer ça ?`,
+                        `<b>${escapeHtml(formatEuroSigned(d.amount))}</b> · ${escapeHtml(d.description)}\nSur quel compte ?`,
                         { inline_keyboard: rows },
                         preferEdit
                     );
@@ -3469,16 +3504,18 @@ Deno.serve(async (req: Request) => {
                 return;
             }
             await saveSession(flowType, 'confirm', d);
-            const lbl = flowType === 'income' ? 'Revenu' : 'Dépense';
+            const lbl = flowType === 'income' ? 'REVENU' : 'DÉPENSE';
             await reply(
-                `<b>On valide ce ${lbl} ?</b>\n\n` +
-                `• Montant : <b>${escapeHtml(formatEuroSigned(flowType === 'expense' ? -Math.abs(d.amount) : d.amount))}</b>\n` +
-                `• Libellé : <b>${escapeHtml(d.description)}</b>\n` +
-                `• Compte : <b>${escapeHtml(d.accountName)}</b>\n` +
-                `• Catégorie : <b>${escapeHtml(d.category)}</b>`,
+                `<b>CONFIRMER ${lbl}</b>\n` +
+                tgCard('', [
+                    `Montant · <b>${escapeHtml(formatEuroSigned(flowType === 'expense' ? -Math.abs(d.amount) : d.amount))}</b>`,
+                    `Libellé · <b>${escapeHtml(d.description)}</b>`,
+                    `Compte · <b>${escapeHtml(d.accountName)}</b>`,
+                    `Catégorie · <b>${escapeHtml(d.category)}</b>`,
+                ]),
                 {
                     inline_keyboard: [
-                        [{ text: '✓ Oui, enregistrer', callback_data: 'ok:save' }],
+                        [{ text: '✓ Enregistrer', callback_data: 'ok:save' }],
                         [{ text: 'Annuler', callback_data: 'm:cancel' }],
                     ],
                 },
@@ -3491,7 +3528,7 @@ Deno.serve(async (req: Request) => {
             if (!d.text) {
                 await saveSession('todo', 'text', d);
                 await reply(
-                    '<b>Nouvelle tâche To-Do</b>\n\nQu’est-ce que tu dois faire ?',
+                    `<b>NOUVELLE TÂCHE</b>\n${tgCard('', ['Quel est l’intitulé de la tâche ?'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3522,7 +3559,7 @@ Deno.serve(async (req: Request) => {
                     const rows = d.listOptions.map((l: any, idx: number) => [{ text: l.name, callback_data: `lst:${idx}` }]);
                     rows.push([{ text: 'Annuler', callback_data: 'm:cancel' }]);
                     await reply(
-                        `<b>Tâche :</b> ${escapeHtml(d.text)}\n\nDans quelle <b>liste</b> tu veux la mettre ?`,
+                        `<b>${escapeHtml(d.text)}</b>\nDans quelle liste ?`,
                         { inline_keyboard: rows },
                         preferEdit
                     );
@@ -3532,7 +3569,7 @@ Deno.serve(async (req: Request) => {
             if (!d.priority) {
                 await saveSession('todo', 'priority', d);
                 await reply(
-                    `<b>Tâche :</b> ${escapeHtml(d.text)}\nListe : <b>${escapeHtml(d.listName)}</b>\n\nC’est urgent comment ?`,
+                    `<b>${escapeHtml(d.text)}</b> · <i>${escapeHtml(d.listName)}</i>\nPriorité ?`,
                     {
                         inline_keyboard: [
                             [
@@ -3550,7 +3587,7 @@ Deno.serve(async (req: Request) => {
             if (d.deadline === undefined) {
                 await saveSession('todo', 'deadline', d);
                 await reply(
-                    `<b>Tâche :</b> ${escapeHtml(d.text)}\n\nPour quand faut que ce soit fait ? <i>(Boutons ou écris <code>vendredi</code> / <code>28/12</code>)</i>`,
+                    `<b>${escapeHtml(d.text)}</b>\nÉchéance ? <i>(ou écris <code>vendredi</code> / <code>28/12</code>)</i>`,
                     {
                         inline_keyboard: [
                             [
@@ -3568,14 +3605,16 @@ Deno.serve(async (req: Request) => {
             await saveSession('todo', 'confirm', d);
             const priLabel = d.priority === 'high' ? 'Haute' : (d.priority === 'low' ? 'Basse' : 'Moyenne');
             await reply(
-                `<b>J’ajoute cette tâche ?</b>\n\n` +
-                `• Intitulé : <b>${escapeHtml(d.text)}</b>\n` +
-                `• Liste : <b>${escapeHtml(d.listName)}</b>\n` +
-                `• Priorité : <b>${priLabel}</b>\n` +
-                `• Échéance : <b>${escapeHtml(d.deadline || 'Aucune')}</b>`,
+                '<b>CONFIRMER TÂCHE</b>\n' +
+                tgCard('', [
+                    `Intitulé · <b>${escapeHtml(d.text)}</b>`,
+                    `Liste · <b>${escapeHtml(d.listName)}</b>`,
+                    `Priorité · <b>${priLabel}</b>`,
+                    `Échéance · <b>${escapeHtml(d.deadline || 'Aucune')}</b>`,
+                ]),
                 {
                     inline_keyboard: [
-                        [{ text: '✓ Oui, ajouter la tâche', callback_data: 'ok:save' }],
+                        [{ text: '✓ Ajouter la tâche', callback_data: 'ok:save' }],
                         [{ text: 'Annuler', callback_data: 'm:cancel' }],
                     ],
                 },
@@ -3588,7 +3627,7 @@ Deno.serve(async (req: Request) => {
             if (!d.title) {
                 await saveSession('note', 'title', d);
                 await reply(
-                    '<b>Nouvelle Note</b>\n\nQuel titre tu veux lui donner ?',
+                    `<b>NOUVELLE NOTE</b>\n${tgCard('', ['Quel titre ?'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3598,7 +3637,7 @@ Deno.serve(async (req: Request) => {
                 if (d.allowEmptyContent !== true) {
                     await saveSession('note', 'content', d);
                     await reply(
-                        `<b>Note : ${escapeHtml(d.title)}</b>\n\nÉcris le texte à garder dedans :`,
+                        `<b>NOTE · ${escapeHtml(d.title)}</b>\nÉcris le contenu :`,
                         {
                             inline_keyboard: [
                                 [{ text: 'Laisser vide', callback_data: 'step:emptycontent' }],
@@ -3613,7 +3652,7 @@ Deno.serve(async (req: Request) => {
             if (!d.color) {
                 await saveSession('note', 'color', d);
                 await reply(
-                    `<b>Note : ${escapeHtml(d.title)}</b>\n\nQuelle couleur pour la carte ?`,
+                    `<b>NOTE · ${escapeHtml(d.title)}</b>\nCouleur de carte ?`,
                     {
                         inline_keyboard: [
                             [
@@ -3636,10 +3675,12 @@ Deno.serve(async (req: Request) => {
             await saveSession('note', 'confirm', d);
             const colorLbl = BOT_NOTE_COLORS.find((c) => c.id === d.color)?.label || 'Neutre';
             await reply(
-                `<b>J’enregistre cette note ?</b>\n\n` +
-                `• Titre : <b>${escapeHtml(d.title)}</b>\n` +
-                `• Couleur : <b>${colorLbl}</b>` +
-                (d.content ? `\n• Texte : ${escapeHtml(String(d.content).slice(0, 140))}` : ''),
+                '<b>CONFIRMER NOTE</b>\n' +
+                tgCard('', [
+                    `Titre · <b>${escapeHtml(d.title)}</b>`,
+                    `Couleur · <b>${colorLbl}</b>`,
+                    d.content ? `Texte · ${escapeHtml(String(d.content).slice(0, 140))}` : '',
+                ]),
                 {
                     inline_keyboard: [
                         [{ text: '✓ Enregistrer', callback_data: 'ok:save' }],
@@ -3656,7 +3697,7 @@ Deno.serve(async (req: Request) => {
             if (!d.title) {
                 await saveSession('event', 'title', d);
                 await reply(
-                    '<b>Nouvel Événement</b>\n\nC’est quoi l’intitulé du rendez-vous ou événement ?',
+                    `<b>NOUVEL ÉVÉNEMENT</b>\n${tgCard('', ['Quel est l’intitulé ?'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3665,7 +3706,7 @@ Deno.serve(async (req: Request) => {
             if (!d.dateISO) {
                 await saveSession('event', 'date', d);
                 await reply(
-                    `<b>${escapeHtml(d.title)}</b>\n\nC’est prévu pour quel jour ? <i>(Boutons ou écris <code>vendredi</code> / <code>28/12</code>)</i>`,
+                    `<b>${escapeHtml(d.title)}</b>\nQuel jour ? <i>(ou écris <code>vendredi</code> / <code>28/12</code>)</i>`,
                     {
                         inline_keyboard: [
                             [
@@ -3682,7 +3723,7 @@ Deno.serve(async (req: Request) => {
             if (!d.timeHHMM && d.isAllDay !== true) {
                 await saveSession('event', 'time', d);
                 await reply(
-                    `<b>${escapeHtml(d.title)}</b> · ${escapeHtml(d.dateISO)}\n\nÀ quelle heure ? <i>(Boutons ou écris ex : <code>14h30</code>)</i>`,
+                    `<b>${escapeHtml(d.title)}</b> · <i>${escapeHtml(d.dateISO)}</i>\nÀ quelle heure ? <i>(ex : <code>14h30</code>)</i>`,
                     {
                         inline_keyboard: [
                             [
@@ -3705,7 +3746,7 @@ Deno.serve(async (req: Request) => {
             if (d.isAllDay !== true && !d.durationMin) {
                 await saveSession('event', 'duration', d);
                 await reply(
-                    `<b>${escapeHtml(d.title)}</b> · ${escapeHtml(d.dateISO)} à <b>${escapeHtml(d.timeHHMM)}</b>\n\nÇa dure combien de temps ?`,
+                    `<b>${escapeHtml(d.title)}</b> · <i>${escapeHtml(d.dateISO)} ${escapeHtml(d.timeHHMM)}</i>\nDurée ?`,
                     {
                         inline_keyboard: [
                             [
@@ -3722,13 +3763,15 @@ Deno.serve(async (req: Request) => {
             }
             await saveSession('event', 'confirm', d);
             await reply(
-                `<b>J’ajoute à ton Agenda ?</b>\n\n` +
-                `• Titre : <b>${escapeHtml(d.title)}</b>\n` +
-                `• Date : <b>${escapeHtml(d.dateISO)}</b>\n` +
-                `• Horaire : <b>${d.isAllDay ? 'Journée entière' : `${escapeHtml(d.timeHHMM)} (${d.durationMin} min)`}</b>`,
+                '<b>CONFIRMER ÉVÉNEMENT</b>\n' +
+                tgCard('', [
+                    `Titre · <b>${escapeHtml(d.title)}</b>`,
+                    `Date · <b>${escapeHtml(d.dateISO)}</b>`,
+                    `Horaire · <b>${d.isAllDay ? 'Journée entière' : `${escapeHtml(d.timeHHMM)} (${d.durationMin} min)`}</b>`,
+                ]),
                 {
                     inline_keyboard: [
-                        [{ text: '✓ Oui, ajouter à l’Agenda', callback_data: 'ok:save' }],
+                        [{ text: '✓ Ajouter à l’Agenda', callback_data: 'ok:save' }],
                         [{ text: 'Annuler', callback_data: 'm:cancel' }],
                     ],
                 },
@@ -3801,11 +3844,14 @@ Deno.serve(async (req: Request) => {
                         }
                     }
 
-                    const lbl = curFlow === 'income' ? '✓ Revenu enregistré' : '✓ Dépense enregistrée';
+                    const lbl = curFlow === 'income' ? 'REVENU ENREGISTRÉ' : 'DÉPENSE ENREGISTRÉE';
+                    const cardLines = [
+                        `<b>${escapeHtml(formatEuroSigned(curFlow === 'expense' ? -row.amount : row.amount))}</b> · ${escapeHtml(row.description)}`,
+                        `Compte · <b>${escapeHtml(curDraft.accountName)}</b> · <i>${escapeHtml(row.category)}</i>`,
+                    ];
+                    if (ceilingNotice) cardLines.push(ceilingNotice.replace(/^\n+/, ''));
                     await reply(
-                        `<b>${lbl}</b>\n\n` +
-                        `${escapeHtml(formatEuroSigned(curFlow === 'expense' ? -row.amount : row.amount))} — ${escapeHtml(row.description)}\n` +
-                        `Compte : <b>${escapeHtml(curDraft.accountName)}</b> · ${escapeHtml(row.category)}${ceilingNotice}`,
+                        `<b>✓ ${lbl}</b>\n${tgCard('', cardLines)}`,
                         {
                             inline_keyboard: [
                                 [
@@ -3843,9 +3889,11 @@ Deno.serve(async (req: Request) => {
                     await reply(`Oups, impossible d’ajouter : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, preferEdit);
                 } else {
                     await reply(
-                        `<b>✓ Tâche ajoutée à To-Do</b>\n\n` +
-                        `<b>${escapeHtml(row.text)}</b> (${escapeHtml(curDraft.listName || 'Perso')})` +
-                        (row.deadline ? `\nÉchéance : ${escapeHtml(row.deadline)}` : ''),
+                        `<b>✓ TÂCHE AJOUTÉE</b>\n` +
+                        tgCard('', [
+                            `<b>${escapeHtml(row.text)}</b>`,
+                            `Liste · ${escapeHtml(curDraft.listName || 'Perso')}${row.deadline ? ` · Échéance ${escapeHtml(row.deadline)}` : ''}`,
+                        ]),
                         {
                             inline_keyboard: [
                                 [
@@ -3875,7 +3923,8 @@ Deno.serve(async (req: Request) => {
                     await reply(`Oups, impossible d’ajouter : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, preferEdit);
                 } else {
                     await reply(
-                        `<b>✓ Note enregistrée</b>${isPinned ? ' (épinglée)' : ''}\n\n${escapeHtml(row.title)}`,
+                        `<b>✓ NOTE ENREGISTRÉE${isPinned ? ' · ÉPINGLÉE' : ''}</b>\n` +
+                        tgCard('', [`<b>${escapeHtml(row.title)}</b>`, row.content ? escapeHtml(row.content.slice(0, 120)) : '']),
                         { inline_keyboard: [[{ text: 'Menu principal', callback_data: 'm:menu' }]] },
                         preferEdit
                     );
@@ -3903,9 +3952,11 @@ Deno.serve(async (req: Request) => {
                     await reply(`Oups, impossible d’ajouter : ${escapeHtml(insErr.message)}`, BOT_MAIN_MENU_MARKUP, preferEdit);
                 } else {
                     await reply(
-                        `<b>✓ Événement ajouté à l’Agenda</b>\n\n` +
-                        `<b>${escapeHtml(row.title)}</b>\n` +
-                        `${escapeHtml(curDraft.dateISO)} · ${curDraft.isAllDay ? 'Journée entière' : escapeHtml(curDraft.timeHHMM)}`,
+                        `<b>✓ AJOUTÉ À L’AGENDA</b>\n` +
+                        tgCard('', [
+                            `<b>${escapeHtml(row.title)}</b>`,
+                            `${escapeHtml(curDraft.dateISO)} · ${curDraft.isAllDay ? 'Journée entière' : escapeHtml(curDraft.timeHHMM)}`,
+                        ]),
                         {
                             inline_keyboard: [
                                 [
@@ -4738,11 +4789,11 @@ Deno.serve(async (req: Request) => {
         if (parsedIntent.intent === 'thanks') {
             await saveSession(null, null, {});
             await reply(
-                '<b>Avec plaisir !</b>\n\nSi tu veux ajouter quelque chose ou checker ton planning, fais-moi signe.',
+                `<b>AVEC PLAISIR</b>\n${tgCard('', ['Fais-moi signe quand tu veux ajouter ou consulter un module.'])}`,
                 {
                     inline_keyboard: [
                         [
-                            { text: 'Habitudes du jour', callback_data: 'q:hab' },
+                            { text: 'Habitudes', callback_data: 'q:hab' },
                             { text: 'Menu principal', callback_data: 'm:menu' },
                         ],
                     ],
@@ -4860,9 +4911,12 @@ Deno.serve(async (req: Request) => {
                 detectedDate: detectedDateHint,
             });
             await reply(
-                `Je veux bien enregistrer ça, mais tu préfères le mettre où ?\n\n` +
-                `« <b>${escapeHtml(cleanRaw)}</b> »` +
-                (detectedDateHint ? `\n<i>Date repérée : ${escapeHtml(detectedDateHint)}</i>` : ''),
+                `<b>CLASSER CETTE SAISIE</b>\n` +
+                tgCard('', [
+                    `« <b>${escapeHtml(cleanRaw)}</b> »`,
+                    detectedDateHint ? `Date repérée · <b>${escapeHtml(detectedDateHint)}</b>` : '',
+                ]) +
+                '\nOù est-ce que tu veux l’enregistrer ?',
                 {
                     inline_keyboard: [
                         [
@@ -4874,7 +4928,7 @@ Deno.serve(async (req: Request) => {
                             { text: '+ Dépense', callback_data: 'amb:exp' },
                         ],
                         [
-                            { text: 'Ce que je sais faire', callback_data: 'm:help' },
+                            { text: 'Guide', callback_data: 'm:help' },
                             { text: 'Annuler', callback_data: 'm:cancel' },
                         ],
                     ],
@@ -4886,12 +4940,12 @@ Deno.serve(async (req: Request) => {
 
         await saveSession(null, null, {});
         await reply(
-            'Je n’ai pas bien capté ta demande.\n\n' +
-            'Tu peux choisir une action ci-dessous ou taper par exemple :\n\n' +
-            '• <i>15€ tacos</i>\n' +
-            '• <i>valide le sport</i>\n' +
-            '• <i>j’ai combien sur mes comptes ?</i>\n' +
-            '• <i>faut que j’appelle Marc demain</i>',
+            '<b>DEMANDE NON RECONNUE</b>\n' +
+            tgCard('EXEMPLES RAPIDES', [
+                '▪ <i>15€ tacos</i> · <i>valide le sport</i>',
+                '▪ <i>mes comptes</i> · <i>mon planning</i>',
+                '▪ <i>faut que j’appelle Marc demain</i>',
+            ]),
             BOT_MAIN_MENU_MARKUP,
             false
         );
@@ -5063,9 +5117,11 @@ Deno.serve(async (req: Request) => {
 
         const nowLabel = formatDateTimeFr(new Date(), tz);
         const testMsg =
-            `<b>Thuban OS — Test Telegram</b>\n` +
-            `Connexion réussie pour <b>${escapeHtml(user.email || 'utilisateur')}</b>.\n` +
-            `Heure locale (${escapeHtml(tz)}) : <code>${escapeHtml(nowLabel)}</code>`;
+            '<b>THUBAN OS · CONNEXION VALIDÉE</b>\n' +
+            tgCard('', [
+                `Compte · <b>${escapeHtml(user.email || 'utilisateur')}</b>`,
+                `Fuseau · ${escapeHtml(tz)} (<code>${escapeHtml(nowLabel)}</code>)`,
+            ]);
 
         const tgRes = await sendTelegramMessage(botToken, targetChatId, testMsg);
         if (!tgRes.ok) {
@@ -5974,7 +6030,7 @@ Deno.serve(async (req: Request) => {
                 const startMs = startDt.getTime();
                 const title = escapeHtml(ev.title || 'Événement');
                 const organizerLine = !isOwner && ev.organizer_email
-                    ? `\nOrganisé par : ${escapeHtml(ev.organizer_email)}`
+                    ? `\nOrganisateur · ${escapeHtml(ev.organizer_email)}`
                     : '';
                 const evMarkup = !isOwner && myPart?.status === 'pending'
                     ? { inline_keyboard: [[{ text: '✓ Accepter', callback_data: `ev:acc:${myPart.id}` }, { text: '✕ Refuser', callback_data: `ev:dec:${myPart.id}` }]] }
@@ -5991,9 +6047,8 @@ Deno.serve(async (req: Request) => {
                         if (!sentKeysSet.has(legacyKey)) {
                             const key = `allday:${ev.id}:${evLocal.dateISO}:j0`;
                             const msg =
-                                `<b>Rappel Agenda (Aujourd’hui)</b>\n` +
-                                `<b>${title}</b>\n` +
-                                `Journée entière (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
+                                '<b>AGENDA · AUJOURD’HUI</b>\n' +
+                                tgCard('', [`<b>${title}</b>`, `Journée entière · ${escapeHtml(toShortDateFr(evLocal.dateISO))}${organizerLine}`]);
                             await claimAndSend(user.id, user.chatId, key, msg, evMarkup);
                         }
                     }
@@ -6004,9 +6059,8 @@ Deno.serve(async (req: Request) => {
                     ) {
                         const key = `allday:${ev.id}:${evLocal.dateISO}:j1`;
                         const msg =
-                            `<b>Rappel Agenda (Demain)</b>\n` +
-                            `<b>${title}</b>\n` +
-                            `Journée entière demain (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
+                            '<b>AGENDA · DEMAIN</b>\n' +
+                            tgCard('', [`<b>${title}</b>`, `Journée entière · ${escapeHtml(toShortDateFr(evLocal.dateISO))}${organizerLine}`]);
                         await claimAndSend(user.id, user.chatId, key, msg, evMarkup);
                     }
                 } else {
@@ -6015,12 +6069,11 @@ Deno.serve(async (req: Request) => {
                         if (!isWithinOffsetWindow(startMs, offsetMin, nowMs)) continue;
                         const key = `event:${ev.id}:${ev.start_time}:${offsetMin}`;
                         const heading = offsetMin === 0
-                            ? 'Événement maintenant'
-                            : `Événement ${formatOffsetLabel(offsetMin)}`;
+                            ? 'AGENDA · MAINTENANT'
+                            : `AGENDA · ${formatOffsetLabel(offsetMin).toUpperCase()}`;
                         const msg =
                             `<b>${escapeHtml(heading)}</b>\n` +
-                            `<b>${title}</b>\n` +
-                            `Heure : <b>${escapeHtml(evLocal.timeStr)}</b> (${escapeHtml(evLocal.dateISO)})${organizerLine}`;
+                            tgCard('', [`<b>${title}</b>`, `<b>${escapeHtml(evLocal.timeStr)}</b> · ${escapeHtml(toShortDateFr(evLocal.dateISO))}${organizerLine}`]);
                         await claimAndSend(user.id, user.chatId, key, msg, evMarkup);
                     }
                 }
@@ -6054,7 +6107,7 @@ Deno.serve(async (req: Request) => {
 
                 const taskLabel = escapeHtml(t.text || 'Tâche');
                 const listLabel = lid !== 'default' && listNameById.get(lid)
-                    ? `\nListe : ${escapeHtml(listNameById.get(lid))}`
+                    ? `\nListe · ${escapeHtml(listNameById.get(lid))}`
                     : '';
                 const tdMarkup = {
                     inline_keyboard: [
@@ -6074,12 +6127,11 @@ Deno.serve(async (req: Request) => {
                             if (!isWithinOffsetWindow(schedMs, offsetMin, nowMs)) continue;
                             const key = `todo-sched:${t.id}:${t.scheduled_date}:${offsetMin}`;
                             const heading = offsetMin === 0
-                                ? 'Tâche planifiée maintenant'
-                                : `Tâche planifiée (${formatOffsetLabel(offsetMin)})`;
+                                ? 'TO-DO PLANIFIÉE · MAINTENANT'
+                                : `TO-DO · ${formatOffsetLabel(offsetMin).toUpperCase()}`;
                             const msg =
                                 `<b>${escapeHtml(heading)}</b>\n` +
-                                `<b>${taskLabel}</b>\n` +
-                                `Créneau : <b>${escapeHtml(schedLocal.timeStr)}</b>${listLabel}`;
+                                tgCard('', [`<b>${taskLabel}</b>`, `Créneau · <b>${escapeHtml(schedLocal.timeStr)}</b>${listLabel}`]);
                             await claimAndSend(user.id, user.chatId, key, msg, tdMarkup);
                         }
                     }
@@ -6096,8 +6148,8 @@ Deno.serve(async (req: Request) => {
                         if (!sentKeysSet.has(legacyKey)) {
                             const key = `todo-due:${t.id}:${dueDateStr}:j0`;
                             const msg =
-                                `<b>Échéance To-Do aujourd’hui</b>\n` +
-                                `<b>${taskLabel}</b>${listLabel}`;
+                                '<b>ÉCHÉANCE TO-DO · AUJOURD’HUI</b>\n' +
+                                tgCard('', [`<b>${taskLabel}</b>${listLabel}`]);
                             await claimAndSend(user.id, user.chatId, key, msg, tdMarkup);
                         }
                     }
@@ -6108,8 +6160,8 @@ Deno.serve(async (req: Request) => {
                     ) {
                         const key = `todo-due:${t.id}:${dueDateStr}:j1`;
                         const msg =
-                            `<b>Échéance To-Do demain (${escapeHtml(dueDateStr)})</b>\n` +
-                            `<b>${taskLabel}</b>${listLabel}`;
+                            `<b>ÉCHÉANCE TO-DO · DEMAIN (${escapeHtml(toShortDateFr(dueDateStr))})</b>\n` +
+                            tgCard('', [`<b>${taskLabel}</b>${listLabel}`]);
                         await claimAndSend(user.id, user.chatId, key, msg, tdMarkup);
                     }
                 }
@@ -6123,8 +6175,8 @@ Deno.serve(async (req: Request) => {
                 if (normalizeEmail(n.user_email) !== user.email) continue;
                 const key = `notif:${n.id}`;
                 const msg =
-                    `<b>${escapeHtml(n.title || 'Nouvelle alerte')}</b>\n` +
-                    `${escapeHtml(n.message || '')}`;
+                    `<b>${escapeHtml(n.title || 'NOUVELLE ALERTE')}</b>\n` +
+                    tgCard('', [escapeHtml(n.message || '')]);
 
                 const nRows: Array<Array<{ text: string; callback_data: string }>> = [];
                 const nMsgNorm = normalizeSearch(n.message || '');
@@ -6180,9 +6232,7 @@ Deno.serve(async (req: Request) => {
                 const roomName = chatRoomById.get(String(cp.room_id))?.name || 'Groupe';
                 if (hasMatchingNotif(user.email, [roomName, 'groupe', 'discussion'])) continue;
                 const key = `chat-invite:${cp.id}`;
-                const msg =
-                    `<b>Invitation à un groupe</b>\n` +
-                    `Vous avez été invité dans la discussion <b>${escapeHtml(roomName)}</b>.`;
+                const msg = '<b>INVITATION GROUPE</b>\n' + tgCard('', [`Discussion · <b>${escapeHtml(roomName)}</b>`]);
                 await claimAndSend(user.id, user.chatId, key, msg, {
                     inline_keyboard: [[
                         { text: '✓ Rejoindre', callback_data: `chat:acc:${cp.id}` },
@@ -6197,9 +6247,7 @@ Deno.serve(async (req: Request) => {
                 const sender = normalizeEmail(c.sender_email) || 'Un utilisateur';
                 if (hasMatchingNotif(user.email, [sender, 'contact', 'ami'])) continue;
                 const key = `contact-req:${c.id}`;
-                const msg =
-                    `<b>Nouvelle demande de contact</b>\n` +
-                    `<b>${escapeHtml(sender)}</b> souhaite vous ajouter à ses contacts.`;
+                const msg = '<b>DEMANDE DE CONTACT</b>\n' + tgCard('', [`De · <b>${escapeHtml(sender)}</b>`]);
                 await claimAndSend(user.id, user.chatId, key, msg, {
                     inline_keyboard: [[
                         { text: '✓ Accepter', callback_data: `ct:acc:${c.id}` },
@@ -6217,9 +6265,7 @@ Deno.serve(async (req: Request) => {
                 const evTitle = ev?.title || 'Événement';
                 if (hasMatchingNotif(user.email, [evTitle, 'agenda'])) continue;
                 const key = `ev-invite:${ep.id}`;
-                const msg =
-                    `<b>Invitation Agenda</b>\n` +
-                    `Vous êtes invité à <b>${escapeHtml(evTitle)}</b>.`;
+                const msg = '<b>INVITATION AGENDA</b>\n' + tgCard('', [`<b>${escapeHtml(evTitle)}</b>`]);
                 await claimAndSend(user.id, user.chatId, key, msg, {
                     inline_keyboard: [[
                         { text: '✓ Accepter', callback_data: `ev:acc:${ep.id}` },
@@ -6234,14 +6280,14 @@ Deno.serve(async (req: Request) => {
                 if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
                 const title = ventureById.get(String(sh.venture_id))?.title || 'Workspace';
                 if (hasMatchingNotif(user.email, [title, 'workspace'])) continue;
-                await claimAndSend(user.id, user.chatId, `share:venture:${sh.id}`, `<b>Workspace partagé</b>\nAccès accordé à <b>${escapeHtml(title)}</b>.`);
+                await claimAndSend(user.id, user.chatId, `share:venture:${sh.id}`, `<b>WORKSPACE PARTAGÉ</b>\n${tgCard('', [`Accès · <b>${escapeHtml(title)}</b>`])}`);
             }
 
             for (const sh of journalSharesRes.data || []) {
                 if (normalizeEmail(sh.user_email) !== user.email) continue;
                 const title = folderNameById.get(String(sh.folder_id)) || 'Carnet';
                 if (hasMatchingNotif(user.email, [title, 'carnet', 'journal'])) continue;
-                await claimAndSend(user.id, user.chatId, `share:journal:${sh.id}`, `<b>Carnet partagé</b>\nLe carnet <b>${escapeHtml(title)}</b> a été partagé avec vous.`);
+                await claimAndSend(user.id, user.chatId, `share:journal:${sh.id}`, `<b>CARNET PARTAGÉ</b>\n${tgCard('', [`Carnet · <b>${escapeHtml(title)}</b>`])}`);
             }
 
             for (const sh of todoSharesRes.data || []) {
@@ -6249,7 +6295,7 @@ Deno.serve(async (req: Request) => {
                 if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
                 const title = listNameById.get(String(sh.list_id)) || 'Liste To-Do';
                 if (hasMatchingNotif(user.email, [title, 'to-do', 'todo'])) continue;
-                await claimAndSend(user.id, user.chatId, `share:todo:${sh.id}`, `<b>Liste To-Do partagée</b>\nLa liste <b>${escapeHtml(title)}</b> a été partagée avec vous.`);
+                await claimAndSend(user.id, user.chatId, `share:todo:${sh.id}`, `<b>LISTE TO-DO PARTAGÉE</b>\n${tgCard('', [`Liste · <b>${escapeHtml(title)}</b>`])}`);
             }
 
             for (const sh of projectSharesRes.data || []) {
@@ -6257,7 +6303,7 @@ Deno.serve(async (req: Request) => {
                 if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
                 const title = projectTitleById.get(String(sh.project_id)) || 'Projet';
                 if (hasMatchingNotif(user.email, [title, 'projet'])) continue;
-                await claimAndSend(user.id, user.chatId, `share:project:${sh.id}`, `<b>Projet partagé</b>\nAccès accordé au projet <b>${escapeHtml(title)}</b>.`);
+                await claimAndSend(user.id, user.chatId, `share:project:${sh.id}`, `<b>PROJET PARTAGÉ</b>\n${tgCard('', [`Projet · <b>${escapeHtml(title)}</b>`])}`);
             }
 
             for (const sh of accountSharesRes.data || []) {
@@ -6265,14 +6311,14 @@ Deno.serve(async (req: Request) => {
                 if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
                 const title = accountNameById.get(String(sh.account_id)) || 'Compte bancaire';
                 if (hasMatchingNotif(user.email, [title, 'compte', 'budget'])) continue;
-                await claimAndSend(user.id, user.chatId, `share:account:${sh.id}`, `<b>Compte Budget partagé</b>\nAccès accordé au compte <b>${escapeHtml(title)}</b>.`);
+                await claimAndSend(user.id, user.chatId, `share:account:${sh.id}`, `<b>COMPTE BUDGET PARTAGÉ</b>\n${tgCard('', [`Compte · <b>${escapeHtml(title)}</b>`])}`);
             }
 
             for (const sh of prospectionSharesRes.data || []) {
                 if (normalizeEmail(sh.user_email) !== user.email) continue;
                 const title = prospectionTitleById.get(String(sh.board_id)) || 'Campagne';
                 if (hasMatchingNotif(user.email, [title, 'demarchage', 'prospection'])) continue;
-                await claimAndSend(user.id, user.chatId, `share:prospection:${sh.id}`, `<b>Campagne Démarchage partagée</b>\nAccès accordé à <b>${escapeHtml(title)}</b>.`);
+                await claimAndSend(user.id, user.chatId, `share:prospection:${sh.id}`, `<b>CAMPAGNE DÉMARCHAGE PARTAGÉE</b>\n${tgCard('', [`Campagne · <b>${escapeHtml(title)}</b>`])}`);
             }
         }
 
@@ -6283,8 +6329,8 @@ Deno.serve(async (req: Request) => {
                 if (normalizeEmail(dm.sender_email) === user.email) continue;
                 const key = `dm:${dm.id}`;
                 const msg =
-                    `<b>Message direct de ${escapeHtml(dm.sender_email)}</b>\n` +
-                    `${escapeHtml(String(dm.content || '').slice(0, 350))}`;
+                    `<b>MESSAGE DIRECT · ${escapeHtml(dm.sender_email)}</b>\n` +
+                    tgCard('', [escapeHtml(String(dm.content || '').slice(0, 350))]);
                 await claimAndSend(user.id, user.chatId, key, msg, {
                     inline_keyboard: [[{ text: '↩ Répondre', callback_data: `reply:dm:${dm.id}` }]],
                 });
@@ -6315,9 +6361,8 @@ Deno.serve(async (req: Request) => {
                 const key = `chat:${cm.id}`;
                 const senderEmail = userEmailById.get(String(cm.sender_id)) || 'Collaborateur';
                 const msg =
-                    `<b>Nouveau message — ${escapeHtml(roomMeta.name)}</b>\n` +
-                    `De : ${escapeHtml(senderEmail)}\n` +
-                    `${escapeHtml(String(cm.content || '').slice(0, 350))}`;
+                    `<b>GROUPE · ${escapeHtml(roomMeta.name)}</b>\n` +
+                    tgCard('', [`De · <b>${escapeHtml(senderEmail)}</b>`, escapeHtml(String(cm.content || '').slice(0, 350))]);
                 await claimAndSend(user.id, user.chatId, key, msg, {
                     inline_keyboard: [[
                         { text: '↩ Répondre', callback_data: `reply:chat:${cm.id}` },
@@ -6344,9 +6389,8 @@ Deno.serve(async (req: Request) => {
                 const key = `vchat:${vc.id}`;
                 const vTitle = ventureById.get(vid)?.title || 'Workspace';
                 const msg =
-                    `<b>Chat Workspace — ${escapeHtml(vTitle)}</b>\n` +
-                    `De : ${escapeHtml(vc.user_email || 'Collaborateur')}\n` +
-                    `${escapeHtml(String(vc.message || '').slice(0, 350))}`;
+                    `<b>WORKSPACE · ${escapeHtml(vTitle)}</b>\n` +
+                    tgCard('', [`De · <b>${escapeHtml(vc.user_email || 'Collaborateur')}</b>`, escapeHtml(String(vc.message || '').slice(0, 350))]);
                 await claimAndSend(user.id, user.chatId, key, msg, {
                     inline_keyboard: [[{ text: '↩ Répondre', callback_data: `reply:vchat:${vc.id}` }]],
                 });
@@ -6459,9 +6503,11 @@ Deno.serve(async (req: Request) => {
             if (user.notifyBudget && user.budgetAlertOptions.safetyThreshold) {
                 for (const sb of bpEval.safetyBreaches) {
                     const msg =
-                        `<b>Alerte Seuil de Sécurité — ${escapeHtml(sb.accountName)}</b>\n` +
-                        `Solde actuel : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b>\n` +
-                        `Sous votre seuil de <b>${escapeHtml(formatEuroSigned(sb.safetyAmount))}</b> (${escapeHtml(formatEuroSigned(sb.deficit))})`;
+                        `<b>ALERTE SEUIL · ${escapeHtml(sb.accountName)}</b>\n` +
+                        tgCard('', [
+                            `Solde · <b>${escapeHtml(formatEuroSigned(sb.balance))}</b>`,
+                            `Seuil · ${escapeHtml(formatEuroSigned(sb.safetyAmount))} <i>(${escapeHtml(formatEuroSigned(sb.deficit))})</i>`,
+                        ]);
                     await claimAndSend(user.id, user.chatId, sb.dispatchKey, msg, {
                         inline_keyboard: [[{ text: 'Mes comptes', callback_data: 'q:bal' }, { text: 'Plafonds', callback_data: 'q:ceil' }]],
                     });
@@ -6475,18 +6521,22 @@ Deno.serve(async (req: Request) => {
                         const key = `cat-budget-exceed:${c.monthPrefix}:${c.normCategory}:${c.ceiling}`;
                         const over = Math.abs(c.remaining);
                         const msg =
-                            `<b>Plafond dépassé — ${escapeHtml(c.category)}</b>\n\n` +
-                            `Tu es à <b>${Math.round(c.pct)}%</b> ce mois-ci (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))}).\n` +
-                            `Dépassement : <b>+${escapeHtml(formatEuroSigned(over).replace(/^\+/, ''))}</b>`;
+                            `<b>PLAFOND DÉPASSÉ · ${escapeHtml(c.category)}</b>\n` +
+                            tgCard('', [
+                                `<code>${renderBotGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b>`,
+                                `${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))} · <b>+${escapeHtml(formatEuroSigned(over).replace(/^\+/, ''))}</b>`,
+                            ]);
                         await claimAndSend(user.id, user.chatId, key, msg, {
                             inline_keyboard: [[{ text: 'Mes plafonds', callback_data: 'q:ceil' }, { text: '+ Dépense', callback_data: 'm:exp' }]],
                         });
                     } else if (c.status === 'warning') {
                         const key = `cat-budget-warn:${c.monthPrefix}:${c.normCategory}:${c.ceiling}`;
                         const msg =
-                            `<b>Plafond bientôt atteint — ${escapeHtml(c.category)}</b>\n\n` +
-                            `Tu as déjà utilisé <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))}).\n` +
-                            `Reste disponible ce mois-ci : <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b> (mois à ${c.monthElapsedPct}%).`;
+                            `<b>PLAFOND BIENTÔT ATTEINT · ${escapeHtml(c.category)}</b>\n` +
+                            tgCard('', [
+                                `<code>${renderBotGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b>`,
+                                `${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))} · reste <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b>`,
+                            ]);
                         await claimAndSend(user.id, user.chatId, key, msg, {
                             inline_keyboard: [[{ text: 'Mes plafonds', callback_data: 'q:ceil' }]],
                         });
@@ -6513,11 +6563,10 @@ Deno.serve(async (req: Request) => {
                         const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
                         const prefix = op.kind === 'recurring' ? 'rec-due' : 'sched-due';
                         const key = `${prefix}:${op.id}:${op.dateISO}:j0`;
-                        const kindLabel = op.kind === 'recurring' ? 'Échéance récurrente aujourd’hui' : 'Opération planifiée aujourd’hui';
+                        const kindLabel = op.kind === 'recurring' ? 'ÉCHÉANCE RÉCURRENTE · AUJOURD’HUI' : 'OPÉRATION PLANIFIÉE · AUJOURD’HUI';
                         const msg =
                             `<b>${kindLabel}</b>\n` +
-                            `<b>${escapeHtml(op.description)}</b>\n` +
-                            `Montant : <b>${escapeHtml(formatEuroSigned(signAmt))}</b> · Compte : ${escapeHtml(op.accountName)}`;
+                            tgCard('', [`<b>${escapeHtml(op.description)}</b>`, `<b>${escapeHtml(formatEuroSigned(signAmt))}</b> · ${escapeHtml(op.accountName)}`]);
                         await claimAndSend(user.id, user.chatId, key, msg, dueMarkup);
                     }
                 }
@@ -6526,11 +6575,10 @@ Deno.serve(async (req: Request) => {
                         const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
                         const prefix = op.kind === 'recurring' ? 'rec-due' : 'sched-due';
                         const key = `${prefix}:${op.id}:${op.dateISO}:j1`;
-                        const kindLabel = op.kind === 'recurring' ? 'Échéance récurrente demain' : 'Opération planifiée demain';
+                        const kindLabel = op.kind === 'recurring' ? 'ÉCHÉANCE RÉCURRENTE · DEMAIN' : 'OPÉRATION PLANIFIÉE · DEMAIN';
                         const msg =
-                            `<b>${kindLabel} (${escapeHtml(op.dateISO)})</b>\n` +
-                            `<b>${escapeHtml(op.description)}</b>\n` +
-                            `Montant : <b>${escapeHtml(formatEuroSigned(signAmt))}</b> · Compte : ${escapeHtml(op.accountName)}`;
+                            `<b>${kindLabel} (${escapeHtml(toShortDateFr(op.dateISO))})</b>\n` +
+                            tgCard('', [`<b>${escapeHtml(op.description)}</b>`, `<b>${escapeHtml(formatEuroSigned(signAmt))}</b> · ${escapeHtml(op.accountName)}`]);
                         await claimAndSend(user.id, user.chatId, key, msg, dueMarkup);
                     }
                 }
@@ -6542,18 +6590,18 @@ Deno.serve(async (req: Request) => {
                     for (const item of bpEval.projectDueToday) {
                         if (item.kind === 'project') {
                             const key = `project-due:${item.projectId}:${item.dateISO}:j0`;
+                            const prog = Number(item.progress) || 0;
                             const msg =
-                                `<b>Échéance Projet aujourd’hui</b>\n` +
-                                `<b>${escapeHtml(item.title)}</b>\n` +
-                                `Progression : <b>${item.progress}%</b>`;
+                                '<b>ÉCHÉANCE PROJET · AUJOURD’HUI</b>\n' +
+                                tgCard('', [`<b>${escapeHtml(item.title)}</b>`, `<code>${renderBotGaugeBar(prog, 8)}</code> <b>${prog}%</b>`]);
                             await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         } else if (item.kind === 'steps') {
                             const key = `project-steps:${item.projectId}:${item.dateISO}:j0`;
-                            const stepsList = (item.stepNames || []).slice(0, 6).map((s) => `• ${escapeHtml(s)}`).join('\n');
-                            const extra = (item.stepNames || []).length > 6 ? `\n• <i>+ ${(item.stepNames || []).length - 6} autre(s)</i>` : '';
+                            const stepsList = (item.stepNames || []).slice(0, 6).map((s) => `▸ ${escapeHtml(s)}`);
+                            if ((item.stepNames || []).length > 6) stepsList.push(`<i>+ ${(item.stepNames || []).length - 6} autre(s)</i>`);
                             const msg =
-                                `<b>Étapes de projet aujourd’hui — ${escapeHtml(item.title)}</b>\n` +
-                                `${stepsList}${extra}`;
+                                `<b>ÉTAPES PROJET · AUJOURD’HUI</b>\n` +
+                                tgCard(String(item.title || 'Projet'), stepsList);
                             await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         }
                     }
@@ -6562,18 +6610,18 @@ Deno.serve(async (req: Request) => {
                     for (const item of bpEval.projectDueTomorrow) {
                         if (item.kind === 'project') {
                             const key = `project-due:${item.projectId}:${item.dateISO}:j1`;
+                            const prog = Number(item.progress) || 0;
                             const msg =
-                                `<b>Échéance Projet demain (${escapeHtml(item.dateISO)})</b>\n` +
-                                `<b>${escapeHtml(item.title)}</b>\n` +
-                                `Progression : <b>${item.progress}%</b>`;
+                                `<b>ÉCHÉANCE PROJET · DEMAIN (${escapeHtml(toShortDateFr(item.dateISO))})</b>\n` +
+                                tgCard('', [`<b>${escapeHtml(item.title)}</b>`, `<code>${renderBotGaugeBar(prog, 8)}</code> <b>${prog}%</b>`]);
                             await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         } else if (item.kind === 'steps') {
                             const key = `project-steps:${item.projectId}:${item.dateISO}:j1`;
-                            const stepsList = (item.stepNames || []).slice(0, 6).map((s) => `• ${escapeHtml(s)}`).join('\n');
-                            const extra = (item.stepNames || []).length > 6 ? `\n• <i>+ ${(item.stepNames || []).length - 6} autre(s)</i>` : '';
+                            const stepsList = (item.stepNames || []).slice(0, 6).map((s) => `▸ ${escapeHtml(s)}`);
+                            if ((item.stepNames || []).length > 6) stepsList.push(`<i>+ ${(item.stepNames || []).length - 6} autre(s)</i>`);
                             const msg =
-                                `<b>Étapes de projet demain (${escapeHtml(item.dateISO)}) — ${escapeHtml(item.title)}</b>\n` +
-                                `${stepsList}${extra}`;
+                                `<b>ÉTAPES PROJET · DEMAIN (${escapeHtml(toShortDateFr(item.dateISO))})</b>\n` +
+                                tgCard(String(item.title || 'Projet'), stepsList);
                             await claimAndSend(user.id, user.chatId, key, msg, projMarkup);
                         }
                     }

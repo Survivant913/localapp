@@ -82,6 +82,28 @@ const hasInvitedEmail = (invitedStr, targetEmail) => {
         .includes(targetEmail);
 };
 
+const tgCard = (title, lines, expandable = false) => {
+    const body = (lines || []).filter(Boolean).join('\n');
+    const inner = title ? `<b>${escapeHtml(title)}</b>${body ? `\n${body}` : ''}` : body;
+    return expandable ? `<blockquote expandable>${inner}</blockquote>` : `<blockquote>${inner}</blockquote>`;
+};
+
+const joinTelegramBlocks = (blocks, maxLen = 3950, truncationNote = '<i>… (tronqué pour limite Telegram)</i>') => {
+    let out = '';
+    for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        if (!block) continue;
+        const sep = out ? '\n' : '';
+        const cand = `${out}${sep}${block}`;
+        if (cand.length > maxLen) {
+            if (!out) return `${block.slice(0, Math.max(0, maxLen - 60))}\n${truncationNote}`;
+            return `${out}\n${truncationNote}`;
+        }
+        out = cand;
+    }
+    return out;
+};
+
 const resolveTxDateISO = (rawDate, timeZone) => {
     if (!rawDate) return '';
     const str = String(rawDate).trim();
@@ -126,7 +148,7 @@ export function buildMorningBriefingMessage({
     const todayISO = getLocalParts(now, timezone).dateISO;
     const yesterdayISO = addDaysISO(todayISO, -1);
 
-    const blocks = [`<b>BRIEFING DU JOUR — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+    const blocks = [`<b>BRIEFING · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
     const stats = {
         eventsCount: 0,
         accountsCount: 0,
@@ -188,18 +210,16 @@ export function buildMorningBriefingMessage({
         });
 
         stats.eventsCount = todayEvents.length;
-        const lines = [`<b>AGENDA DU JOUR (${todayEvents.length})</b>`];
+        const eLines = [];
         if (todayEvents.length === 0) {
-            lines.push('• Aucun événement prévu aujourd’hui');
+            eLines.push('— Libre aujourd’hui');
         } else {
             for (const item of todayEvents.slice(0, 8)) {
-                lines.push(`• <b>${escapeHtml(item.timeLabel)}</b> · ${escapeHtml(item.ev.title || 'Événement')}`);
+                eLines.push(`▸ <b>${escapeHtml(item.isAllDay ? 'Journée' : item.timeLabel.replace(' – ', '–'))}</b> · ${escapeHtml(item.ev.title || 'Événement')}`);
             }
-            if (todayEvents.length > 8) {
-                lines.push(`• <i>+ ${todayEvents.length - 8} autre(s) événement(s)</i>`);
-            }
+            if (todayEvents.length > 8) eLines.push(`<i>+ ${todayEvents.length - 8} autre(s)</i>`);
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`AGENDA DU JOUR (${todayEvents.length})`, eLines));
     }
 
     // 2. BUDGET ACTUEL DE TOUS LES COMPTES
@@ -228,27 +248,28 @@ export function buildMorningBriefingMessage({
             safetyByAcc.set(String(sb.account_id), Number(sb.amount) || 0);
         }
 
-        const lines = ['<b>BUDGET & COMPTES</b>'];
+        const bLines = [];
         let totalBal = 0;
         stats.accountsCount = accessibleAccounts.length;
 
         if (accessibleAccounts.length === 0) {
-            lines.push('• Aucun compte configuré');
+            bLines.push('— Aucun compte configuré');
         } else {
+            const accRows = [];
             for (const acc of accessibleAccounts.slice(0, 10)) {
                 const bal = calculateAccountBalance(normalizedTx, acc.id, todayISO);
                 totalBal = Math.round((totalBal + bal) * 100) / 100;
                 const safety = safetyByAcc.get(String(acc.id)) || 0;
                 const lowWarn = safety > 0 && bal < safety ? ' <i>(sous seuil)</i>' : '';
-                lines.push(`• ${escapeHtml(acc.name || 'Compte')} : <b>${escapeHtml(formatEuroSigned(bal))}</b>${lowWarn}`);
+                accRows.push(`▪ ${escapeHtml(acc.name || 'Compte')} · <b>${escapeHtml(formatEuroSigned(bal))}</b>${lowWarn}`);
             }
             if (accessibleAccounts.length > 10) {
                 for (const acc of accessibleAccounts.slice(10)) {
                     totalBal = Math.round((totalBal + calculateAccountBalance(normalizedTx, acc.id, todayISO)) * 100) / 100;
                 }
-                lines.push(`• <i>+ ${accessibleAccounts.length - 10} autre(s) compte(s)</i>`);
+                accRows.push(`<i>+ ${accessibleAccounts.length - 10} autre(s) compte(s)</i>`);
             }
-            lines.push(`• <b>Total global : ${escapeHtml(formatEuroSigned(totalBal))}</b>`);
+            bLines.push(`Total · <b>${escapeHtml(formatEuroSigned(totalBal))}</b>`, ...accRows);
         }
         stats.totalBalance = totalBal;
 
@@ -265,7 +286,7 @@ export function buildMorningBriefingMessage({
         );
         const pendingOpsCount = dueSched.length + dueRec.length;
         if (pendingOpsCount > 0) {
-            lines.push(`• <i>Opérations à valider aujourd’hui : ${pendingOpsCount}</i>`);
+            bLines.push(`▸ <i>${pendingOpsCount} opération(s) à valider aujourd’hui</i>`);
         }
 
         const catEval = evaluateCategoryBudgetCeilings({
@@ -284,11 +305,11 @@ export function buildMorningBriefingMessage({
             const catSummary = alertCats
                 .slice(0, 3)
                 .map((c) => `${c.category} (${Math.round(c.pct)}%)`)
-                .join(', ');
-            lines.push(`• Plafonds : <b>${escapeHtml(catSummary)}</b>`);
+                .join(' · ');
+            bLines.push(`! Plafonds : <b>${escapeHtml(catSummary)}</b>`);
         }
 
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard('BUDGET & COMPTES', bLines));
     }
 
     // 3. TOTAL TÂCHES À FAIRE AUJOURD'HUI & RETARDS
@@ -342,26 +363,23 @@ export function buildMorningBriefingMessage({
 
     if (cfg.sections.todos) {
         const totalAction = todayTodos.length + overdueTodos.length;
-        const lines = [
-            `<b>TO-DO DU JOUR (${todayTodos.length}) · ${overdueTodos.length} EN RETARD</b>`,
-        ];
+        const tLines = [];
         if (totalAction === 0) {
-            lines.push('• Aucune tâche prévue ou en retard aujourd’hui');
+            tLines.push('✓ Aucune tâche prévue ou en retard');
         } else {
-            lines.push(`• Total à traiter : <b>${totalAction} tâche(s)</b> (${accessibleTodos.length} actives au total)`);
             for (const item of overdueTodos.slice(0, 5)) {
-                lines.push(`• <b>[Retard · ${escapeHtml(toShortDateFr(item.dateRef))}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+                tLines.push(`! <b>Retard · ${escapeHtml(toShortDateFr(item.dateRef))}</b> · ${escapeHtml(item.todo.text || 'Tâche')}`);
             }
             for (const item of todayTodos.slice(0, 6)) {
-                const tag = item.schedTime ? `Planifié ${item.schedTime}` : 'Aujourd’hui';
-                lines.push(`• <b>[${escapeHtml(tag)}]</b> ${escapeHtml(item.todo.text || 'Tâche')}`);
+                const tag = item.schedTime ? item.schedTime : 'Auj.';
+                tLines.push(`▸ <b>${escapeHtml(tag)}</b> · ${escapeHtml(item.todo.text || 'Tâche')}`);
             }
             const shown = Math.min(overdueTodos.length, 5) + Math.min(todayTodos.length, 6);
             if (totalAction > shown) {
-                lines.push(`• <i>+ ${totalAction - shown} autre(s) tâche(s)</i>`);
+                tLines.push(`<i>+ ${totalAction - shown} autre(s) (${accessibleTodos.length} actives)</i>`);
             }
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`TO-DO DU JOUR (${todayTodos.length} · ${overdueTodos.length} retard)`, tLines, totalAction > 5));
     }
 
     // 4. ÉCHÉANCES PROJETS & ÉTAPES
@@ -379,7 +397,7 @@ export function buildMorningBriefingMessage({
                     const meta = getDeadlineMeta(dISO, p.status, todayISO);
                     projectAlerts.push({
                         sortDate: dISO,
-                        label: dISO < todayISO ? meta.label : (dISO === todayISO ? 'Aujourd’hui' : toShortDateFr(dISO)),
+                        label: dISO < todayISO ? meta.label : (dISO === todayISO ? 'Auj.' : toShortDateFr(dISO)),
                         title: p.title || 'Projet',
                         progress: Number(p.progress) || 0,
                         isStep: false,
@@ -395,7 +413,7 @@ export function buildMorningBriefingMessage({
                     const meta = getDeadlineMeta(dISO, '', todayISO);
                     projectAlerts.push({
                         sortDate: dISO,
-                        label: dISO < todayISO ? meta.label : (dISO === todayISO ? 'Étape aujourd’hui' : `Étape ${toShortDateFr(dISO)}`),
+                        label: dISO < todayISO ? meta.label : (dISO === todayISO ? 'Étape auj.' : `Étape ${toShortDateFr(dISO)}`),
                         title: `${p.title || 'Projet'} › ${s.displayText}`,
                         isStep: true,
                     });
@@ -406,19 +424,19 @@ export function buildMorningBriefingMessage({
         projectAlerts.sort((a, b) => a.sortDate.localeCompare(b.sortDate));
         stats.projectAlertsCount = projectAlerts.length;
 
-        const lines = [`<b>PROJETS & ÉTAPES (${projectAlerts.length})</b>`];
+        const pLines = [];
         if (projectAlerts.length === 0) {
-            lines.push('• Aucune échéance projet immédiate (sous 3 jours)');
+            pLines.push('— Aucune échéance sous 3 jours');
         } else {
             for (const pa of projectAlerts.slice(0, 7)) {
-                const progStr = !pa.isStep ? ` (${pa.progress}%)` : '';
-                lines.push(`• <b>[${escapeHtml(pa.label)}]</b> ${escapeHtml(pa.title)}${progStr}`);
+                const progStr = !pa.isStep ? ` · <b>${pa.progress}%</b>` : '';
+                pLines.push(`▸ <b>${escapeHtml(pa.label)}</b> · ${escapeHtml(pa.title)}${progStr}`);
             }
             if (projectAlerts.length > 7) {
-                lines.push(`• <i>+ ${projectAlerts.length - 7} autre(s) échéance(s)</i>`);
+                pLines.push(`<i>+ ${projectAlerts.length - 7} autre(s)</i>`);
             }
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`PROJETS & ÉTAPES (${projectAlerts.length})`, pLines, projectAlerts.length > 5));
     }
 
     // 5. BILAN D'HIER (RETARDS, HABITUDES RATÉES & REPORTÉES)
@@ -479,34 +497,30 @@ export function buildMorningBriefingMessage({
         stats.habitsDeferred = deferredHabits.length;
         stats.habitsTodayDue = todayDueCount;
 
-        const lines = [`<b>BILAN D’HIER (${escapeHtml(formatFrDayHeader(yesterdayISO))})</b>`];
-        lines.push(`• Tâches d’hier non bouclées : <b>${yesterdayTodosUnfinished.length}</b> (total en retard : ${overdueTodos.length})`);
+        const yLines = [`▪ Tâches non bouclées : <b>${yesterdayTodosUnfinished.length}</b> <i>(${overdueTodos.length} en retard)</i>`];
 
         if (userHabits.length === 0) {
-            lines.push('• Habitudes : aucune habitude active');
+            yLines.push('▪ Habitudes : aucune active');
         } else {
-            lines.push(`• Habitudes hier : <b>${yesterdayDone}/${yesterdayTotal}</b> validée(s)`);
+            const yRate = yesterdayTotal > 0 ? Math.round((yesterdayDone / yesterdayTotal) * 100) : 100;
+            yLines.push(`▪ Habitudes : <code>${renderGaugeBar(yRate, 6)}</code> <b>${yesterdayDone}/${yesterdayTotal}</b>`);
             for (const m of missedHabits.slice(0, 5)) {
-                lines.push(`  – Ratée : <b>${escapeHtml(m.name)}</b> <i>(${escapeHtml(m.reason)})</i>`);
+                yLines.push(`  ✕ Ratée : <b>${escapeHtml(m.name)}</b> <i>(${escapeHtml(m.reason)})</i>`);
             }
             for (const df of deferredHabits.slice(0, 5)) {
-                lines.push(`  – Reportée à rattraper : <b>${escapeHtml(df.name)}</b> <i>(cycle ${df.cycleDays} j)</i>`);
+                yLines.push(`  → Reportée : <b>${escapeHtml(df.name)}</b> <i>(cycle ${df.cycleDays} j)</i>`);
             }
-            const catchupNote = todayCatchupCount > 0 ? ` (dont ${todayCatchupCount} rattrapage)` : '';
-            lines.push(`• Habitudes prévues aujourd’hui : <b>${todayDueCount}</b>${catchupNote}`);
+            const catchupNote = todayCatchupCount > 0 ? ` <i>(${todayCatchupCount} rattrapage)</i>` : '';
+            yLines.push(`▪ Prévues aujourd’hui : <b>${todayDueCount}</b>${catchupNote}`);
         }
-        blocks.push(lines.join('\n'));
+        blocks.push(tgCard(`BILAN D’HIER · ${toShortDateFr(yesterdayISO)}`, yLines, missedHabits.length + deferredHabits.length > 3));
     }
 
     if (blocks.length === 1) {
-        blocks.push('• Aucun bloc activé dans Paramètres → Briefing Matinal.');
+        blocks.push(tgCard('', ['Aucune section activée dans Paramètres → Briefing Matinal.']));
     }
 
-    let message = blocks.join('\n\n');
-    if (message.length > 3950) {
-        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
-    }
-    return { message, stats, todayISO, yesterdayISO };
+    return { message: joinTelegramBlocks(blocks), stats, todayISO, yesterdayISO };
 }
 
 /**
@@ -598,64 +612,58 @@ export function buildHabitEveningReminderMessage({
     if (userHabits.length === 0) {
         return {
             shouldSend: !cfg.onlyIfPending,
-            message: `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n• Aucune habitude active configurée.`,
+            message: joinTelegramBlocks([`<b>HABITUDES · ${escapeHtml(headerDate)}</b>`, tgCard('', ['Aucune habitude active configurée.'])]),
             stats,
             todayISO,
         };
     }
+
+    const donePct = totalDueTodayCount > 0 ? Math.round((doneTodayCount / totalDueTodayCount) * 100) : 100;
+    const progressLine = `<code>${renderGaugeBar(donePct)}</code> <b>${doneTodayCount}/${totalDueTodayCount}</b> · <i>${totalPending > 0 ? `Reste ${totalPending}` : 'Tout validé'}</i>`;
 
     if (totalPending === 0) {
         return {
             shouldSend,
-            message:
-                `<b>BILAN HABITUDES — ${escapeHtml(headerDate)}</b>\n\n` +
-                `• Toutes les habitudes prévues aujourd’hui sont validées (<b>${doneTodayCount}/${totalDueTodayCount}</b>).\n` +
-                `• Aucune série en danger ce soir.`,
+            message: joinTelegramBlocks([
+                `<b>BILAN HABITUDES · ${escapeHtml(headerDate)}</b>\n${progressLine}`,
+                tgCard('', ['✓ Toutes tes habitudes du jour sont validées. Aucune série en danger ce soir.']),
+            ]),
             stats,
             todayISO,
         };
     }
 
-    const lines = [
-        `<b>RAPPEL HABITUDES — ${escapeHtml(headerDate)} (${escapeHtml(cfg.time)})</b>`,
-        '',
-        `• Progression du jour : <b>${doneTodayCount}/${totalDueTodayCount}</b> validée(s)`,
-        `• Restantes ce soir : <b>${totalPending}</b>`,
+    const blocks = [
+        `<b>RAPPEL HABITUDES · ${escapeHtml(headerDate)}</b> · <i>${escapeHtml(cfg.time)}</i>\n${progressLine}`,
     ];
 
     if (pendingDue.length > 0) {
-        lines.push('', `<b>À VALIDER AVANT MINUIT (${pendingDue.length})</b>`);
+        const dLines = [];
         for (const item of pendingDue.slice(0, 8)) {
             let meta = '';
             if (cfg.includeStreakRisk && item.streak > 0) {
                 meta = item.breaksTonight
-                    ? ` — série en cours : <b>${item.streak}</b> <i>(risque de casse)</i>`
-                    : ` — série : <b>${item.streak}</b> <i>(rattrapable cycle ${item.cycleDays} j)</i>`;
+                    ? ` — série <b>${item.streak}</b> · <i>risque de casse</i>`
+                    : ` — série <b>${item.streak}</b> · <i>cycle ${item.cycleDays} j</i>`;
             }
-            lines.push(`• <b>${escapeHtml(item.name)}</b>${meta}`);
+            dLines.push(`▸ <b>${escapeHtml(item.name)}</b>${meta}`);
         }
-        if (pendingDue.length > 8) {
-            lines.push(`• <i>+ ${pendingDue.length - 8} autre(s) habitude(s)</i>`);
-        }
+        if (pendingDue.length > 8) dLines.push(`<i>+ ${pendingDue.length - 8} autre(s)</i>`);
+        blocks.push(tgCard(`À VALIDER AVANT MINUIT (${pendingDue.length})`, dLines));
     }
 
     if (activeCatchups.length > 0) {
-        lines.push('', `<b>RATTRAPAGE DISPONIBLE AUJOURD’HUI (${activeCatchups.length})</b>`);
+        const cLines = [];
         for (const item of activeCatchups.slice(0, 6)) {
-            const streakPart = cfg.includeStreakRisk && item.streak > 0 ? ` · série : <b>${item.streak}</b>` : '';
-            const urgencyPart = item.isLastCycleDay ? ' — <i>dernier jour du cycle !</i>' : ` — cycle ${item.cycleDays} j`;
-            lines.push(`• <b>${escapeHtml(item.name)}</b>${urgencyPart}${streakPart}`);
+            const streakPart = cfg.includeStreakRisk && item.streak > 0 ? ` · série <b>${item.streak}</b>` : '';
+            const urgencyPart = item.isLastCycleDay ? ' · <b>dernier jour</b>' : ` · cycle ${item.cycleDays} j`;
+            cLines.push(`▸ <b>${escapeHtml(item.name)}</b><i>${urgencyPart}</i>${streakPart}`);
         }
-        if (activeCatchups.length > 6) {
-            lines.push(`• <i>+ ${activeCatchups.length - 6} autre(s) rattrapage(s)</i>`);
-        }
+        if (activeCatchups.length > 6) cLines.push(`<i>+ ${activeCatchups.length - 6} autre(s)</i>`);
+        blocks.push(tgCard(`RATTRAPAGE DISPONIBLE (${activeCatchups.length})`, cLines));
     }
 
-    let message = lines.join('\n');
-    if (message.length > 3950) {
-        message = `${message.slice(0, 3900)}\n\n<i>… (résumé tronqué pour limite Telegram)</i>`;
-    }
-    return { shouldSend, message, stats, todayISO };
+    return { shouldSend, message: joinTelegramBlocks(blocks), stats, todayISO };
 }
 
 export function evaluateCategoryBudgetCeilings({
@@ -783,44 +791,51 @@ export function evaluateCategoryBudgetCeilings({
     };
 }
 
-const renderGaugeBar = (pct) => {
-    const filled = Math.min(10, Math.max(0, Math.round((Number(pct) || 0) / 10)));
-    return `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}]`;
+const renderGaugeBar = (pct, width = 10) => {
+    const filled = Math.min(width, Math.max(0, Math.round(((Number(pct) || 0) / 100) * width)));
+    return `${'▰'.repeat(filled)}${'▱'.repeat(width - filled)}`;
 };
 
 export function buildCategoryCeilingsReportHtml(evalResult, todayISO = '') {
     const { monthPrefix, monthElapsedPct, items } = evalResult;
+    const dateTag = todayISO ? ` · ${escapeHtml(toShortDateFr(todayISO))}` : '';
+    const header = `<b>PLAFONDS · ${escapeHtml(monthPrefix)}</b> · <i>Mois à ${monthElapsedPct}%${dateTag}</i>`;
+
     if (!items || items.length === 0) {
-        return (
-            `<b>Plafonds par catégorie (${escapeHtml(monthPrefix)})</b>\n\n` +
-            'Aucun plafond mensuel n’est encore configuré.\n\n' +
-            'Tu peux fixer tes limites dans <b>Budget & Finance → Paramètres</b>.'
-        );
+        return joinTelegramBlocks([
+            header,
+            tgCard('AUCUN PLAFOND CONFIGURÉ', ['Fixe tes limites mensuelles dans <i>Budget &amp; Finance → Paramètres</i>.']),
+        ]);
     }
 
-    const lines = [
-        `<b>Plafonds par catégorie — ${escapeHtml(monthPrefix)}</b>`,
-        `Avancement du mois : <b>${monthElapsedPct}%</b>${todayISO ? ` (${escapeHtml(todayISO)})` : ''}`,
-    ];
-
-    const itemLines = [];
-    for (const c of items.slice(0, 12)) {
+    const formatCeilingEntry = (c) => {
         const statusTag = c.status === 'exceeded'
-            ? ' <b>[DÉPASSÉ]</b>'
+            ? ' · <b>DÉPASSÉ</b>'
             : (c.status === 'warning'
-                ? ' <b>[BIENTÔT ATTEINT]</b>'
-                : (c.status === 'fast_pace' ? ' <i>[rythme élevé]</i>' : ''));
+                ? ' · <b>BIENTÔT ATTEINT</b>'
+                : (c.status === 'fast_pace' ? ' · <i>rythme élevé</i>' : ''));
         const remText = c.remaining >= 0
             ? `reste <b>${escapeHtml(formatEuroSigned(c.remaining).replace(/^\+/, ''))}</b>`
-            : `dépassement de <b>${escapeHtml(formatEuroSigned(Math.abs(c.remaining)).replace(/^\+/, ''))}</b>`;
-        itemLines.push(
-            `• <b>${escapeHtml(c.category)}</b>${statusTag}\n` +
-            `  <code>${renderGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b> · ` +
+            : `<b>+${escapeHtml(formatEuroSigned(Math.abs(c.remaining)).replace(/^\+/, ''))}</b>`;
+        return (
+            `▸ <b>${escapeHtml(c.category)}</b>${statusTag}\n` +
+            `<code>${renderGaugeBar(c.pct)}</code> <b>${Math.round(c.pct)}%</b> · ` +
             `${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))} (${remText})`
         );
-    }
+    };
 
-    return `${lines.join('\n')}\n\n${itemLines.join('\n\n')}`;
+    const sliced = items.slice(0, 12);
+    const alertItems = sliced.filter((c) => c.status !== 'ok');
+    const okItems = sliced.filter((c) => c.status === 'ok');
+
+    const blocks = [header];
+    if (alertItems.length > 0) blocks.push(tgCard(`À SURVEILLER (${alertItems.length})`, alertItems.map(formatCeilingEntry)));
+    if (okItems.length > 0) {
+        const cardTitle = alertItems.length > 0 ? `SOUS CONTRÔLE (${okItems.length})` : `CATÉGORIES (${okItems.length})`;
+        blocks.push(tgCard(cardTitle, okItems.map(formatCeilingEntry), okItems.length > 5 && alertItems.length > 0));
+    }
+    if (items.length > 12) blocks.push(`<i>+ ${items.length - 12} autre(s) catégorie(s)</i>`);
+    return joinTelegramBlocks(blocks);
 }
 
 export function buildWeeklyReviewHtml({
@@ -854,7 +869,7 @@ export function buildWeeklyReviewHtml({
     const nextWeekEndISO = addDaysISO(todayISO, 7);
 
     const blocks = [
-        `<b>BILAN DE LA SEMAINE — ${escapeHtml(toShortDateFr(weekStartISO))} au ${escapeHtml(toShortDateFr(todayISO))}</b>`,
+        `<b>BILAN DE LA SEMAINE · ${escapeHtml(toShortDateFr(weekStartISO))} – ${escapeHtml(toShortDateFr(todayISO))}</b>`,
     ];
 
     if (cfg.sections.budget) {
@@ -894,14 +909,14 @@ export function buildWeeklyReviewHtml({
             .sort((a, b) => b[1] - a[1])
             .slice(0, 3);
 
-        const bLines = ['<b>BUDGET DE LA SEMAINE</b>'];
+        const bLines = [];
+        bLines.push(`▪ Net 7 j : <b>${escapeHtml(formatEuroSigned(net))}</b>`);
         bLines.push(
-            `• Revenus : <b>${escapeHtml(formatEuroSigned(weekIncome))}</b> · Dépenses : <b>${escapeHtml(formatEuroSigned(-weekExpense))}</b>`
+            `▪ Entrées <b>${escapeHtml(formatEuroSigned(weekIncome))}</b> · Sorties <b>${escapeHtml(formatEuroSigned(-weekExpense))}</b>`
         );
-        bLines.push(`• Bilan net 7 j : <b>${escapeHtml(formatEuroSigned(net))}</b>`);
         if (topCats.length > 0) {
             bLines.push(
-                `• Top postes : ${topCats.map(([c, a]) => `${escapeHtml(c)} (${escapeHtml(formatEuroSigned(a).replace(/^\+/, ''))})`).join(', ')}`
+                `▪ Top : ${topCats.map(([c, a]) => `${escapeHtml(c)} (<b>${escapeHtml(formatEuroSigned(a).replace(/^\+/, ''))}</b>)`).join(' · ')}`
             );
         }
 
@@ -919,12 +934,12 @@ export function buildWeeklyReviewHtml({
         const alertCats = catEval.items.filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
         if (alertCats.length > 0) {
             bLines.push(
-                `• Plafonds à surveiller : ${alertCats.slice(0, 3).map((c) => `<b>${escapeHtml(c.category)}</b> (${Math.round(c.pct)}%)`).join(', ')}`
+                `! Plafonds : ${alertCats.slice(0, 3).map((c) => `<b>${escapeHtml(c.category)}</b> (${Math.round(c.pct)}%)`).join(' · ')}`
             );
         } else if (catEval.items.length > 0) {
-            bLines.push(`• Plafonds mensuels : tous dans les clous (${catEval.items.length} suivi(s))`);
+            bLines.push(`✓ Plafonds : tous sous contrôle (${catEval.items.length})`);
         }
-        blocks.push(bLines.join('\n'));
+        blocks.push(tgCard('BUDGET 7 JOURS', bLines));
     }
 
     if (cfg.sections.habits) {
@@ -951,17 +966,17 @@ export function buildWeeklyReviewHtml({
         streakRanking.sort((a, b) => b.streak - a.streak);
         const rate = scheduledSlots > 0 ? Math.round((doneSlots / scheduledSlots) * 100) : 0;
 
-        const hLines = ['<b>HABITUDES SUR LE CYCLE</b>'];
+        const hLines = [];
         if (userHabits.length === 0) {
-            hLines.push('• Aucune habitude active suivie.');
+            hLines.push('— Aucune habitude active suivie');
         } else {
-            hLines.push(`• Réussite récente : <b>${doneSlots}/${scheduledSlots}</b> (${rate}%)`);
+            hLines.push(`<code>${renderGaugeBar(rate)}</code> <b>${rate}%</b> <i>(${doneSlots}/${scheduledSlots})</i>`);
             const best = streakRanking.filter((s) => s.streak > 0).slice(0, 3);
             if (best.length > 0) {
-                hLines.push(`• Meilleures séries : ${best.map((b) => `<b>${escapeHtml(b.name)}</b> (${b.streak} j)`).join(', ')}`);
+                hLines.push(`▪ Séries : ${best.map((b) => `<b>${escapeHtml(b.name)}</b> (${b.streak} j)`).join(' · ')}`);
             }
         }
-        blocks.push(hLines.join('\n'));
+        blocks.push(tgCard('HABITUDES', hLines));
     }
 
     if (cfg.sections.todos) {
@@ -977,14 +992,14 @@ export function buildWeeklyReviewHtml({
         const nextWeek = accessibleTodos.filter((t) => t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) && String(t.deadline).slice(0, 10) >= todayISO && String(t.deadline).slice(0, 10) <= nextWeekEndISO);
         const highPri = accessibleTodos.filter((t) => t.priority === 'high');
 
-        const tLines = [`<b>TÂCHES & PRIORITÉS (${accessibleTodos.length} en cours)</b>`];
-        tLines.push(`• Retards : <b>${overdue.length}</b> · À boucler cette semaine : <b>${nextWeek.length}</b>`);
+        const tLines = [];
+        tLines.push(`▪ Retards : <b>${overdue.length}</b> · À boucler (7 j) : <b>${nextWeek.length}</b>`);
         const topFocus = [...overdue, ...highPri.filter((h) => !overdue.includes(h)), ...nextWeek.filter((n) => !overdue.includes(n) && !highPri.includes(n))].slice(0, 4);
         for (const t of topFocus) {
-            const dl = t.deadline ? ` (${toShortDateFr(String(t.deadline).slice(0, 10))})` : '';
-            tLines.push(`• ${escapeHtml(t.text || 'Tâche')}${escapeHtml(dl)}`);
+            const dl = t.deadline ? ` <i>(${toShortDateFr(String(t.deadline).slice(0, 10))})</i>` : '';
+            tLines.push(`▸ ${escapeHtml(t.text || 'Tâche')}${dl}`);
         }
-        blocks.push(tLines.join('\n'));
+        blocks.push(tgCard(`TO-DO (${accessibleTodos.length} actives)`, tLines));
     }
 
     if (cfg.sections.projects) {
@@ -1002,18 +1017,19 @@ export function buildWeeklyReviewHtml({
                 }
             }
         }
-        const pLines = [`<b>PROJETS ACTIFS (${activeProjects.length})</b>`];
+        const pLines = [];
         if (activeProjects.length === 0) {
-            pLines.push('• Aucun projet actif.');
+            pLines.push('— Aucun projet actif');
         } else {
             for (const p of activeProjects.slice(0, 4)) {
-                pLines.push(`• <b>${escapeHtml(p.title || 'Projet')}</b> — <b>${Number(p.progress) || 0}%</b>`);
+                const prog = Number(p.progress) || 0;
+                pLines.push(`▸ <b>${escapeHtml(p.title || 'Projet')}</b>\n  <code>${renderGaugeBar(prog, 8)}</code> <b>${prog}%</b>`);
             }
             if (upcomingDeadlines.length > 0) {
-                pLines.push(`• Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
+                pLines.push(`▪ Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
             }
         }
-        blocks.push(pLines.join('\n'));
+        blocks.push(tgCard(`PROJETS ACTIFS (${activeProjects.length})`, pLines));
     }
 
     if (cfg.sections.nextWeek) {
@@ -1045,26 +1061,22 @@ export function buildWeeklyReviewHtml({
             });
         }
         nextEvs.sort((a, b) => a.ms - b.ms);
-        const eLines = [`<b>SEMAINE À VENIR (${nextEvs.length} RDV)</b>`];
+        const eLines = [];
         if (nextEvs.length === 0) {
-            eLines.push('• Aucun événement planifié sur les 7 prochains jours.');
+            eLines.push('— Aucun événement sur les 7 prochains jours');
         } else {
             for (const ev of nextEvs.slice(0, 6)) {
-                eLines.push(`• <b>${escapeHtml(ev.dateLabel)} ${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
+                eLines.push(`▸ <b>${escapeHtml(ev.dateLabel)} ${escapeHtml(ev.timeLabel)}</b> · ${escapeHtml(ev.title)}`);
             }
         }
-        blocks.push(eLines.join('\n'));
+        blocks.push(tgCard(`SEMAINE À VENIR (${nextEvs.length} RDV)`, eLines));
     }
 
     if (blocks.length === 1) {
-        blocks.push('• Aucune section activée dans Paramètres → Bilan Hebdomadaire.');
+        blocks.push(tgCard('', ['Aucune section activée dans Paramètres → Bilan Hebdomadaire.']));
     }
 
-    let message = blocks.join('\n\n');
-    if (message.length > 3950) {
-        message = `${message.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
-    }
-    return message;
+    return joinTelegramBlocks(blocks);
 }
 
 /**
@@ -1297,66 +1309,62 @@ export function buildBudgetAndProjectsSummaryHtml(evalResult) {
         projectOverdue,
     } = evalResult;
 
-    const blocks = [`<b>CONTRÔLE BUDGET & PROJETS — ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
+    const blocks = [`<b>CONTRÔLE BUDGET & PROJETS · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`];
 
-    const bLines = ['<b>BUDGET & SÉCURITÉ</b>'];
+    const bLines = [];
     if (safetyBreaches.length === 0) {
-        bLines.push('• Tous vos comptes surveillés sont au-dessus de leur seuil de sécurité.');
+        bLines.push('✓ Seuils de sécurité respectés');
     } else {
         for (const sb of safetyBreaches) {
             bLines.push(
-                `• <b>[Sous seuil]</b> ${escapeHtml(sb.accountName)} : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b> (seuil ${escapeHtml(formatEuroSigned(sb.safetyAmount))})`
+                `! <b>Sous seuil</b> · ${escapeHtml(sb.accountName)} : <b>${escapeHtml(formatEuroSigned(sb.balance))}</b> <i>(seuil ${escapeHtml(formatEuroSigned(sb.safetyAmount))})</i>`
             );
         }
     }
 
     const totalBudgetOps = budgetDueToday.length + budgetDueTomorrow.length;
     if (totalBudgetOps === 0) {
-        bLines.push('• Aucune opération planifiée ou récurrente due aujourd’hui ou demain.');
+        bLines.push('— Aucune échéance due (J0 / J+1)');
     } else {
         for (const op of budgetDueToday.slice(0, 5)) {
             const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
-            bLines.push(`• <b>[Aujourd’hui]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
+            bLines.push(`▸ <b>Auj.</b> · ${escapeHtml(op.description)} · <b>${escapeHtml(formatEuroSigned(signAmt))}</b> <i>(${escapeHtml(op.accountName)})</i>`);
         }
         for (const op of budgetDueTomorrow.slice(0, 5)) {
             const signAmt = op.type === 'income' ? op.amount : (op.type === 'expense' ? -op.amount : op.amount);
-            bLines.push(`• <b>[Demain]</b> ${escapeHtml(op.description)} (${escapeHtml(formatEuroSigned(signAmt))} · ${escapeHtml(op.accountName)})`);
+            bLines.push(`▸ <b>Demain</b> · ${escapeHtml(op.description)} · <b>${escapeHtml(formatEuroSigned(signAmt))}</b> <i>(${escapeHtml(op.accountName)})</i>`);
         }
     }
     const alertCeilings = (categoryCeilings || []).filter((c) => c.status === 'exceeded' || c.status === 'warning' || c.status === 'fast_pace');
     if (alertCeilings.length > 0) {
         for (const c of alertCeilings.slice(0, 5)) {
-            const badge = c.status === 'exceeded' ? 'Plafond dépassé' : (c.status === 'warning' ? 'Bientôt atteint' : 'Rythme rapide');
+            const badge = c.status === 'exceeded' ? 'Dépassé' : (c.status === 'warning' ? 'Bientôt atteint' : 'Rythme élevé');
             bLines.push(
-                `• <b>[${badge}]</b> ${escapeHtml(c.category)} : <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))})`
+                `! <b>${badge}</b> · ${escapeHtml(c.category)} : <code>${renderGaugeBar(c.pct, 6)}</code> <b>${Math.round(c.pct)}%</b> (${escapeHtml(formatEuroSigned(c.spent).replace(/^\+/, ''))} / ${escapeHtml(formatEuroSigned(c.ceiling).replace(/^\+/, ''))})`
             );
         }
     } else if (categoryCeilings.length > 0) {
-        bLines.push(`• Plafonds catégories : tous sous contrôle (${categoryCeilings.length} configuré(s))`);
+        bLines.push(`✓ Plafonds : ${categoryCeilings.length} suivi(s) sous contrôle`);
     }
-    blocks.push(bLines.join('\n'));
+    blocks.push(tgCard('BUDGET & SÉCURITÉ', bLines));
 
-    const pLines = ['<b>PROJETS & ÉTAPES</b>'];
+    const pLines = [];
     if (projectOverdue.length === 0 && projectDueToday.length === 0 && projectDueTomorrow.length === 0) {
-        pLines.push('• Aucune échéance projet en retard, aujourd’hui ou demain.');
+        pLines.push('— Aucune échéance immédiate');
     } else {
         for (const o of projectOverdue.slice(0, 4)) {
-            pLines.push(`• <b>[${escapeHtml(o.label)}]</b> ${escapeHtml(o.title)}`);
+            pLines.push(`! <b>${escapeHtml(o.label)}</b> · ${escapeHtml(o.title)}`);
         }
         for (const p of projectDueToday.slice(0, 4)) {
             const desc = p.kind === 'steps' ? `${p.title} (${p.stepNames.length} étape(s) : ${p.stepNames.slice(0, 2).join(', ')})` : `${p.title} (${p.progress}%)`;
-            pLines.push(`• <b>[Aujourd’hui]</b> ${escapeHtml(desc)}`);
+            pLines.push(`▸ <b>Auj.</b> · ${escapeHtml(desc)}`);
         }
         for (const p of projectDueTomorrow.slice(0, 4)) {
             const desc = p.kind === 'steps' ? `${p.title} (${p.stepNames.length} étape(s) : ${p.stepNames.slice(0, 2).join(', ')})` : `${p.title} (${p.progress}%)`;
-            pLines.push(`• <b>[Demain]</b> ${escapeHtml(desc)}`);
+            pLines.push(`▸ <b>Demain</b> · ${escapeHtml(desc)}`);
         }
     }
-    blocks.push(pLines.join('\n'));
+    blocks.push(tgCard('PROJETS & ÉTAPES', pLines));
 
-    let msg = blocks.join('\n\n');
-    if (msg.length > 3950) {
-        msg = `${msg.slice(0, 3900)}\n\n<i>… (tronqué pour limite Telegram)</i>`;
-    }
-    return msg;
+    return joinTelegramBlocks(blocks);
 }
