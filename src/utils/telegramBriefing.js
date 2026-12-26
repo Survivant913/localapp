@@ -695,22 +695,54 @@ export function evaluateCategoryBudgetCeilings({
     const validIds = new Set((visibleAccounts.length > 0 ? visibleAccounts : accessibleAccounts).map((a) => String(a.id)));
 
     const spentByCat = new Map();
-    const normStr = (v) => String(v || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const normStr = (v) => String(v || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[’']/g, "'")
+        .replace(/\s+/g, ' ');
+
+    const EXTRA_ALIASES = {
+        alimentation: 'Courses & Supermarché',
+        'alimentation & courses': 'Courses & Supermarché',
+        courses: 'Courses & Supermarché',
+        'logement & charges': 'Loyer & Charges',
+        abonnements: 'Logiciels, Cloud & Outils pro',
+        'abonnements & logiciels': 'Logiciels, Cloud & Outils pro',
+        transport: 'Carburant & Énergie',
+        'transports & essence': 'Carburant & Énergie',
+        'sante & mutuelle': 'Médecin généraliste & Spécialiste',
+        'loisirs & restaurants': 'Restaurants & Gastronomie',
+        'materiel pro': 'High-Tech, Informatique & Téléphonie',
+        'urssaf & impots': 'Impôt sur le revenu',
+        'urssaf / impots': 'Impôt sur le revenu',
+        'frais bancaires': 'Frais bancaires, Cartes & Cotisations',
+        'autre depense': 'Autre dépense',
+        'non categorise': 'Autre dépense',
+    };
+    const rawBudgetKeys = new Set(entries.map(([rawCat]) => normStr(rawCat)));
+    const resolveCat = (raw) => {
+        const direct = resolveCategoryLabel(raw, 'expense');
+        const n = normStr(direct);
+        if (rawBudgetKeys.has(n)) return direct;
+        return EXTRA_ALIASES[n] || direct;
+    };
 
     for (const t of transactions || []) {
-        if (!t || t.type !== 'expense') continue;
-        const aid = String(t.accountId || t.account_id || '');
+        if (!t || String(t.type || '').trim().toLowerCase() !== 'expense') continue;
+        const aid = String(t.accountId ?? t.account_id ?? '').trim();
         if (validIds.size > 0 && !validIds.has(aid)) continue;
         const txDate = resolveTxDateISO(t.date, timezone);
-        if (!txDate || !txDate.startsWith(monthPrefix) || txDate > todayISO) continue;
-        const cat = resolveCategoryLabel(t.category, 'expense');
-        const amt = Number(t.amount) || 0;
+        if (!txDate || !txDate.startsWith(monthPrefix)) continue;
+        const cat = resolveCat(t.category);
+        const amt = parseFloat(String(t.amount ?? 0).replace(',', '.')) || 0;
         if (amt <= 0) continue;
         spentByCat.set(normStr(cat), (spentByCat.get(normStr(cat)) || 0) + amt);
     }
 
     const items = entries.map(([rawCat, rawCeiling]) => {
-        const category = resolveCategoryLabel(rawCat, 'expense');
+        const category = resolveCat(rawCat);
         const ceiling = Math.round((Number(rawCeiling) || 0) * 100) / 100;
         const spent = Math.round((spentByCat.get(normStr(category)) || 0) * 100) / 100;
         const remaining = Math.round((ceiling - spent) * 100) / 100;

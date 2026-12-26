@@ -422,23 +422,74 @@ const normalizeBudgetAlertOptions = (raw: any) => {
 };
 
 const LEGACY_CAT_MAP: Record<string, string> = {
-    alimentation: 'Courses & Supermarché',
-    courses: 'Courses & Supermarché',
-    transport: 'Carburant & Énergie',
+    alim: 'Courses & Supermarché',
     logement: 'Loyer & Charges',
-    loisirs: 'Cadeaux, Anniversaires & Fêtes',
-    sante: 'Pharmacie & Médicaments',
-    salaire: 'Salaire principal',
-    freelance: 'Revenus Freelance / Micro-entreprise',
+    abos: 'Logiciels, Cloud & Outils pro',
+    transports: 'Carburant & Énergie',
+    sante: 'Médecin généraliste & Spécialiste',
+    loisirs: 'Restaurants & Gastronomie',
+    matos: 'High-Tech, Informatique & Téléphonie',
+    urssaf: 'Impôt sur le revenu',
+    frais_bancaires: 'Frais bancaires, Cartes & Cotisations',
     autre: 'Autre dépense',
+    salaire: 'Salaire principal',
+    'Non catégorisé': 'Autre dépense',
 };
 
-const resolveBotCategoryLabel = (cat: unknown, type = 'expense'): string => {
+const LEGACY_CAT_NORMALIZED_MAP: Record<string, string> = {
+    alim: 'Courses & Supermarché',
+    alimentation: 'Courses & Supermarché',
+    'alimentation & courses': 'Courses & Supermarché',
+    courses: 'Courses & Supermarché',
+    logement: 'Loyer & Charges',
+    'logement & charges': 'Loyer & Charges',
+    abos: 'Logiciels, Cloud & Outils pro',
+    abonnements: 'Logiciels, Cloud & Outils pro',
+    'abonnements & logiciels': 'Logiciels, Cloud & Outils pro',
+    transports: 'Carburant & Énergie',
+    transport: 'Carburant & Énergie',
+    'transports & essence': 'Carburant & Énergie',
+    sante: 'Médecin généraliste & Spécialiste',
+    'sante & mutuelle': 'Médecin généraliste & Spécialiste',
+    loisirs: 'Restaurants & Gastronomie',
+    'loisirs & restaurants': 'Restaurants & Gastronomie',
+    matos: 'High-Tech, Informatique & Téléphonie',
+    'materiel pro': 'High-Tech, Informatique & Téléphonie',
+    urssaf: 'Impôt sur le revenu',
+    'urssaf & impots': 'Impôt sur le revenu',
+    'urssaf / impots': 'Impôt sur le revenu',
+    frais_bancaires: 'Frais bancaires, Cartes & Cotisations',
+    'frais bancaires': 'Frais bancaires, Cartes & Cotisations',
+    autre: 'Autre dépense',
+    'autre depense': 'Autre dépense',
+    'non categorise': 'Autre dépense',
+    salaire: 'Salaire principal',
+    'revenu / ca': 'Salaire principal',
+    "revenu / chiffre d'affaires": 'Salaire principal',
+    freelance: 'Revenus Freelance / Micro-entreprise',
+};
+
+const resolveBotCategoryLabel = (
+    cat: unknown,
+    type = 'expense',
+    directBudgetKeys?: Set<string>
+): string => {
     const c = String(cat ?? '').trim();
     if (!c) return type === 'income' ? 'Autre revenu' : 'Autre dépense';
     if (LEGACY_CAT_MAP[c]) {
         if (c === 'autre' && type === 'income') return 'Autre revenu';
         return LEGACY_CAT_MAP[c];
+    }
+    const norm = normalizeSearch(c);
+    if (directBudgetKeys && directBudgetKeys.has(norm)) {
+        return c;
+    }
+    const alias = LEGACY_CAT_NORMALIZED_MAP[norm];
+    if (alias) {
+        if ((norm === 'autre' || norm === 'autre depense' || norm === 'non categorise') && type === 'income') {
+            return 'Autre revenu';
+        }
+        return alias;
     }
     return c;
 };
@@ -502,22 +553,24 @@ const evaluateCategoryBudgetCeilingsData = (params: {
     const visibleAccounts = accessibleAccounts.filter((a) => !hiddenSet.has(String(a.id)));
     const validIds = new Set((visibleAccounts.length > 0 ? visibleAccounts : accessibleAccounts).map((a) => String(a.id)));
 
+    const rawBudgetKeys = new Set(entries.map(([rawCat]) => normalizeSearch(rawCat)));
+
     const spentByCat = new Map<string, number>();
     for (const t of transactions || []) {
-        if (!t || t.type !== 'expense') continue;
-        const aid = String(t.account_id || t.accountId || '');
+        if (!t || String(t.type || '').trim().toLowerCase() !== 'expense') continue;
+        const aid = String(t.account_id ?? t.accountId ?? '').trim();
         if (validIds.size > 0 && !validIds.has(aid)) continue;
         const txDate = resolveDateISOInTZ(t.date, timezone);
-        if (!txDate || !txDate.startsWith(monthPrefix) || txDate > todayISO) continue;
-        const cat = resolveBotCategoryLabel(t.category, 'expense');
-        const amt = Number(t.amount) || 0;
+        if (!txDate || !txDate.startsWith(monthPrefix)) continue;
+        const cat = resolveBotCategoryLabel(t.category, 'expense', rawBudgetKeys);
+        const amt = parseFloat(String(t.amount ?? 0).replace(',', '.')) || 0;
         if (amt <= 0) continue;
         const key = normalizeSearch(cat);
         spentByCat.set(key, (spentByCat.get(key) || 0) + amt);
     }
 
     const items = entries.map(([rawCat, rawCeiling]) => {
-        const category = resolveBotCategoryLabel(rawCat, 'expense');
+        const category = resolveBotCategoryLabel(rawCat, 'expense', rawBudgetKeys);
         const normCategory = normalizeSearch(category);
         const ceiling = Math.round((Number(rawCeiling) || 0) * 100) / 100;
         const spent = Math.round((spentByCat.get(normCategory) || 0) * 100) / 100;
@@ -1540,7 +1593,11 @@ async function fetchAllTransactions(supabaseAdmin: any) {
             .select('id, account_id, amount, type, date, category, description, archived')
             .order('id', { ascending: true })
             .range(from, from + pageSize - 1);
-        if (error || !data || data.length === 0) break;
+        if (error) {
+            console.error('fetchAllTransactions error:', error.message);
+            break;
+        }
+        if (!data || data.length === 0) break;
         all.push(...data);
         if (data.length < pageSize) break;
     }
@@ -3721,7 +3778,12 @@ Deno.serve(async (req: Request) => {
                             accountShares: shRes.data || [],
                             transactions: txRes.data || [],
                         });
-                        const normCat = normalizeSearch(resolveBotCategoryLabel(row.category, 'expense'));
+                        const rawBudgetKeys = new Set(
+                            Object.entries(profSettings.categoryBudgets)
+                                .filter(([, v]) => Number(v) > 0)
+                                .map(([k]) => normalizeSearch(k))
+                        );
+                        const normCat = normalizeSearch(resolveBotCategoryLabel(row.category, 'expense', rawBudgetKeys));
                         const matchCeil = catEval.items.find((c) => c.normCategory === normCat);
                         if (matchCeil) {
                             if (matchCeil.status === 'exceeded') {
