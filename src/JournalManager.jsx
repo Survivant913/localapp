@@ -6,6 +6,7 @@ import {
     FolderPlus, FolderInput, Clock, Check, AlertCircle, Save, Printer
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import TiptapEditor from './TiptapEditor';
@@ -911,6 +912,13 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                 }));
             }
             setShareEmailInput('');
+            await insertNotifications(supabase, [{
+                user_email: email,
+                title: 'Carnet partagé',
+                message: `${cleanEmail || 'Un collaborateur'} a partagé le carnet « ${shareModalFolder.name || 'Carnet'} » avec vous`,
+                type: 'journal',
+                link: `?module=journal&id=${shareModalFolder.id}`,
+            }]);
             await onJournalSync?.({ kind: 'share_added', folderId: shareModalFolder.id });
             await resyncJournal?.();
         } catch (err) {

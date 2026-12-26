@@ -14,6 +14,13 @@ const JSON_HEADERS = {
 const normalizeEmail = (email: unknown): string =>
     String(email ?? '').trim().toLowerCase();
 
+const normalizeSearch = (str: unknown): string =>
+    String(str ?? '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+
 const isValidChatId = (raw: unknown): boolean =>
     /^-?\d{5,20}$/.test(String(raw ?? '').trim());
 
@@ -223,8 +230,8 @@ Deno.serve(async (req: Request) => {
     const nowMs = now.getTime();
     const isoMinus48h = new Date(nowMs - 48 * 3600_000).toISOString();
     const isoPlus48h = new Date(nowMs + 48 * 3600_000).toISOString();
+    const isoMinus30m = new Date(nowMs - 30 * 60_000).toISOString();
     const isoMinus15m = new Date(nowMs - 15 * 60_000).toISOString();
-    const isoMinus10m = new Date(nowMs - 10 * 60_000).toISOString();
     const isoMinus30d = new Date(nowMs - 30 * 24 * 3600_000).toISOString();
 
     // 1. Récupérer les utilisateurs ayant activé Telegram
@@ -280,19 +287,18 @@ Deno.serve(async (req: Request) => {
             notifyEvents: tg.notifyEvents !== false,
             notifyTodos: tg.notifyTodos !== false,
             notifyInvites: tg.notifyInvites !== false,
-            notifyMessages: tg.notifyMessages === true,
+            notifyMessages: tg.notifyMessages !== false,
             timezone: safeTimezone(tg.timezone),
         };
     });
 
     const userIds = users.map((u) => u.id);
-
-    // 3. Charger les logs récents + données sources en parallèle
-    const needEvents = users.some((u) => u.notifyEvents);
-    const needTodos = users.some((u) => u.notifyTodos);
+    const needEvents = users.some((u) => u.notifyEvents || u.notifyInvites);
+    const needTodos = users.some((u) => u.notifyTodos || u.notifyInvites);
     const needInvites = users.some((u) => u.notifyInvites);
     const needMessages = users.some((u) => u.notifyMessages);
 
+    // 3. Charger logs récents + toutes les tables nécessaires en parallèle
     const [
         logsRes,
         eventsRes,
@@ -302,8 +308,21 @@ Deno.serve(async (req: Request) => {
         todoSharesRes,
         notifsRes,
         dmRes,
+        chatRoomsRes,
         chatPartsRes,
         chatMsgsRes,
+        contactsRes,
+        venturesRes,
+        ventureSharesRes,
+        ventureChatsRes,
+        journalFoldersRes,
+        journalSharesRes,
+        projectsRes,
+        projectSharesRes,
+        accountsRes,
+        accountSharesRes,
+        prospectionBoardsRes,
+        prospectionSharesRes,
     ] = await Promise.all([
         supabaseAdmin
             .from('telegram_dispatch_log')
@@ -320,9 +339,9 @@ Deno.serve(async (req: Request) => {
         needEvents
             ? supabaseAdmin
                 .from('event_participants')
-                .select('event_id, user_email, status')
+                .select('id, event_id, user_email, status, created_at')
             : Promise.resolve({ data: [] }),
-        needTodos
+        users.some((u) => u.notifyTodos)
             ? supabaseAdmin
                 .from('todos')
                 .select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id')
@@ -336,32 +355,102 @@ Deno.serve(async (req: Request) => {
         needTodos
             ? supabaseAdmin
                 .from('todo_list_shares')
-                .select('list_id, user_email')
+                .select('id, list_id, user_email, created_at')
             : Promise.resolve({ data: [] }),
         needInvites
             ? supabaseAdmin
                 .from('notifications')
                 .select('id, user_email, title, message, type, is_read, created_at')
-                .eq('is_read', false)
-                .gte('created_at', isoMinus15m)
+                .gte('created_at', isoMinus30m)
             : Promise.resolve({ data: [] }),
         needMessages
             ? supabaseAdmin
                 .from('direct_messages')
                 .select('id, sender_email, receiver_email, content, created_at')
-                .gte('created_at', isoMinus10m)
+                .gte('created_at', isoMinus15m)
             : Promise.resolve({ data: [] }),
-        needMessages
+        (needMessages || needInvites)
+            ? supabaseAdmin
+                .from('chat_rooms')
+                .select('id, name, created_by')
+            : Promise.resolve({ data: [] }),
+        (needMessages || needInvites)
             ? supabaseAdmin
                 .from('chat_participants')
-                .select('room_id, user_email, user_id, status, last_read_at, chat_rooms(name)')
-                .eq('status', 'accepted')
+                .select('id, room_id, user_email, user_id, status, last_read_at, created_at')
             : Promise.resolve({ data: [] }),
         needMessages
             ? supabaseAdmin
                 .from('chat_messages')
                 .select('id, room_id, sender_id, content, created_at')
-                .gte('created_at', isoMinus10m)
+                .gte('created_at', isoMinus15m)
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('contacts')
+                .select('id, user_id, contact_email, sender_email, status, created_at')
+                .eq('status', 'pending')
+                .gte('created_at', isoMinus30m)
+            : Promise.resolve({ data: [] }),
+        (needMessages || needInvites)
+            ? supabaseAdmin
+                .from('ventures')
+                .select('id, user_id, title')
+            : Promise.resolve({ data: [] }),
+        (needMessages || needInvites)
+            ? supabaseAdmin
+                .from('venture_shares')
+                .select('id, venture_id, user_email, created_at')
+            : Promise.resolve({ data: [] }),
+        needMessages
+            ? supabaseAdmin
+                .from('venture_chats')
+                .select('id, venture_id, user_email, message, created_at')
+                .gte('created_at', isoMinus15m)
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('journal_folders')
+                .select('id, name')
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('journal_shares')
+                .select('id, folder_id, user_email, created_at')
+                .gte('created_at', isoMinus30m)
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('projects')
+                .select('id, title')
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('project_shares')
+                .select('id, project_id, user_email, created_at')
+                .gte('created_at', isoMinus30m)
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('accounts')
+                .select('id, name')
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('account_shares')
+                .select('id, account_id, user_email, created_at')
+                .gte('created_at', isoMinus30m)
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('prospection_boards')
+                .select('id, title')
+            : Promise.resolve({ data: [] }),
+        needInvites
+            ? supabaseAdmin
+                .from('prospection_shares')
+                .select('id, board_id, user_email, created_at')
+                .gte('created_at', isoMinus30m)
             : Promise.resolve({ data: [] }),
     ]);
 
@@ -370,13 +459,74 @@ Deno.serve(async (req: Request) => {
         sentKeysSet.add(`${row.user_id}::${row.dispatch_key}`);
     }
 
-    const participantsByEvent = new Map<string, Array<{ user_email: string; status: string }>>();
+    const participantsByEvent = new Map<string, Array<{ id: string; user_email: string; status: string; created_at?: string }>>();
     for (const ep of eventPartsRes.data || []) {
         const key = String(ep.event_id);
         const list = participantsByEvent.get(key) || [];
-        list.push({ user_email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+        list.push({
+            id: String(ep.id),
+            user_email: normalizeEmail(ep.user_email),
+            status: String(ep.status || 'pending').toLowerCase(),
+            created_at: ep.created_at,
+        });
         participantsByEvent.set(key, list);
     }
+
+    const chatRoomById = new Map<string, { name: string; created_by?: string }>();
+    for (const r of chatRoomsRes.data || []) {
+        chatRoomById.set(String(r.id), { name: String(r.name || 'Groupe'), created_by: r.created_by });
+    }
+
+    const ventureById = new Map<string, { user_id?: string; title: string }>();
+    for (const v of venturesRes.data || []) {
+        ventureById.set(String(v.id), { user_id: v.user_id ? String(v.user_id) : undefined, title: String(v.title || 'Workspace') });
+    }
+
+    const folderNameById = new Map<string, string>();
+    for (const f of journalFoldersRes.data || []) {
+        folderNameById.set(String(f.id), String(f.name || 'Carnet'));
+    }
+
+    const projectTitleById = new Map<string, string>();
+    for (const p of projectsRes.data || []) {
+        projectTitleById.set(String(p.id), String(p.title || 'Projet'));
+    }
+
+    const accountNameById = new Map<string, string>();
+    for (const a of accountsRes.data || []) {
+        accountNameById.set(String(a.id), String(a.name || 'Compte'));
+    }
+
+    const prospectionTitleById = new Map<string, string>();
+    for (const b of prospectionBoardsRes.data || []) {
+        prospectionTitleById.set(String(b.id), String(b.title || 'Campagne'));
+    }
+
+    const listNameById = new Map<string, string>();
+    for (const l of todoListsRes.data || []) {
+        listNameById.set(String(l.id), String(l.name || 'Liste To-Do'));
+    }
+
+    const eventById = new Map<string, any>();
+    for (const ev of eventsRes.data || []) {
+        eventById.set(String(ev.id), ev);
+    }
+
+    const recentNotifTextsByEmail = new Map<string, string[]>();
+    for (const n of notifsRes.data || []) {
+        const em = normalizeEmail(n.user_email);
+        if (!em) continue;
+        const arr = recentNotifTextsByEmail.get(em) || [];
+        arr.push(normalizeSearch(`${n.type || ''} ${n.title || ''} ${n.message || ''}`));
+        recentNotifTextsByEmail.set(em, arr);
+    }
+
+    const hasMatchingNotif = (userEmail: string, tokens: string[]): boolean => {
+        const list = recentNotifTextsByEmail.get(userEmail);
+        if (!list || list.length === 0) return false;
+        const cleanTokens = tokens.map(normalizeSearch).filter(Boolean);
+        return list.some((text) => cleanTokens.some((tok) => text.includes(tok)));
+    };
 
     let totalSent = 0;
     let totalErrors = 0;
@@ -390,7 +540,6 @@ Deno.serve(async (req: Request) => {
             .insert({ user_id: userId, dispatch_key: dispatchKey, sent_at: now.toISOString() });
 
         if (claimErr) {
-            // 23505 = déjà réclamé/envoyé par un autre tick parallèle
             if (claimErr.code === '23505') {
                 sentKeysSet.add(cacheKey);
                 return;
@@ -433,7 +582,7 @@ Deno.serve(async (req: Request) => {
         const localNow = getLocalDateAndMinutes(now, user.timezone);
         const leadMs = user.leadMinutes * 60_000;
 
-        // A. ÉVÉNEMENTS AGENDA
+        // A. ÉVÉNEMENTS AGENDA À VENIR
         if (user.notifyEvents) {
             for (const ev of eventsRes.data || []) {
                 const isOwner = String(ev.user_id) === user.id;
@@ -448,7 +597,6 @@ Deno.serve(async (req: Request) => {
                 const startDt = ev.start_time ? new Date(String(ev.start_time)) : null;
                 if (!startDt || Number.isNaN(startDt.getTime())) continue;
                 const startMs = startDt.getTime();
-
                 const title = escapeHtml(ev.title || 'Événement');
 
                 if (ev.is_all_day) {
@@ -486,14 +634,10 @@ Deno.serve(async (req: Request) => {
 
         // B. TÂCHES TO-DO (strictement isolées par accès liste)
         if (user.notifyTodos) {
-            const listNameById = new Map<string, string>();
             const accessibleListIds = new Set<string>(['default']);
-
             for (const list of todoListsRes.data || []) {
-                const lid = String(list.id);
-                listNameById.set(lid, String(list.name || 'Liste'));
                 if (String(list.user_id) === user.id) {
-                    accessibleListIds.add(lid);
+                    accessibleListIds.add(String(list.id));
                 }
             }
             if (user.email) {
@@ -552,9 +696,10 @@ Deno.serve(async (req: Request) => {
             }
         }
 
-        // C. NOTIFICATIONS & INVITATIONS
+        // C. NOTIFICATIONS & INVITATIONS (table notifications + filets de sécurité natifs sans doublon)
         if (user.notifyInvites && user.email) {
             for (const n of notifsRes.data || []) {
+                if (n.is_read === true) continue;
                 if (normalizeEmail(n.user_email) !== user.email) continue;
                 const key = `notif:${n.id}`;
                 const msg =
@@ -562,9 +707,95 @@ Deno.serve(async (req: Request) => {
                     `${escapeHtml(n.message || '')}`;
                 await claimAndSend(user.id, user.chatId, key, msg);
             }
+
+            // 1. Invitations à un groupe de discussion (chat_participants pending)
+            for (const cp of chatPartsRes.data || []) {
+                if (String(cp.status || '').toLowerCase() !== 'pending') continue;
+                if (normalizeEmail(cp.user_email) !== user.email) continue;
+                if (!cp.created_at || new Date(cp.created_at).toISOString() < isoMinus30m) continue;
+                const roomName = chatRoomById.get(String(cp.room_id))?.name || 'Groupe';
+                if (hasMatchingNotif(user.email, [roomName, 'groupe', 'discussion'])) continue;
+                const key = `chat-invite:${cp.id}`;
+                const msg =
+                    `<b>Invitation à un groupe</b>\n` +
+                    `Vous avez été invité dans la discussion <b>${escapeHtml(roomName)}</b>.`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+
+            // 2. Demandes de contact
+            for (const c of contactsRes.data || []) {
+                if (normalizeEmail(c.contact_email) !== user.email) continue;
+                const sender = normalizeEmail(c.sender_email) || 'Un utilisateur';
+                if (hasMatchingNotif(user.email, [sender, 'contact', 'ami'])) continue;
+                const key = `contact-req:${c.id}`;
+                const msg =
+                    `<b>Nouvelle demande de contact</b>\n` +
+                    `<b>${escapeHtml(sender)}</b> souhaite vous ajouter à ses contacts.`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+
+            // 3. Invitations Agenda (si événement créé récemment hors range start_time)
+            for (const ep of eventPartsRes.data || []) {
+                if (String(ep.status || '').toLowerCase() !== 'pending') continue;
+                if (normalizeEmail(ep.user_email) !== user.email) continue;
+                if (!ep.created_at || new Date(ep.created_at).toISOString() < isoMinus30m) continue;
+                const ev = eventById.get(String(ep.event_id));
+                const evTitle = ev?.title || 'Événement';
+                if (hasMatchingNotif(user.email, [evTitle, 'agenda'])) continue;
+                const key = `ev-invite:${ep.id}`;
+                const msg =
+                    `<b>Invitation Agenda</b>\n` +
+                    `Vous êtes invité à <b>${escapeHtml(evTitle)}</b>.`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+
+            // 4. Partages Workspace / Carnet / To-Do / Projets / Comptes / Démarchage
+            for (const sh of ventureSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) !== user.email) continue;
+                if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
+                const title = ventureById.get(String(sh.venture_id))?.title || 'Workspace';
+                if (hasMatchingNotif(user.email, [title, 'workspace'])) continue;
+                await claimAndSend(user.id, user.chatId, `share:venture:${sh.id}`, `<b>Workspace partagé</b>\nAccès accordé à <b>${escapeHtml(title)}</b>.`);
+            }
+
+            for (const sh of journalSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) !== user.email) continue;
+                const title = folderNameById.get(String(sh.folder_id)) || 'Carnet';
+                if (hasMatchingNotif(user.email, [title, 'carnet', 'journal'])) continue;
+                await claimAndSend(user.id, user.chatId, `share:journal:${sh.id}`, `<b>Carnet partagé</b>\nLe carnet <b>${escapeHtml(title)}</b> a été partagé avec vous.`);
+            }
+
+            for (const sh of todoSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) !== user.email) continue;
+                if (!sh.created_at || new Date(sh.created_at).toISOString() < isoMinus30m) continue;
+                const title = listNameById.get(String(sh.list_id)) || 'Liste To-Do';
+                if (hasMatchingNotif(user.email, [title, 'to-do', 'todo'])) continue;
+                await claimAndSend(user.id, user.chatId, `share:todo:${sh.id}`, `<b>Liste To-Do partagée</b>\nLa liste <b>${escapeHtml(title)}</b> a été partagée avec vous.`);
+            }
+
+            for (const sh of projectSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) !== user.email) continue;
+                const title = projectTitleById.get(String(sh.project_id)) || 'Projet';
+                if (hasMatchingNotif(user.email, [title, 'projet'])) continue;
+                await claimAndSend(user.id, user.chatId, `share:project:${sh.id}`, `<b>Projet partagé</b>\nAccès accordé au projet <b>${escapeHtml(title)}</b>.`);
+            }
+
+            for (const sh of accountSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) !== user.email) continue;
+                const title = accountNameById.get(String(sh.account_id)) || 'Compte bancaire';
+                if (hasMatchingNotif(user.email, [title, 'compte', 'budget'])) continue;
+                await claimAndSend(user.id, user.chatId, `share:account:${sh.id}`, `<b>Compte Budget partagé</b>\nAccès accordé au compte <b>${escapeHtml(title)}</b>.`);
+            }
+
+            for (const sh of prospectionSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) !== user.email) continue;
+                const title = prospectionTitleById.get(String(sh.board_id)) || 'Campagne';
+                if (hasMatchingNotif(user.email, [title, 'demarchage', 'prospection'])) continue;
+                await claimAndSend(user.id, user.chatId, `share:prospection:${sh.id}`, `<b>Campagne Démarchage partagée</b>\nAccès accordé à <b>${escapeHtml(title)}</b>.`);
+            }
         }
 
-        // D. NOUVEAUX MESSAGES (DM + Discussions de groupe acceptées)
+        // D. NOUVEAUX MESSAGES (DM + Discussions de groupe + Chats Workspace)
         if (user.notifyMessages && user.email) {
             for (const dm of dmRes.data || []) {
                 if (normalizeEmail(dm.receiver_email) !== user.email) continue;
@@ -578,13 +809,15 @@ Deno.serve(async (req: Request) => {
 
             const myAcceptedRooms = new Map<string, { name: string; lastReadMs: number }>();
             for (const cp of chatPartsRes.data || []) {
+                if (String(cp.status || '').toLowerCase() !== 'accepted') continue;
                 const emailMatch = normalizeEmail(cp.user_email) === user.email;
                 const idMatch = cp.user_id && String(cp.user_id) === user.id;
                 if (!emailMatch && !idMatch) continue;
                 if (!cp.room_id) continue;
                 const lastReadMs = cp.last_read_at ? new Date(cp.last_read_at).getTime() : 0;
+                const roomName = chatRoomById.get(String(cp.room_id))?.name || 'Discussion';
                 myAcceptedRooms.set(String(cp.room_id), {
-                    name: String(cp.chat_rooms?.name || 'Discussion'),
+                    name: roomName,
                     lastReadMs: Number.isFinite(lastReadMs) ? lastReadMs : 0,
                 });
             }
@@ -601,6 +834,30 @@ Deno.serve(async (req: Request) => {
                     `<b>Nouveau message — ${escapeHtml(roomMeta.name)}</b>\n` +
                     `De : ${escapeHtml(senderEmail)}\n` +
                     `${escapeHtml(String(cm.content || '').slice(0, 350))}`;
+                await claimAndSend(user.id, user.chatId, key, msg);
+            }
+
+            const myVentureIds = new Set<string>();
+            for (const [vid, v] of ventureById.entries()) {
+                if (v.user_id === user.id) myVentureIds.add(vid);
+            }
+            for (const sh of ventureSharesRes.data || []) {
+                if (normalizeEmail(sh.user_email) === user.email) {
+                    myVentureIds.add(String(sh.venture_id));
+                }
+            }
+
+            for (const vc of ventureChatsRes.data || []) {
+                const vid = String(vc.venture_id);
+                if (!myVentureIds.has(vid)) continue;
+                const senderEmail = normalizeEmail(vc.user_email);
+                if (senderEmail && senderEmail === user.email) continue;
+                const key = `vchat:${vc.id}`;
+                const vTitle = ventureById.get(vid)?.title || 'Workspace';
+                const msg =
+                    `<b>Chat Workspace — ${escapeHtml(vTitle)}</b>\n` +
+                    `De : ${escapeHtml(vc.user_email || 'Collaborateur')}\n` +
+                    `${escapeHtml(String(vc.message || '').slice(0, 350))}`;
                 await claimAndSend(user.id, user.chatId, key, msg);
             }
         }

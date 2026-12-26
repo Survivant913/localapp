@@ -6,6 +6,7 @@ import {
   Reply, CornerDownRight, Pin, PinOff, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 
@@ -311,9 +312,74 @@ export default function ChatManager({ user }) {
     
     // --- GESTION DE GROUPE (MODIFIÉ POUR SUPPRESSION MESSAGES) ---
     
-    const createChat = async () => { if (!inviteEmails || !newChatName) return alert("Champs requis"); const emailList = inviteEmails.split(',').map(e => e.trim()).filter(e => e.length > 0); if (emailList.length === 0) return alert("Aucun email valide"); try { const { data: roomData, error: roomError } = await supabase.from('chat_rooms').insert([{ name: newChatName, created_by: user.id }]).select().single(); if (roomError) throw roomError; const participantsToAdd = [{ room_id: roomData.id, user_email: user.email, user_id: user.id, status: 'accepted' }]; emailList.forEach(email => participantsToAdd.push({ room_id: roomData.id, user_email: email, status: 'pending' })); await supabase.from('chat_participants').insert(participantsToAdd); setIsCreating(false); setInviteEmails(''); setNewChatName(''); fetchRooms(); } catch (err) { alert("Erreur: " + err.message); } };
+    const createChat = async () => {
+        if (!inviteEmails || !newChatName) return alert("Champs requis");
+        const myEmailLower = (user.email || '').trim().toLowerCase();
+        const emailList = [...new Set(
+            inviteEmails
+                .split(',')
+                .map(e => e.trim().toLowerCase())
+                .filter(e => e.length > 0 && e !== myEmailLower)
+        )];
+        if (emailList.length === 0) return alert("Aucun email valide");
+        try {
+            const { data: roomData, error: roomError } = await supabase
+                .from('chat_rooms')
+                .insert([{ name: newChatName.trim(), created_by: user.id }])
+                .select()
+                .single();
+            if (roomError) throw roomError;
+            const participantsToAdd = [{ room_id: roomData.id, user_email: myEmailLower || user.email, user_id: user.id, status: 'accepted' }];
+            emailList.forEach(email => participantsToAdd.push({ room_id: roomData.id, user_email: email, status: 'pending' }));
+            const { error: partErr } = await supabase.from('chat_participants').insert(participantsToAdd);
+            if (partErr) throw partErr;
+
+            await insertNotifications(
+                supabase,
+                emailList.map(email => ({
+                    user_email: email,
+                    title: 'Invitation à un groupe',
+                    message: `${myEmailLower || 'Un collaborateur'} vous invite dans « ${newChatName.trim()} »`,
+                    type: 'chat',
+                    link: `?module=chat&roomId=${roomData.id}`,
+                }))
+            );
+
+            setIsCreating(false);
+            setInviteEmails('');
+            setNewChatName('');
+            fetchRooms();
+        } catch (err) {
+            alert("Erreur: " + err.message);
+        }
+    };
     
-    const handleAddMember = async () => { if (!newMemberEmail.trim()) return; if (participants.some(p => p.user_email === newMemberEmail.trim())) return alert("Déjà membre"); try { await supabase.from('chat_participants').insert([{ room_id: activeRoom.id, user_email: newMemberEmail.trim(), status: 'pending' }]); setNewMemberEmail(''); } catch (err) { alert("Erreur: " + err.message); } };
+    const handleAddMember = async () => {
+        const cleanMember = newMemberEmail.trim().toLowerCase();
+        if (!cleanMember || !activeRoom) return;
+        const myEmailLower = (user.email || '').trim().toLowerCase();
+        if (cleanMember === myEmailLower) return alert("Vous êtes déjà membre");
+        if (participants.some(p => (p.user_email || '').trim().toLowerCase() === cleanMember)) return alert("Déjà membre");
+        try {
+            const { error: addErr } = await supabase
+                .from('chat_participants')
+                .insert([{ room_id: activeRoom.id, user_email: cleanMember, status: 'pending' }]);
+            if (addErr) throw addErr;
+
+            await insertNotifications(supabase, [{
+                user_email: cleanMember,
+                title: 'Invitation à un groupe',
+                message: `${myEmailLower || 'Un collaborateur'} vous a ajouté au groupe « ${activeRoom.name || 'Discussion'} »`,
+                type: 'chat',
+                link: `?module=chat&roomId=${activeRoom.id}`,
+            }]);
+
+            setNewMemberEmail('');
+            fetchParticipants(activeRoom.id);
+        } catch (err) {
+            alert("Erreur: " + err.message);
+        }
+    };
     
     const handleInvitation = async (roomId, accept) => { if (accept) { await supabase.from('chat_participants').update({ status: 'accepted', user_id: user.id }).match({ room_id: roomId, user_email: user.email }); const updatedRoom = { ...activeRoom, status: 'accepted' }; setActiveRoom(updatedRoom); fetchRooms(); } else { await supabase.from('chat_participants').delete().match({ room_id: roomId, user_email: user.email }); fetchRooms(); setActiveRoom(null); } };
     

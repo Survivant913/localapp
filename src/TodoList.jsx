@@ -5,6 +5,7 @@ import {
     FolderInput, Copy, ChevronLeft, ChevronRight, Layers, Check, AlertCircle
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 import {
     buildCleanTodoState,
     filterAccessibleTodoLists,
@@ -545,10 +546,18 @@ export default function TodoList({ data, updateData }) {
             return;
         }
         const newShare = { id: generateUUID(), list_id: activeListId, user_email: clean, owner_id: currentUserId };
+        const targetList = allLists.find(l => String(l.id) === String(activeListId));
         updateData(
             { ...data, todo_list_shares: [...todoListShares, newShare] },
             { table: 'todo_list_shares', data: newShare, action: 'insert' }
         );
+        insertNotifications(supabase, [{
+            user_email: clean,
+            title: 'Liste To-Do partagée',
+            message: `${currentEmail || 'Un collaborateur'} a partagé la liste « ${targetList?.name || 'To-Do'} » avec vous`,
+            type: 'todo',
+            link: `?module=todo&id=${activeListId}`,
+        }]);
         setShareEmail('');
     };
 

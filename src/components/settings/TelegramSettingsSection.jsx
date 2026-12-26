@@ -146,7 +146,7 @@ export default function TelegramSettingsSection({ value, onChange, onSaveTelegra
         {
             key: 'notifyMessages',
             label: 'Nouveaux messages',
-            desc: 'Messages directs et discussions de groupe non lues',
+            desc: 'Messages directs, groupes de discussion et chats Workspace',
             icon: MessageSquare,
         },
     ];

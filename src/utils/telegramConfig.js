@@ -43,7 +43,7 @@ export const DEFAULT_TELEGRAM_SETTINGS = {
     notifyEvents: true,
     notifyTodos: true,
     notifyInvites: true,
-    notifyMessages: false,
+    notifyMessages: true,
     timezone: 'Europe/Paris',
 };
 

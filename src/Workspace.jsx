@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
+import { insertNotifications } from './utils/notificationRouting';
 import {
   Plus, FileText, Users, ArrowLeft, Trash2,
   Activity, DollarSign, Share2, X,
@@ -74,6 +75,13 @@ const ShareModal = ({ venture, onClose, data, updateData }) => {
                         : [...(prev?.venture_shares || []), inserted[0]],
                 }));
             }
+            await insertNotifications(supabase, [{
+                user_email: cleanEmail,
+                title: 'Espace Workspace partagé',
+                message: `${myEmailLower || 'Un collaborateur'} vous a invité sur « ${venture.title || 'Workspace'} »`,
+                type: 'workspace',
+                link: `?module=workspace&id=${venture.id}`,
+            }]);
             setEmail('');
         } catch (err) {
             console.error("Share error details:", err);
