@@ -1317,7 +1317,9 @@ export default function Dashboard({ data, updateData, setView }) {
                                                             ? ' · Finançable maintenant'
                                                             : c.estBase?.date
                                                                 ? ` · Prévu le ${c.estBase.date.split('-').reverse().join('/')}`
-                                                                : ''}
+                                                                : Number.isFinite(c.estBase?.days)
+                                                                    ? ` · ~${Math.ceil(c.estBase.days / 30)} mois`
+                                                                    : ' · Revenus insuffisants'}
                                                     </p>
                                                 </div>
                                                 <button

@@ -413,7 +413,7 @@ export default function BudgetPlannerTab({
                                             {mode === 'cascade' ? `CASCADE #${c.index + 1}` : 'INDÉPENDANT'}
                                         </span>
                                         {!computed.activeSim || !c.estSim ? (
-                                            <span className={c.estBase.immediate ? 'text-emerald-500 font-bold' : c.estBase.date ? 'text-sky-400 font-bold' : 'text-zinc-500'}>
+                                            <span className={c.estBase.immediate ? 'text-emerald-500 font-bold' : c.estBase.date ? 'text-sky-400 font-bold' : c.estBase.days === Infinity ? 'text-rose-500 font-bold' : 'text-zinc-500'}>
                                                 {c.estBase.text}
                                             </span>
                                         ) : c.estBase.immediate && c.estSim.immediate ? (
@@ -431,7 +431,7 @@ export default function BudgetPlannerTab({
                                                 );
                                             })()
                                         ) : (
-                                            <span className="text-amber-400 font-bold">{c.estSim.text}</span>
+                                            <span className={c.estSim.days === Infinity ? 'text-rose-500 font-bold' : 'text-amber-400 font-bold'}>{c.estSim.text}</span>
                                         )}
                                     </div>
                                 </div>

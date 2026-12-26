@@ -498,7 +498,7 @@ export function getSimulatedFutureFlows(scheduled = [], recurring = [], recurrin
         const endDate = (r.endDate || r.end_date) ? toISODate(r.endDate || r.end_date) : null;
         let d = toISODate(r.nextDueDate || r.next_due_date || getTodayISO());
         let guard = 0;
-        while (d <= endISO && guard < 180) {
+        while (d <= endISO && guard < 5000) {
             if (endDate && d > endDate) break;
             if (d >= startISO) {
                 pushItem(r, d, 'RÉCURRENT');
@@ -586,7 +586,7 @@ export function getAllWhatIfFlows(chocs = [], vars = [], startISO, endISO, accou
         let cur = toISODate(v.debut);
         const periodicity = { type: v.cadence.unite || 'months', interval: Number(v.cadence.intervalle) || 1 };
         let iter = 0;
-        while (cur <= endISO && iter < 500) {
+        while (cur <= endISO && iter < 5000) {
             iter++;
             if (cur >= startISO) {
                 flows.push({
@@ -756,6 +756,69 @@ export function sortPlannerItems(plannerItems = [], plannerOrder = []) {
     return items;
 }
 
+const diffDaysISO = (fromISO, toISO) => {
+    const [y1, m1, d1] = toISODate(fromISO).split('-').map(Number);
+    const [y2, m2, d2] = toISODate(toISO).split('-').map(Number);
+    const utc1 = Date.UTC(y1, (m1 || 1) - 1, d1 || 1);
+    const utc2 = Date.UTC(y2, (m2 || 1) - 1, d2 || 1);
+    return Math.round((utc2 - utc1) / 86400000);
+};
+
+const getCycleAverageDays = (periodicity = {}) => {
+    const unit = String(periodicity?.type || periodicity?.unite || 'months').toLowerCase();
+    const interval = Math.max(1, parseInt(periodicity?.interval ?? periodicity?.intervalle, 10) || 1);
+    if (unit === 'days' || unit === 'day' || unit === 'jours' || unit === 'jour') return interval;
+    if (unit === 'weeks' || unit === 'week' || unit === 'semaines' || unit === 'semaine') return interval * 7;
+    if (unit === 'years' || unit === 'year' || unit === 'ans' || unit === 'an') return interval * 365.25;
+    return interval * 30.4375;
+};
+
+const computePerpetualDailyNetRate = ({ accId, recurring = [], recurringMeta = {}, simVars = [], withSim = false }) => {
+    const accStr = String(accId);
+    let dailyRate = 0;
+
+    (recurring || []).forEach(r => {
+        if (!r) return;
+        const meta = recurringMeta?.[r.id] || {};
+        if (meta.paused) return;
+        // Seuls les flux récurrents SANS date de fin continuent à l'infini
+        if (r.endDate || r.end_date) return;
+
+        const srcId = String(r.accountId || r.account_id || '');
+        const dstId = String(r.targetAccountId || r.target_account_id || '');
+        const amt = Number(r.amount) || 0;
+        if (amt <= 0) return;
+
+        let signedImpact = 0;
+        if (r.type === 'transfer') {
+            if (srcId === accStr) signedImpact -= amt;
+            if (dstId === accStr) signedImpact += amt;
+        } else if (srcId === accStr) {
+            signedImpact = r.type === 'income' ? amt : -amt;
+        }
+        if (signedImpact === 0) return;
+
+        const periodicity = meta.periodicity || {
+            type: 'months',
+            interval: 1,
+            dayOfMonth: r.dayOfMonth || r.day_of_month || 1,
+        };
+        dailyRate += signedImpact / getCycleAverageDays(periodicity);
+    });
+
+    if (withSim) {
+        (simVars || []).forEach(v => {
+            if (!v || v.fin || v.endDate) return;
+            if (v.accountId && v.accountId !== 'ALL' && String(v.accountId) !== accStr) return;
+            const signedImpact = Number(v.amount) || 0;
+            if (signedImpact === 0) return;
+            dailyRate += signedImpact / getCycleAverageDays(v.cadence || {});
+        });
+    }
+
+    return dailyRate;
+};
+
 export function estimatePlannerPurchaseDate({
     accId,
     targetCost,
@@ -794,13 +857,57 @@ export function estimatePlannerPurchaseDate({
         return { reached: true, immediate: true, date: null, days: 0, text: '[FINANCEMENT DISPONIBLE MAINTENANT]' };
     }
 
-    const horizon = 730;
-    const endISO = addDaysISO(today, horizon);
     const hiddenAccounts = budgetConfig?.hiddenAccounts || [];
     const recurringMeta = budgetConfig?.recurringMeta || {};
+    const accStr = String(accId);
+
+    // Simuler exactement jusqu'à la fin de tous les flux bornés (max 10 ans, min 5 ans)
+    let latestBoundedDays = 0;
+    const considerBoundedDate = (rawDate) => {
+        if (!rawDate) return;
+        const d = toISODate(rawDate);
+        if (d > today) {
+            const diff = diffDaysISO(today, d);
+            if (diff > latestBoundedDays) latestBoundedDays = diff;
+        }
+    };
+    (scheduled || []).forEach(s => {
+        if (s?.status !== 'pending') return;
+        if (String(s.accountId || s.account_id || '') === accStr || String(s.targetAccountId || s.target_account_id || '') === accStr) {
+            considerBoundedDate(s.date);
+        }
+    });
+    (recurring || []).forEach(r => {
+        if (!r || recurringMeta?.[r.id]?.paused) return;
+        if ((r.endDate || r.end_date) && (String(r.accountId || r.account_id || '') === accStr || String(r.targetAccountId || r.target_account_id || '') === accStr)) {
+            considerBoundedDate(r.endDate || r.end_date);
+        }
+    });
+    if (withSim) {
+        (sim.chocs || []).forEach(c => {
+            if (!c.accountId || c.accountId === 'ALL' || String(c.accountId) === accStr) {
+                considerBoundedDate(c.date);
+            }
+        });
+    }
+
+    const horizon = Math.min(3650, Math.max(1825, latestBoundedDays + 1));
+    const endISO = addDaysISO(today, horizon);
     const future = getSimulatedFutureFlows(scheduled, recurring, recurringMeta, accounts, hiddenAccounts, addDaysISO(today, 1), endISO, accId);
     const fluxMap = {};
     future.forEach(f => { fluxMap[f.date] = (fluxMap[f.date] || 0) + f.impact; });
+
+    // Inclure d'éventuelles transactions datées dans le futur sur ce compte (flux ponctuels)
+    (transactions || []).forEach(t => {
+        if (!t || String(t.accountId || t.account_id || '') !== accStr) return;
+        const txDate = toISODate(t.date);
+        if (txDate > today && txDate <= endISO) {
+            const amt = Number(t.amount) || 0;
+            if (amt !== 0) {
+                fluxMap[txDate] = (fluxMap[txDate] || 0) + (t.type === 'income' ? amt : -amt);
+            }
+        }
+    });
 
     if (withSim) {
         getAllWhatIfFlows(sim.chocs, sim.vars, addDaysISO(today, 1), endISO, accId).forEach(fs => {
@@ -809,26 +916,36 @@ export function estimatePlannerPurchaseDate({
     }
 
     let cur = initBal;
-    let totalNet = 0;
     for (let i = 1; i <= horizon; i++) {
         const dISO = addDaysISO(today, i);
         const delta = fluxMap[dISO] || 0;
         cur += delta;
-        totalNet += delta;
         if (cur >= required) {
             return { reached: true, immediate: false, date: dISO, days: i, text: `DATE ESTIMÉE : ${dISO} (DANS ${i} JOURS)` };
         }
     }
 
-    if (totalNet > 0) {
+    // Après la fin de tous les flux bornés, seul un excédent récurrent perpétuel (sans date de fin) peut encore financer l'objectif
+    const ongoingDailyRate = computePerpetualDailyNetRate({
+        accId,
+        recurring,
+        recurringMeta,
+        simVars: sim.vars,
+        withSim,
+    });
+
+    if (ongoingDailyRate > 1e-6) {
         const missing = required - cur;
-        const dailyAvg = totalNet / horizon;
-        const extraDays = Math.ceil(missing / dailyAvg);
-        const months = Math.ceil((horizon + extraDays) / 30);
-        return { reached: false, immediate: false, date: null, days: horizon + extraDays, text: `ESTIMATION : ENVIRON ${months} MOIS` };
+        const extraDays = Math.ceil(missing / ongoingDailyRate);
+        const totalDays = horizon + extraDays;
+        const months = Math.ceil(totalDays / 30.4375);
+        if (months <= 240) {
+            return { reached: false, immediate: false, date: null, days: totalDays, text: `ESTIMATION : ENVIRON ${months} MOIS` };
+        }
+        return { reached: false, immediate: false, date: null, days: Infinity, text: 'IMPOSSIBLE À HORIZON RÉALISTE (> 20 ANS · AUGMENTER ENTRÉES)' };
     }
 
-    return { reached: false, immediate: false, date: null, days: Infinity, text: 'FLUX NETS INSUFFISANTS (AUGMENTER ENTRÉES)' };
+    return { reached: false, immediate: false, date: null, days: Infinity, text: 'IMPOSSIBLE : REVENUS FUTURS INSUFFISANTS' };
 }
 
 export function computePlannerItemsState({
