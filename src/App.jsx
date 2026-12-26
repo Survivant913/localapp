@@ -4,6 +4,7 @@ import { calculateNextOccurrence, toISODate } from './utils/budgetEngine';
 import { resolveNotificationTarget, emitDeepLink } from './utils/notificationRouting';
 import { getDescendantFolderIds } from './utils/journalAccess';
 import {
+  computeProjectBudgetHeadroom,
   getProjectBudgetSnapshot,
   hasProjectAccess,
   mergeProjectBudgetSnapshot,
@@ -1547,21 +1548,14 @@ export default function App() {
      if (!snap) return;
      const accounts = snap.budget?.accounts || [];
      const transactions = snap.budget?.transactions || [];
-     const safetyBases = snap.budget?.planner?.safetyBases || {};
-     const plannerItems = snap.budget?.planner?.items || [];
      const sharesList = snap.project_shares || [];
-
-     const accBal = (accId) => {
-       const acc = accounts.find(a => String(a.id) === String(accId));
-       const net = transactions
-         .filter(t => String(t.accountId || t.account_id) === String(accId))
-         .reduce((s, t) => (t.type === 'income' ? s + (parseFloat(t.amount) || 0) : s - (parseFloat(t.amount) || 0)), 0);
-       return (parseFloat(acc?.initialBalance) || 0) + net;
-     };
-     const totalBal = accounts.reduce((sum, a) => sum + accBal(a.id), 0);
-     const totalSafety = Object.values(safetyBases).reduce((sum, v) => sum + (parseFloat(v) || 0), 0);
-     const totalPlan = plannerItems.reduce((sum, i) => sum + (parseFloat(i.cost) || 0), 0);
-     const availableGlobal = Math.max(0, totalBal - totalSafety - totalPlan);
+     const snapSettings = { ...(snap.profile?.settings || {}), ...(snap.settings || {}) };
+     const headroom = computeProjectBudgetHeadroom({
+       accounts,
+       transactions,
+       budgetPlanner: snap.budget?.planner || {},
+       settings: snapSettings,
+     });
 
      const updates = [];
      for (const proj of snap.projects || []) {
@@ -1576,8 +1570,8 @@ export default function App() {
          accounts,
          accountShares: snap.account_shares || [],
          transactions,
-         getAccountBalance: accBal,
-         availableForProjectsGlobal: availableGlobal,
+         getAccountBalance: headroom.getProjectAccountBalance,
+         availableForProjectsGlobal: headroom.availableForProjectsGlobal,
          currentUserId: uid,
          currentEmail: email,
        });
@@ -1633,6 +1627,10 @@ export default function App() {
    data.budget?.transactions,
    data.budget?.planner?.safetyBases,
    data.budget?.planner?.items,
+   data.settings?.projectSafetyMode,
+   data.settings?.projectSafetyBases,
+   data.settings?.projectSafetyDeductPlanner,
+   data.profile?.settings,
  ]);
 
  const updateData = async (newData, dbRequest = null) => {

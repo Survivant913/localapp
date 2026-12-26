@@ -257,6 +257,7 @@ export function normalizeBudgetConfig(settings = {}) {
         recurringMeta: (s.recurringMeta && typeof s.recurringMeta === 'object') ? s.recurringMeta : {},
         budgetSnapshots: Array.isArray(s.budgetSnapshots) ? s.budgetSnapshots : [],
         hiddenAccounts: Array.isArray(s.hidden_accounts) ? s.hidden_accounts.map(String) : [],
+        pinnedPlannerIds: Array.isArray(s.pinnedPlannerIds) ? [...new Set(s.pinnedPlannerIds.map(String))] : [],
     };
 }
 
@@ -736,5 +737,230 @@ export function rescheduleFutureBudgetOperation({ item, data, newDateISO }) {
     return {
         nextData: { ...data, budget: { ...budgetData, recurring: nextRecurring } },
         dbReqs: [{ table: 'recurring', id: rec.id, data: { next_due_date: nextDueFull, account_id: srcId }, action: 'update' }],
+    };
+}
+
+// --- PLANIFICATEUR D'ENVIES & OBJECTIFS D'ACHAT (PARTAGÉ BUDGET & DASHBOARD) ---
+
+export function sortPlannerItems(plannerItems = [], plannerOrder = []) {
+    const order = Array.isArray(plannerOrder) ? plannerOrder.map(String) : [];
+    const items = [...(plannerItems || [])];
+    items.sort((a, b) => {
+        const ia = order.indexOf(String(a?.id));
+        const ib = order.indexOf(String(b?.id));
+        if (ia === -1 && ib === -1) return 0;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+    });
+    return items;
+}
+
+export function estimatePlannerPurchaseDate({
+    accId,
+    targetCost,
+    cumulatedBefore = 0,
+    safetyBases = {},
+    transactions = [],
+    scheduled = [],
+    recurring = [],
+    accounts = [],
+    budgetConfig = {},
+    whatIfSim = null,
+    withSim = false,
+    todayISO = null,
+}) {
+    const today = todayISO || getTodayISO();
+    const baseSecu = Number(safetyBases?.[accId]) || 0;
+    const realBal = calculateAccountBalance(transactions, accId, today);
+    let initBal = realBal;
+
+    const sim = whatIfSim || { chocs: [], vars: [] };
+    if (withSim) {
+        (sim.chocs || []).forEach(c => {
+            if (c.date <= today && (!c.accountId || c.accountId === 'ALL' || String(c.accountId) === String(accId))) {
+                initBal += Number(c.amount) || 0;
+            }
+        });
+        (sim.vars || []).forEach(v => {
+            if (v.debut <= today && (!v.accountId || v.accountId === 'ALL' || String(v.accountId) === String(accId))) {
+                initBal += Number(v.amount) || 0;
+            }
+        });
+    }
+
+    const required = baseSecu + cumulatedBefore + targetCost;
+    if (initBal >= required) {
+        return { reached: true, immediate: true, date: null, days: 0, text: '[FINANCEMENT DISPONIBLE MAINTENANT]' };
+    }
+
+    const horizon = 730;
+    const endISO = addDaysISO(today, horizon);
+    const hiddenAccounts = budgetConfig?.hiddenAccounts || [];
+    const recurringMeta = budgetConfig?.recurringMeta || {};
+    const future = getSimulatedFutureFlows(scheduled, recurring, recurringMeta, accounts, hiddenAccounts, addDaysISO(today, 1), endISO, accId);
+    const fluxMap = {};
+    future.forEach(f => { fluxMap[f.date] = (fluxMap[f.date] || 0) + f.impact; });
+
+    if (withSim) {
+        getAllWhatIfFlows(sim.chocs, sim.vars, addDaysISO(today, 1), endISO, accId).forEach(fs => {
+            fluxMap[fs.date] = (fluxMap[fs.date] || 0) + (Number(fs.amount) || 0);
+        });
+    }
+
+    let cur = initBal;
+    let totalNet = 0;
+    for (let i = 1; i <= horizon; i++) {
+        const dISO = addDaysISO(today, i);
+        const delta = fluxMap[dISO] || 0;
+        cur += delta;
+        totalNet += delta;
+        if (cur >= required) {
+            return { reached: true, immediate: false, date: dISO, days: i, text: `DATE ESTIMÉE : ${dISO} (DANS ${i} JOURS)` };
+        }
+    }
+
+    if (totalNet > 0) {
+        const missing = required - cur;
+        const dailyAvg = totalNet / horizon;
+        const extraDays = Math.ceil(missing / dailyAvg);
+        const months = Math.ceil((horizon + extraDays) / 30);
+        return { reached: false, immediate: false, date: null, days: horizon + extraDays, text: `ESTIMATION : ENVIRON ${months} MOIS` };
+    }
+
+    return { reached: false, immediate: false, date: null, days: Infinity, text: 'FLUX NETS INSUFFISANTS (AUGMENTER ENTRÉES)' };
+}
+
+export function computePlannerItemsState({
+    accounts = [],
+    transactions = [],
+    scheduled = [],
+    recurring = [],
+    plannerItems = [],
+    safetyBases = {},
+    budgetConfig = {},
+    plannerCategories = {},
+    accountFilter = 'ALL',
+    includeSim = false,
+    whatIfSim = null,
+    todayISO = null,
+} = {}) {
+    const today = todayISO || getTodayISO();
+    const visibleAccounts = getVisibleAccounts(accounts, budgetConfig?.hiddenAccounts || []);
+    const orderedAll = sortPlannerItems(plannerItems, budgetConfig?.plannerOrder || []);
+    const orderedItems = accountFilter === 'ALL'
+        ? orderedAll
+        : orderedAll.filter(i => String(i.targetAccountId || i.target_account_id) === String(accountFilter));
+
+    const availableByAccount = {};
+    visibleAccounts.forEach(acc => {
+        const bal = calculateAccountBalance(transactions, acc.id, today);
+        const secu = Number(safetyBases?.[acc.id]) || 0;
+        availableByAccount[acc.id] = Math.max(0, Math.round((bal - secu) * 100) / 100);
+    });
+
+    const sim = whatIfSim || loadWhatIfSimulation();
+    const hasSimulation = (sim.chocs?.length || 0) > 0 || (sim.vars?.length || 0) > 0;
+    const activeSim = Boolean(hasSimulation && includeSim);
+    const mode = budgetConfig?.plannerMode === 'cascade' ? 'cascade' : 'cas_par_cas';
+
+    const remainingCascade = { ...availableByAccount };
+    const cumBase = {};
+    const cumSim = {};
+    visibleAccounts.forEach(a => { cumBase[a.id] = 0; cumSim[a.id] = 0; });
+
+    let totalBudget = 0;
+    let readyCount = 0;
+    let inProgressCount = 0;
+    let readySimCount = 0;
+
+    const cards = orderedItems.map((item, index) => {
+        const accId = String(item.targetAccountId || item.target_account_id || visibleAccounts[0]?.id || '');
+        const targetCost = Number(item.cost) || 0;
+        totalBudget += targetCost;
+
+        let allocated = 0;
+        if (mode === 'cas_par_cas') {
+            allocated = Math.min(targetCost, availableByAccount[accId] || 0);
+        } else {
+            const rem = remainingCascade[accId] || 0;
+            allocated = Math.min(targetCost, rem);
+            remainingCascade[accId] = Math.max(0, Math.round((rem - allocated) * 100) / 100);
+        }
+
+        const pct = targetCost > 0 ? Math.min(100, (allocated / targetCost) * 100) : 0;
+        const missing = Math.max(0, Math.round((targetCost - allocated) * 100) / 100);
+        const isComplete = pct >= 100;
+        if (isComplete) readyCount++;
+        else inProgressCount++;
+
+        const estBase = estimatePlannerPurchaseDate({
+            accId,
+            targetCost,
+            cumulatedBefore: cumBase[accId] || 0,
+            safetyBases,
+            transactions,
+            scheduled,
+            recurring,
+            accounts,
+            budgetConfig,
+            whatIfSim: sim,
+            withSim: false,
+            todayISO: today,
+        });
+        const estSim = activeSim ? estimatePlannerPurchaseDate({
+            accId,
+            targetCost,
+            cumulatedBefore: cumSim[accId] || 0,
+            safetyBases,
+            transactions,
+            scheduled,
+            recurring,
+            accounts,
+            budgetConfig,
+            whatIfSim: sim,
+            withSim: true,
+            todayISO: today,
+        }) : null;
+        if (estSim?.immediate) readySimCount++;
+
+        if (mode === 'cascade') {
+            cumBase[accId] = (cumBase[accId] || 0) + targetCost;
+            if (activeSim) cumSim[accId] = (cumSim[accId] || 0) + targetCost;
+        }
+
+        const itemCat = plannerCategories?.[item.id] || 'Autre dépense';
+        return {
+            item,
+            index,
+            accId,
+            accName: accounts.find(a => String(a.id) === accId)?.name || 'Compte',
+            secuBase: Number(safetyBases?.[accId]) || 0,
+            category: itemCat,
+            targetCost,
+            allocated,
+            pct,
+            missing,
+            isComplete,
+            estBase,
+            estSim,
+        };
+    });
+
+    const totalCapacity = accountFilter === 'ALL'
+        ? visibleAccounts.reduce((s, a) => s + (availableByAccount[a.id] || 0), 0)
+        : (availableByAccount[accountFilter] || 0);
+
+    return {
+        visibleAccounts,
+        availableByAccount,
+        cards,
+        totalCapacity,
+        totalBudget,
+        readyCount,
+        inProgressCount,
+        readySimCount,
+        activeSim,
+        hasSimulation,
     };
 }

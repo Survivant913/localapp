@@ -726,8 +726,20 @@ export default function BudgetManager({ data, updateData, initialTab }) {
         setPlannerItemName(''); setPlannerItemCost(''); 
     };
 
-    const deletePlannerItem = (id) => { 
-        updateData({ ...data, budget: { ...budgetData, planner: { ...planner, items: (planner.items || []).filter(i => i.id !== id) } } }, { table: 'planner_items', id: id, action: 'delete' }); 
+    const deletePlannerItem = (id) => {
+        const idStr = String(id);
+        const nextPinned = Array.isArray(baseSettings?.pinnedPlannerIds)
+            ? baseSettings.pinnedPlannerIds.filter(p => String(p) !== idStr)
+            : undefined;
+        const nextSettings = nextPinned ? { ...baseSettings, pinnedPlannerIds: nextPinned } : baseSettings;
+        updateData(
+            {
+                ...data,
+                ...(nextPinned ? { settings: nextSettings, profile: { ...(data?.profile || {}), settings: nextSettings } } : {}),
+                budget: { ...budgetData, planner: { ...planner, items: (planner.items || []).filter(i => i.id !== id) } },
+            },
+            { table: 'planner_items', id: id, action: 'delete' }
+        );
     };
 
     const movePlannerItem = (index, direction) => { 
@@ -747,14 +759,23 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 type: 'expense', 
                 description: `Achat planifié : ${item.name}`, 
                 accountId: item.targetAccountId || accounts[0].id,
-                category: 'autre'
+                category: item.category || baseSettings?.plannerCategories?.[item.id] || 'autre'
             }; 
             
             const newTransactions = [newTransaction, ...transactionsList]; 
             const newItems = (planner.items || []).filter(i => i.id !== item.id); 
+            const idStr = String(item.id);
+            const nextPinned = Array.isArray(baseSettings?.pinnedPlannerIds)
+                ? baseSettings.pinnedPlannerIds.filter(p => String(p) !== idStr)
+                : undefined;
+            const nextSettings = nextPinned ? { ...baseSettings, pinnedPlannerIds: nextPinned } : baseSettings;
             
             updateData(
-                { ...data, budget: { ...budgetData, transactions: newTransactions, planner: { ...planner, items: newItems } } },
+                {
+                    ...data,
+                    ...(nextPinned ? { settings: nextSettings, profile: { ...(data?.profile || {}), settings: nextSettings } } : {}),
+                    budget: { ...budgetData, transactions: newTransactions, planner: { ...planner, items: newItems } },
+                },
                 [
                     { table: 'transactions', data: { ...newTransaction, account_id: newTransaction.accountId }, action: 'insert' },
                     { table: 'planner_items', id: item.id, action: 'delete' },

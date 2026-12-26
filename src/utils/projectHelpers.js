@@ -578,3 +578,97 @@ export const mapProjectForDB = (p) => ({
     objectives: p.objectives || [],
     internal_notes: p.notes || ''
 });
+
+export const normalizeProjectSafetyConfig = (settings = {}) => {
+    const mode = settings?.projectSafetyMode === 'custom' ? 'custom' : 'budget';
+    const rawBases = settings?.projectSafetyBases && typeof settings.projectSafetyBases === 'object'
+        ? settings.projectSafetyBases
+        : {};
+    const customSafetyBases = {};
+    Object.entries(rawBases).forEach(([accId, val]) => {
+        const num = parseFloat(val);
+        if (Number.isFinite(num) && num > 0) {
+            customSafetyBases[String(accId)] = Math.round(num * 100) / 100;
+        }
+    });
+    return {
+        mode,
+        customSafetyBases,
+        deductPlannerItems: mode === 'budget' ? true : Boolean(settings?.projectSafetyDeductPlanner),
+    };
+};
+
+/**
+ * Calcule les capacités financières disponibles pour le module Projets :
+ * - En mode `'budget'` (défaut) : utilise les bases de sécurité du Planificateur Budget & Finance
+ *   et déduit les envies planifiées du montant global.
+ * - En mode `'custom'` : utilise des bases de sécurité dédiées et indépendantes (`settings.projectSafetyBases`),
+ *   n'affectant ni le Planificateur Budget ni ses envies (sauf si `projectSafetyDeductPlanner` est explicitement actif).
+ */
+export const computeProjectBudgetHeadroom = ({
+    accounts = [],
+    transactions = [],
+    budgetPlanner = {},
+    settings = {},
+} = {}) => {
+    const safetyConfig = normalizeProjectSafetyConfig(settings);
+    const budgetSafetyBases = {};
+    Object.entries(budgetPlanner?.safetyBases || {}).forEach(([accId, val]) => {
+        const num = parseFloat(val);
+        if (Number.isFinite(num) && num > 0) {
+            budgetSafetyBases[String(accId)] = Math.round(num * 100) / 100;
+        }
+    });
+
+    const activeSafetyBases = safetyConfig.mode === 'custom'
+        ? safetyConfig.customSafetyBases
+        : budgetSafetyBases;
+
+    const getRawAccountBalance = (accountId) => {
+        const targetAcc = (accounts || []).find((a) => String(a?.id) === String(accountId));
+        if (!targetAcc) return 0;
+        const txs = (transactions || []).filter((t) => String(t?.accountId || t?.account_id) === String(accountId));
+        const txBalance = txs.reduce((acc, t) => (t?.type === 'income' ? acc + (parseFloat(t?.amount) || 0) : acc - (parseFloat(t?.amount) || 0)), 0);
+        return (parseFloat(targetAcc.initialBalance) || 0) + txBalance;
+    };
+
+    const getProjectAccountBalance = (accountId) => {
+        const raw = getRawAccountBalance(accountId);
+        const safety = Number(activeSafetyBases[String(accountId)]) || 0;
+        return Math.round((raw - safety) * 100) / 100;
+    };
+
+    const totalRawBalance = (accounts || []).reduce((sum, acc) => sum + getRawAccountBalance(acc.id), 0);
+    const validAccIdSet = new Set((accounts || []).filter((a) => a && a.id).map((a) => String(a.id)));
+    const sumValidSafety = (basesMap) =>
+        Object.entries(basesMap).reduce(
+            (sum, [accId, v]) => (validAccIdSet.has(String(accId)) ? sum + (Number(v) || 0) : sum),
+            0
+        );
+    const totalBudgetSafety = sumValidSafety(budgetSafetyBases);
+    const totalCustomSafety = sumValidSafety(safetyConfig.customSafetyBases);
+    const totalActiveSafety = sumValidSafety(activeSafetyBases);
+    const totalPlannerItemsCost = (budgetPlanner?.items || []).reduce((sum, item) => sum + (parseFloat(item?.cost) || 0), 0);
+
+    const plannerDeduction = safetyConfig.deductPlannerItems ? totalPlannerItemsCost : 0;
+    const availableForProjectsGlobal = Math.max(
+        0,
+        Math.round((totalRawBalance - totalActiveSafety - plannerDeduction) * 100) / 100
+    );
+
+    return {
+        mode: safetyConfig.mode,
+        deductPlannerItems: safetyConfig.deductPlannerItems,
+        activeSafetyBases,
+        budgetSafetyBases,
+        customSafetyBases: safetyConfig.customSafetyBases,
+        totalRawBalance,
+        totalActiveSafety,
+        totalBudgetSafety,
+        totalCustomSafety,
+        totalPlannerItemsCost,
+        availableForProjectsGlobal,
+        getRawAccountBalance,
+        getProjectAccountBalance,
+    };
+};

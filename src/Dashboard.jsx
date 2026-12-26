@@ -3,24 +3,26 @@ import { createPortal } from 'react-dom';
 // AJOUT : Import de supabase pour la synchronisation parfaite avec le Tracker
 import { supabase } from './supabaseClient';
 import * as AllIcons from 'lucide-react';
-import { 
-    LayoutDashboard, Wallet, TrendingUp, TrendingDown, 
-    CheckSquare, StickyNote, Plus, FolderKanban, 
+import {
+    LayoutDashboard, Wallet, TrendingUp, TrendingDown,
+    CheckSquare, StickyNote, Plus, FolderKanban,
     Calendar, Eye, EyeOff, CheckCircle2, List, Target, Euro, Flag, Clock, ArrowRightLeft, ArrowRight,
     Repeat, RotateCcw, Check, Coffee, Activity, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
-    Flame, Trophy, X, RefreshCw, AlertTriangle, Maximize2, Users,
+    Flame, Trophy, X, RefreshCw, AlertTriangle, Maximize2, Users, ShieldCheck,
     Pin, Copy, Link as LinkIcon, Square, CalendarClock, CalendarRange, LayoutGrid, Settings2, GripVertical, SlidersHorizontal
 } from 'lucide-react';
 import {
     calculateProjectProgress,
     canAccessProjectLinkedAccount,
+    computeProjectBudgetHeadroom,
     extractObjectiveItems,
     getNextProjectStep,
     hasProjectAccess,
     resolveProjectFundingState,
     toggleProjectStepInObjectives
 } from './utils/projectHelpers';
-import { isTodoCompleted } from './utils/todoAccess'; 
+import { isTodoCompleted } from './utils/todoAccess';
+import { emitDeepLink } from './utils/notificationRouting';
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
 import DashboardQuickModals from './DashboardQuickModals';
@@ -40,6 +42,7 @@ import {
     calculateTotalBalance,
     getSimulatedFutureFlows,
     buildDashboardSeries,
+    computePlannerItemsState,
     getTodayISO,
     addDaysISO,
     toISODate,
@@ -118,7 +121,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6">
             <div className="absolute inset-0 bg-black/70 backdrop-blur-sm transition-opacity" onClick={onClose}></div>
             <div className="bg-white dark:bg-[#111113] rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 w-full max-w-md relative z-10 flex flex-col max-h-[90vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-                
+
                 {/* En-tête */}
                 <div className="p-6 pb-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 shrink-0">
                     <div>
@@ -152,12 +155,12 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                         const catchupEnabled = isHabitCatchup(habit);
 
                         return (
-                            <div 
+                            <div
                                 key={habit.id}
                                 onClick={() => !isDone && handleCheck(habit)}
                                 className={`group relative p-3.5 rounded-xl border transition-all duration-200 flex items-center gap-3.5
                                     ${isDone && !isAnimating
-                                        ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/50 opacity-65' 
+                                        ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/50 opacity-65'
                                         : isAnimating
                                             ? 'bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08] border-emerald-500/40 scale-[1.01]'
                                             : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
@@ -209,7 +212,7 @@ const RoutineFocusModal = ({ habits, updateHabit, onClose, globalStartDate = '' 
                             </div>
                         );
                     })}
-                    
+
                     {localHabits.length === 0 && (
                         <div className="text-center py-10 opacity-50">
                             <Coffee size={32} className="mx-auto mb-3" />
@@ -228,7 +231,7 @@ const DynamicIcon = ({ name, size = 18, className = "" }) => {
     if (!name) return <Target size={size} className={className} />;
     const pascalName = name.charAt(0).toUpperCase() + name.slice(1);
     const IconComponent = AllIcons[pascalName] || AllIcons[name];
-    if (!IconComponent) return <span className="text-xs">{name}</span>; 
+    if (!IconComponent) return <span className="text-xs">{name}</span>;
     return <IconComponent size={size} className={className} />;
 };
 
@@ -347,17 +350,17 @@ const HabitStrip = ({ habits, updateHabit, setView, globalStartDate = '' }) => {
             {/* CARTE ROUTINE DU JOUR */}
             {todayHabits.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 opacity-60">
-                    <Coffee size={20} className="text-zinc-400 mb-1.5"/>
+                    <Coffee size={20} className="text-zinc-400 mb-1.5" />
                     <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase tracking-widest">Repos aujourd'hui</span>
                 </div>
             ) : (
-                <div 
+                <div
                     onClick={() => setIsFocusModalOpen(true)}
                     className={`group cursor-pointer relative overflow-hidden rounded-xl border p-4 transition-all duration-200 flex items-center justify-between
-                    ${isAllDone 
-                        ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/60 opacity-75' 
-                        : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
-                    }`}
+                    ${isAllDone
+                            ? 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200/60 dark:border-zinc-800/60 opacity-75'
+                            : 'bg-white dark:bg-[#141416] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                        }`}
                 >
                     <div className="flex items-center gap-4 relative z-10">
                         <div className={`w-11 h-11 rounded-lg flex items-center justify-center transition-colors border
@@ -396,10 +399,10 @@ const HabitStrip = ({ habits, updateHabit, setView, globalStartDate = '' }) => {
             )}
 
             {isFocusModalOpen && (
-                <RoutineFocusModal 
-                    habits={todayHabits} 
-                    updateHabit={updateHabit} 
-                    onClose={() => setIsFocusModalOpen(false)} 
+                <RoutineFocusModal
+                    habits={todayHabits}
+                    updateHabit={updateHabit}
+                    onClose={() => setIsFocusModalOpen(false)}
                     globalStartDate={globalStartDate}
                 />
             )}
@@ -443,13 +446,13 @@ const PremiumChart = ({ data, height = 80 }) => {
     let max = Math.max(...allPoints);
     // Petit padding visuel pour éviter de toucher les bords
     if (min === max) { min -= 10; max += 10; }
-    
+
     const range = max - min;
     const width = 200;
-    
+
     // Ratio visuel : 60% pour le passé (plus aéré), 40% pour le futur (compressé comme demandé)
     const pastWidthRatio = 0.6;
-    
+
     // Fonction Y inversée (0 est en haut du SVG) avec padding de 10px
     const getY = (val) => height - 5 - ((val - min) / range) * (height - 10);
 
@@ -576,14 +579,14 @@ export default function Dashboard({ data, updateData, setView }) {
     const todos = Array.isArray(data.todos) ? data.todos : [];
     const projects = Array.isArray(data.projects) ? data.projects : [];
     const notes = Array.isArray(data.notes) ? data.notes : [];
-    const habits = Array.isArray(data.habits) ? data.habits : []; 
-    
+    const habits = Array.isArray(data.habits) ? data.habits : [];
+
     const budget = data.budget || {};
     const transactions = Array.isArray(budget.transactions) ? budget.transactions : [];
     const scheduled = Array.isArray(budget.scheduled) ? budget.scheduled : [];
     const recurring = Array.isArray(budget.recurring) ? budget.recurring : [];
     const accounts = Array.isArray(budget.accounts) ? budget.accounts : [];
-    
+
     const labels = data.customLabels || {};
 
     // --- FILTRES ---
@@ -609,9 +612,9 @@ export default function Dashboard({ data, updateData, setView }) {
             try {
                 // Fetch recent logs
                 const d = new Date(); d.setDate(d.getDate() - 365);
-                const year = d.getFullYear(); const month = String(d.getMonth()+1).padStart(2,'0'); const day = String(d.getDate()).padStart(2,'0');
+                const year = d.getFullYear(); const month = String(d.getMonth() + 1).padStart(2, '0'); const day = String(d.getDate()).padStart(2, '0');
                 const dStr = `${year}-${month}-${day}`;
-                
+
                 const { data: logs } = await supabase.from('habit_logs').select('habit_id, date').gte('date', dStr);
                 if (!logs) return;
 
@@ -620,7 +623,7 @@ export default function Dashboard({ data, updateData, setView }) {
                     if (!logsByHabit[lg.habit_id]) logsByHabit[lg.habit_id] = [];
                     logsByHabit[lg.habit_id].push(lg.date);
                 }
-                
+
                 let repaired = false;
                 const syncedHabs = habits.map(h => {
                     const existing = h.history || [];
@@ -636,7 +639,7 @@ export default function Dashboard({ data, updateData, setView }) {
                 });
 
                 if (repaired && updateData) {
-                    updateData({ ...data, habits: syncedHabs }); 
+                    updateData({ ...data, habits: syncedHabs });
                 }
             } catch (e) { console.error("Dashboard habit repair error:", e); }
         };
@@ -652,12 +655,12 @@ export default function Dashboard({ data, updateData, setView }) {
         if (dashboardFilter === 'total') {
             if (type === 'income') return amount;
             if (type === 'expense') return -amount;
-            if (type === 'transfer') return 0; 
+            if (type === 'transfer') return 0;
             return -amount;
         }
         if (type === 'transfer') {
-            if (targetId === String(dashboardFilter)) return amount; 
-            if (accId === String(dashboardFilter)) return -amount;   
+            if (targetId === String(dashboardFilter)) return amount;
+            if (accId === String(dashboardFilter)) return -amount;
             return 0;
         }
         if (type === 'income') return amount;
@@ -698,7 +701,7 @@ export default function Dashboard({ data, updateData, setView }) {
         return Math.round(projected * 100) / 100;
     };
     const projectedBalance = getProjectedEndOfMonth();
-    const balanceDiff = projectedBalance - currentBalance; 
+    const balanceDiff = projectedBalance - currentBalance;
 
     // --- ALGORITHME DU GRAPHIQUE PREMIUM (30J PASSÉ + AUJOURD'HUI + 30J FUTUR) ---
     const getPremiumSparklineData = () => {
@@ -717,11 +720,11 @@ export default function Dashboard({ data, updateData, setView }) {
             const current = pts[30] ? Number(pts[30].value.toFixed(2)) : Number(currentBalance.toFixed(2));
             const future = pts.slice(31).map(p => Number(p.value.toFixed(2)));
             return { past, current, future };
-        } catch (e) { 
-            return { past: [0], current: 0, future: [0] }; 
+        } catch (e) {
+            return { past: [0], current: 0, future: [0] };
         }
     };
-    
+
     const premiumData = getPremiumSparklineData();
     // On extrait le solde final simulé à J+30
     const forecast30Days = premiumData.future[premiumData.future.length - 1] || currentBalance;
@@ -816,7 +819,7 @@ export default function Dashboard({ data, updateData, setView }) {
 
     const getNextCalendarEvents = () => {
         try {
-            const now = new Date(); const today = new Date(); today.setHours(0,0,0,0);
+            const now = new Date(); const today = new Date(); today.setHours(0, 0, 0, 0);
             const validEvents = (data.calendar_events || []).filter(e => {
                 const isOwner = e.user_id === data.profile?.id;
                 const isDeclined = (e.my_status || e.status) === 'declined';
@@ -833,8 +836,8 @@ export default function Dashboard({ data, updateData, setView }) {
     const nextCalendarEvents = getNextCalendarEvents();
 
     const getDayCounterLabel = (dateStr) => {
-        const today = new Date(); today.setHours(0,0,0,0);
-        const target = new Date(dateStr); target.setHours(0,0,0,0);
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const target = new Date(dateStr); target.setHours(0, 0, 0, 0);
         const diffTime = target - today;
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
         if (diffDays === 0) return { text: 'Auj.', color: 'text-[#09090b] bg-white border border-zinc-200' };
@@ -920,16 +923,52 @@ export default function Dashboard({ data, updateData, setView }) {
         updateData({ ...data, habits: newHabits }, { table: 'habits', id: updatedHabit.id, action: 'update', data: { history: updatedHabit.history, streak: updatedHabit.streak } });
     };
 
-    const getAccountBalanceForProject = (accId) => {
-        const rawBalance = transactions.filter(t => String(t.accountId || t.account_id) === String(accId)).reduce((acc, t) => t.type === 'income' ? acc + parseFloat(t.amount || 0) : acc - parseFloat(t.amount || 0), 0);
-        const safetyBase = data.budget?.planner?.safetyBases?.[accId] || 0;
-        return rawBalance - safetyBase;
-    };
+    const projectBudgetHeadroom = useMemo(
+        () =>
+            computeProjectBudgetHeadroom({
+                accounts,
+                transactions,
+                budgetPlanner: data.budget?.planner || {},
+                settings: mergedSettings,
+            }),
+        [accounts, transactions, data.budget?.planner, mergedSettings]
+    );
 
-    const availableForProjectsGlobal = (() => {
-        const totalSafetyBase = Object.values(data.budget?.planner?.safetyBases || {}).reduce((sum, val) => sum + (parseFloat(val) || 0), 0);
-        return currentBalance - totalSafetyBase;
-    })();
+    const getAccountBalanceForProject = (accId) => projectBudgetHeadroom.getProjectAccountBalance(accId);
+    const availableForProjectsGlobal = projectBudgetHeadroom.availableForProjectsGlobal;
+
+    const pinnedPlannerCards = useMemo(() => {
+        const pinnedIds = budgetConfig.pinnedPlannerIds || [];
+        if (pinnedIds.length === 0) return [];
+        const plannerItems = Array.isArray(budget?.planner?.items) ? budget.planner.items : [];
+        if (plannerItems.length === 0) return [];
+        const state = computePlannerItemsState({
+            accounts,
+            transactions,
+            scheduled,
+            recurring,
+            plannerItems,
+            safetyBases: budget?.planner?.safetyBases || {},
+            budgetConfig,
+            plannerCategories: mergedSettings?.plannerCategories || {},
+            accountFilter: 'ALL',
+            includeSim: false,
+            todayISO: todayEngineISO,
+        });
+        const cardById = new Map(state.cards.map(c => [String(c.item.id), c]));
+        return pinnedIds.map(id => cardById.get(String(id))).filter(Boolean);
+    }, [accounts, transactions, scheduled, recurring, budget?.planner, budgetConfig, mergedSettings?.plannerCategories, todayEngineISO]);
+
+    const unpinPlannerItem = (itemId) => {
+        const idStr = String(itemId);
+        const nextPinned = (budgetConfig.pinnedPlannerIds || []).filter(p => String(p) !== idStr);
+        const nextSettings = { ...mergedSettings, pinnedPlannerIds: nextPinned };
+        updateData({
+            ...data,
+            settings: nextSettings,
+            profile: { ...(data?.profile || {}), settings: nextSettings },
+        });
+    };
 
     const accountShares = Array.isArray(data.account_shares) ? data.account_shares : [];
     const projectShares = Array.isArray(data.project_shares) ? data.project_shares : [];
@@ -1050,7 +1089,7 @@ export default function Dashboard({ data, updateData, setView }) {
         if (noteId) {
             try {
                 localStorage.setItem('pendingDeepLink', JSON.stringify({ type: 'note', itemId: noteId, timestamp: Date.now() }));
-            } catch (_) {}
+            } catch (_) { }
         }
         setView('notes');
     };
@@ -1187,9 +1226,9 @@ export default function Dashboard({ data, updateData, setView }) {
                 return (
                     <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 relative overflow-hidden flex flex-col group h-full transition-all hover:border-zinc-400 dark:hover:border-zinc-700`}>
                         <div className={`relative z-10 flex justify-between items-start ${w.density === 'compact' ? 'mb-4' : 'mb-7'}`}>
-                            <div className="p-3 bg-zinc-100 dark:bg-[#09090b] rounded-xl text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Wallet size={20}/></div>
+                            <div className="p-3 bg-zinc-100 dark:bg-[#09090b] rounded-xl text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Wallet size={20} /></div>
                             <button onClick={togglePrivacyMode} className="p-2 text-zinc-400 dark:text-zinc-600 hover:text-zinc-900 dark:hover:text-white transition-all" title={isPrivacyMode ? 'Afficher les montants' : 'Masquer les montants'}>
-                                {isPrivacyMode ? <EyeOff size={18}/> : <Eye size={18}/>}
+                                {isPrivacyMode ? <EyeOff size={18} /> : <Eye size={18} />}
                             </button>
                         </div>
                         <div className="relative z-10 mb-5">
@@ -1225,6 +1264,90 @@ export default function Dashboard({ data, updateData, setView }) {
                                 </div>
                             )}
                         </div>
+
+                        {pinnedPlannerCards.length > 0 && (
+                            <div className="relative z-10 mt-4 pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                                        <Pin size={11} className="text-zinc-900 dark:text-white" />
+                                        {pinnedPlannerCards.length > 1 ? `Envies épinglées (${pinnedPlannerCards.length})` : 'Envie du planificateur'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            emitDeepLink({ deepLinkType: 'budget', module: 'budget', subTab: 'planner' });
+                                            setView('budget');
+                                        }}
+                                        className="text-[10px] font-mono font-bold text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                                    >
+                                        Planificateur →
+                                    </button>
+                                </div>
+
+                                <div className="space-y-2">
+                                    {pinnedPlannerCards.map((c) => (
+                                        <div
+                                            key={c.item.id}
+                                            className={`p-3 rounded-xl border transition-colors ${
+                                                c.isComplete
+                                                    ? 'bg-emerald-500/[0.05] border-emerald-500/40'
+                                                    : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800'
+                                            }`}
+                                        >
+                                            <div className="flex items-start justify-between gap-2 mb-1.5">
+                                                <div className="min-w-0">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-xs font-mono font-bold text-zinc-900 dark:text-white truncate uppercase">
+                                                            {c.item.name}
+                                                        </span>
+                                                        <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                                                            c.isComplete
+                                                                ? 'border-emerald-500/40 text-emerald-500 bg-emerald-500/10'
+                                                                : 'border-amber-500/40 text-amber-500 bg-amber-500/10'
+                                                        }`}>
+                                                            {c.pct.toFixed(0)}%
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-[10px] font-mono text-zinc-500 truncate mt-0.5">
+                                                        {c.accName}
+                                                        {c.estBase?.immediate
+                                                            ? ' · Finançable maintenant'
+                                                            : c.estBase?.date
+                                                                ? ` · Prévu le ${c.estBase.date.split('-').reverse().join('/')}`
+                                                                : ''}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => unpinPlannerItem(c.item.id)}
+                                                    className="p-1 rounded text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
+                                                    title="Désépingler du Dashboard"
+                                                    aria-label="Désépingler du Dashboard"
+                                                >
+                                                    <X size={12} />
+                                                </button>
+                                            </div>
+
+                                            <div className="w-full h-1.5 bg-zinc-200 dark:bg-zinc-900 rounded-full overflow-hidden mb-1.5">
+                                                <div
+                                                    className={`h-full transition-all duration-500 ${c.isComplete ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                                                    style={{ width: `${c.pct}%` }}
+                                                />
+                                            </div>
+
+                                            <div className="flex items-center justify-between text-[10px] font-mono">
+                                                <span className="text-zinc-600 dark:text-zinc-300 tabular-nums">
+                                                    <strong>{renderAmount(c.allocated)}</strong> / {renderAmount(c.targetCost)}
+                                                </span>
+                                                <span className={`font-bold tabular-nums ${c.isComplete ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                                    {c.isComplete ? 'Prêt' : `Manque ${renderAmount(c.missing)}`}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 );
             }
@@ -1241,7 +1364,7 @@ export default function Dashboard({ data, updateData, setView }) {
                     <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col h-full transition-all hover:border-zinc-400 dark:hover:border-zinc-700`}>
                         <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
                             <div className="flex items-center gap-2.5">
-                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><Calendar size={18}/></div>
+                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><Calendar size={18} /></div>
                                 <div>
                                     <div className="flex items-center gap-2">
                                         <h3 className="text-base font-bold text-zinc-900 dark:text-white uppercase tracking-wider">Opérations à venir</h3>
@@ -1306,7 +1429,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                             <div className="flex items-center justify-between gap-3">
                                                 <div className="flex items-center gap-3 min-w-0 flex-1">
                                                     <div className="p-2 bg-white dark:bg-[#141416] rounded-lg text-zinc-500 dark:text-zinc-400 shrink-0 border border-zinc-200 dark:border-zinc-800">
-                                                        {op.type === 'transfer' ? <ArrowRightLeft size={15}/> : op.source === 'PLANIFIÉ' ? <Calendar size={15}/> : <TrendingUp size={15}/>}
+                                                        {op.type === 'transfer' ? <ArrowRightLeft size={15} /> : op.source === 'PLANIFIÉ' ? <Calendar size={15} /> : <TrendingUp size={15} />}
                                                     </div>
                                                     <div className="min-w-0 flex-1">
                                                         <p className="font-semibold text-zinc-900 dark:text-white text-sm truncate">{op.description}</p>
@@ -1419,7 +1542,7 @@ export default function Dashboard({ data, updateData, setView }) {
                     <div className={`bg-white dark:bg-[#111113] rounded-2xl border border-zinc-200 dark:border-zinc-800 ${pad} relative overflow-hidden h-full`}>
                         <div className="flex justify-between items-center gap-2 mb-5 relative z-10 flex-wrap">
                             <h3 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-widest">
-                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Activity size={16} strokeWidth={2.5}/></div>
+                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Activity size={16} strokeWidth={2.5} /></div>
                                 Routines
                             </h3>
                             <div className="flex items-center gap-1.5">
@@ -1469,7 +1592,7 @@ export default function Dashboard({ data, updateData, setView }) {
                         <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5">
                                 <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
-                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><StickyNote size={18}/></div>
+                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><StickyNote size={18} /></div>
                                     {pinnedNotes.length > 0 ? 'Notes Épinglées' : 'Bloc-notes'}
                                 </h3>
                                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -1610,14 +1733,28 @@ export default function Dashboard({ data, updateData, setView }) {
                         <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
                             <div className="flex items-center gap-2.5">
                                 <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 tracking-wider uppercase">
-                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><FolderKanban size={18}/></div>
+                                    <div className="p-2 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-white"><FolderKanban size={18} /></div>
                                     Projets Actifs
                                 </h3>
                                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-500">
                                     {allActiveProjects.length} en cours
                                 </span>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500"
+                                    title={projectBudgetHeadroom.mode === 'custom'
+                                        ? 'Base de sécurité indépendante Projets active'
+                                        : 'Utilise la base de sécurité de Budget & Finance'}
+                                >
+                                    <ShieldCheck size={11} className={projectBudgetHeadroom.mode === 'custom' ? 'text-emerald-500' : 'text-zinc-400'} />
+                                    <span>{projectBudgetHeadroom.mode === 'custom' ? 'Sécu Projets' : 'Sécu Budget'}</span>
+                                    {!isPrivacyMode && (
+                                        <span className="font-bold text-zinc-900 dark:text-white tabular-nums">
+                                            · {renderAmount(availableForProjectsGlobal)}
+                                        </span>
+                                    )}
+                                </span>
                                 <button onClick={() => setView('projects')} className="px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-700 dark:text-zinc-300 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider">
                                     Tous les projets
                                 </button>
@@ -1739,7 +1876,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                                 <div className="space-y-1">
                                                     <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                        <span className="flex items-center gap-1"><List size={10}/> Étapes ({doneSteps}/{totalSteps})</span>
+                                                        <span className="flex items-center gap-1"><List size={10} /> Étapes ({doneSteps}/{totalSteps})</span>
                                                         <span className="dark:text-white font-bold">{Math.round(safeProgress)}%</span>
                                                     </div>
                                                     <div className="h-1.5 w-full bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
@@ -1749,7 +1886,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                                 {cost > 0 && hasBudgetGauge && (
                                                     <div className="space-y-1">
                                                         <div className="flex justify-between text-[10px] font-mono text-zinc-500 uppercase">
-                                                            <span className="flex items-center gap-1"><Euro size={10}/> Budget</span>
+                                                            <span className="flex items-center gap-1"><Euro size={10} /> Budget</span>
                                                             <span className={isFunded ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
                                                                 {isPrivacyMode && funding?.hasAccountAccess ? '•••' : `${Math.round(safeFunding)}%`}
                                                             </span>
@@ -1776,7 +1913,7 @@ export default function Dashboard({ data, updateData, setView }) {
                     <div className={`bg-white dark:bg-[#111113] ${pad} rounded-2xl border border-zinc-200 dark:border-zinc-800 relative overflow-hidden group transition-all h-full flex flex-col cursor-pointer`} onClick={() => setView('planning')}>
                         <div className="flex justify-between items-center mb-5 relative z-10">
                             <h3 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2.5 uppercase tracking-wider">
-                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Clock size={18} strokeWidth={2}/></div>
+                                <div className="p-2 bg-zinc-100 dark:bg-[#09090b] rounded-lg text-zinc-900 dark:text-white border border-zinc-200 dark:border-zinc-800"><Clock size={18} strokeWidth={2} /></div>
                                 Agenda
                             </h3>
                             <button onClick={(e) => { e.stopPropagation(); setView('planning'); }} className="p-2 hover:bg-zinc-100 dark:bg-[#09090b] text-zinc-500 hover:text-zinc-900 dark:hover:text-white rounded-lg transition-all border border-zinc-200 dark:border-zinc-800">
@@ -1815,7 +1952,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                                         <p className="text-[11px] font-mono uppercase mt-1 flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
                                                             <Clock size={12} strokeWidth={2.5} />
                                                             {evt.is_all_day ? 'Toute la journée' : d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-                                                            {evt.is_todo && <CheckCircle2 size={12} className="text-zinc-400 ml-1"/>}
+                                                            {evt.is_todo && <CheckCircle2 size={12} className="text-zinc-400 ml-1" />}
                                                         </p>
                                                     </div>
                                                 </div>
@@ -1843,7 +1980,7 @@ export default function Dashboard({ data, updateData, setView }) {
                                                             </div>
                                                             <p className="text-[10px] font-mono uppercase text-zinc-500 flex items-center gap-1">
                                                                 {evt.is_all_day ? 'Journée' : d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-                                                                {evt.is_todo && <CheckCircle2 size={10} className="text-zinc-400"/>}
+                                                                {evt.is_todo && <CheckCircle2 size={10} className="text-zinc-400" />}
                                                             </p>
                                                         </div>
                                                     </div>
@@ -1899,11 +2036,10 @@ export default function Dashboard({ data, updateData, setView }) {
                                     key={tab.id}
                                     type="button"
                                     onClick={() => setActionTodoTab(tab.id)}
-                                    className={`py-1 px-1.5 rounded font-bold transition-colors truncate ${
-                                        actionTodoTab === tab.id
+                                    className={`py-1 px-1.5 rounded font-bold transition-colors truncate ${actionTodoTab === tab.id
                                             ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
                                             : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
-                                    }`}
+                                        }`}
                                 >
                                     {tab.label}
                                 </button>
@@ -2110,11 +2246,10 @@ export default function Dashboard({ data, updateData, setView }) {
                             <button
                                 type="button"
                                 onClick={() => setIsGridEditMode(p => !p)}
-                                className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono font-semibold flex items-center gap-1.5 transition-all ${
-                                    isGridEditMode
+                                className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono font-semibold flex items-center gap-1.5 transition-all ${isGridEditMode
                                         ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
                                         : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400'
-                                }`}
+                                    }`}
                                 title="Réorganiser directement les blocs sur la grille"
                             >
                                 <LayoutGrid size={14} />
@@ -2138,28 +2273,28 @@ export default function Dashboard({ data, updateData, setView }) {
                                 className="p-2 bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] rounded-lg hover:opacity-90 active:scale-95 transition-all"
                                 title="Nouvelle opération financière (Dépense, Revenu, Virement, Planifiée)"
                             >
-                                <Plus size={16}/>
+                                <Plus size={16} />
                             </button>
                             <button
                                 onClick={() => setQuickModal('todo')}
                                 className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
                                 title="Focus Tâches & To-Do rapide"
                             >
-                                <CheckSquare size={16}/>
+                                <CheckSquare size={16} />
                             </button>
                             <button
                                 onClick={() => setQuickModal('note')}
                                 className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
                                 title="Focus Bloc-notes & Brouillon rapide"
                             >
-                                <StickyNote size={16}/>
+                                <StickyNote size={16} />
                             </button>
                             <button
                                 onClick={() => setQuickModal('event')}
                                 className="p-2 bg-zinc-50 dark:bg-[#09090b] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:border-zinc-400 dark:hover:border-zinc-600 transition-all"
                                 title="Focus Événement & Nouvel agenda"
                             >
-                                <CalendarRange size={16}/>
+                                <CalendarRange size={16} />
                             </button>
                         </div>
                     </div>
@@ -2257,9 +2392,8 @@ export default function Dashboard({ data, updateData, setView }) {
                                     setDraggedWidgetId(null);
                                     setDragOverWidgetId(null);
                                 } : undefined}
-                                className={`${spanCls} relative flex flex-col transition-all ${
-                                    isDragging ? 'opacity-50 scale-[0.99]' : ''
-                                } ${isDropOver ? 'ring-2 ring-zinc-900 dark:ring-white rounded-2xl' : ''}`}
+                                className={`${spanCls} relative flex flex-col transition-all ${isDragging ? 'opacity-50 scale-[0.99]' : ''
+                                    } ${isDropOver ? 'ring-2 ring-zinc-900 dark:ring-white rounded-2xl' : ''}`}
                             >
                                 {isGridEditMode && (
                                     <div className="mb-2 px-3 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-950 text-white border border-zinc-700 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">

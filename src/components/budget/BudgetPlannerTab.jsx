@@ -1,16 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
-    Plus, ChevronUp, ChevronDown, Trash2, CheckCircle2, ShieldCheck, ArrowRight
+    Plus, ChevronUp, ChevronDown, Trash2, CheckCircle2, ShieldCheck, ArrowRight, Pin
 } from 'lucide-react';
 import {
     getTodayISO,
-    addDaysISO,
     formatEuro,
     getVisibleAccounts,
-    calculateAccountBalance,
-    getSimulatedFutureFlows,
     loadWhatIfSimulation,
-    getAllWhatIfFlows,
+    computePlannerItemsState,
+    sortPlannerItems,
 } from '../../utils/budgetEngine';
 
 export default function BudgetPlannerTab({
@@ -64,169 +62,50 @@ export default function BudgetPlannerTab({
     const mode = budgetConfig.plannerMode || 'cas_par_cas';
     const setMode = (nextMode) => onUpdateSettings({ plannerMode: nextMode });
 
-    // Ordonner les projets selon plannerOrder
-    const orderedItems = useMemo(() => {
-        const order = budgetConfig.plannerOrder || [];
-        const items = [...(plannerItems || [])];
-        items.sort((a, b) => {
-            const ia = order.indexOf(String(a.id));
-            const ib = order.indexOf(String(b.id));
-            if (ia === -1 && ib === -1) return 0;
-            if (ia === -1) return 1;
-            if (ib === -1) return -1;
-            return ia - ib;
-        });
-        return accountFilter === 'ALL'
-            ? items
-            : items.filter(i => String(i.targetAccountId || i.target_account_id) === String(accountFilter));
-    }, [plannerItems, budgetConfig.plannerOrder, accountFilter]);
+    const pinnedIds = Array.isArray(budgetConfig?.pinnedPlannerIds) ? budgetConfig.pinnedPlannerIds : [];
+    const pinnedSet = new Set(pinnedIds.map(String));
+    const togglePinItem = (id) => {
+        const idStr = String(id);
+        const nextPinned = pinnedSet.has(idStr)
+            ? pinnedIds.filter(p => String(p) !== idStr)
+            : [...pinnedIds, idStr];
+        onUpdateSettings({ pinnedPlannerIds: nextPinned });
+    };
 
     const moveItem = (id, direction) => {
-        const allIds = orderedItems.map(i => String(i.id));
-        const idx = allIds.indexOf(String(id));
+        const allIds = sortPlannerItems(plannerItems, budgetConfig.plannerOrder).map(i => String(i.id));
+        const visibleIds = orderedFilteredIds;
+        const idx = visibleIds.indexOf(String(id));
         const targetIdx = idx + direction;
-        if (idx === -1 || targetIdx < 0 || targetIdx >= allIds.length) return;
+        if (idx === -1 || targetIdx < 0 || targetIdx >= visibleIds.length) return;
+        const aGlobal = allIds.indexOf(visibleIds[idx]);
+        const bGlobal = allIds.indexOf(visibleIds[targetIdx]);
+        if (aGlobal === -1 || bGlobal === -1) return;
         const copy = [...allIds];
-        [copy[idx], copy[targetIdx]] = [copy[targetIdx], copy[idx]];
+        [copy[aGlobal], copy[bGlobal]] = [copy[bGlobal], copy[aGlobal]];
         onUpdateSettings({ plannerOrder: copy });
     };
 
-    // Disponibilité hors sécurité par compte
-    const availableByAccount = useMemo(() => {
-        const map = {};
-        visibleAccounts.forEach(acc => {
-            const bal = calculateAccountBalance(transactions, acc.id, today);
-            const secu = Number(safetyBases?.[acc.id]) || 0;
-            map[acc.id] = Math.max(0, Math.round((bal - secu) * 100) / 100);
-        });
-        return map;
-    }, [visibleAccounts, transactions, safetyBases, today]);
+    // Calcul unifié des cartes projets + KPIs (partagé avec Dashboard)
+    const computed = useMemo(() => (
+        computePlannerItemsState({
+            accounts,
+            transactions,
+            scheduled,
+            recurring,
+            plannerItems,
+            safetyBases,
+            budgetConfig,
+            plannerCategories,
+            accountFilter,
+            includeSim,
+            whatIfSim: sim,
+            todayISO: today,
+        })
+    ), [accounts, transactions, scheduled, recurring, plannerItems, safetyBases, budgetConfig, plannerCategories, accountFilter, includeSim, sim, today]);
 
-    // Estimation de la date d'achat (jusqu'à 730 jours)
-    const estimatePurchaseDate = (accId, targetCost, cumulatedBefore, withSim) => {
-        const baseSecu = Number(safetyBases?.[accId]) || 0;
-        const realBal = calculateAccountBalance(transactions, accId, today);
-        let initBal = realBal;
-
-        if (withSim) {
-            (sim.chocs || []).forEach(c => {
-                if (c.date <= today && (!c.accountId || c.accountId === 'ALL' || String(c.accountId) === String(accId))) {
-                    initBal += Number(c.amount) || 0;
-                }
-            });
-            (sim.vars || []).forEach(v => {
-                if (v.debut <= today && (!v.accountId || v.accountId === 'ALL' || String(v.accountId) === String(accId))) {
-                    initBal += Number(v.amount) || 0;
-                }
-            });
-        }
-
-        const required = baseSecu + cumulatedBefore + targetCost;
-        if (initBal >= required) {
-            return { reached: true, immediate: true, date: null, days: 0, text: '[FINANCEMENT DISPONIBLE MAINTENANT]' };
-        }
-
-        const horizon = 730;
-        const endISO = addDaysISO(today, horizon);
-        const future = getSimulatedFutureFlows(scheduled, recurring, budgetConfig.recurringMeta, accounts, budgetConfig.hiddenAccounts, addDaysISO(today, 1), endISO, accId);
-        const fluxMap = {};
-        future.forEach(f => { fluxMap[f.date] = (fluxMap[f.date] || 0) + f.impact; });
-
-        if (withSim) {
-            getAllWhatIfFlows(sim.chocs, sim.vars, addDaysISO(today, 1), endISO, accId).forEach(fs => {
-                fluxMap[fs.date] = (fluxMap[fs.date] || 0) + (Number(fs.amount) || 0);
-            });
-        }
-
-        let cur = initBal;
-        let totalNet = 0;
-        for (let i = 1; i <= horizon; i++) {
-            const dISO = addDaysISO(today, i);
-            const delta = fluxMap[dISO] || 0;
-            cur += delta;
-            totalNet += delta;
-            if (cur >= required) {
-                return { reached: true, immediate: false, date: dISO, days: i, text: `DATE ESTIMÉE : ${dISO} (DANS ${i} JOURS)` };
-            }
-        }
-
-        if (totalNet > 0) {
-            const missing = required - cur;
-            const dailyAvg = totalNet / horizon;
-            const extraDays = Math.ceil(missing / dailyAvg);
-            const months = Math.ceil((horizon + extraDays) / 30);
-            return { reached: false, immediate: false, date: null, days: horizon + extraDays, text: `ESTIMATION : ENVIRON ${months} MOIS` };
-        }
-
-        return { reached: false, immediate: false, date: null, days: Infinity, text: 'FLUX NETS INSUFFISANTS (AUGMENTER ENTRÉES)' };
-    };
-
-    // Calcul des cartes projets + KPIs
-    const computed = useMemo(() => {
-        const remainingCascade = { ...availableByAccount };
-        const cumBase = {};
-        const cumSim = {};
-        visibleAccounts.forEach(a => { cumBase[a.id] = 0; cumSim[a.id] = 0; });
-
-        let totalBudget = 0;
-        let readyCount = 0;
-        let inProgressCount = 0;
-        let readySimCount = 0;
-        const activeSim = hasSimulation && includeSim;
-
-        const cards = orderedItems.map((item, index) => {
-            const accId = String(item.targetAccountId || item.target_account_id || visibleAccounts[0]?.id || '');
-            const targetCost = Number(item.cost) || 0;
-            totalBudget += targetCost;
-
-            let allocated = 0;
-            if (mode === 'cas_par_cas') {
-                allocated = Math.min(targetCost, availableByAccount[accId] || 0);
-            } else {
-                const rem = remainingCascade[accId] || 0;
-                allocated = Math.min(targetCost, rem);
-                remainingCascade[accId] = Math.max(0, Math.round((rem - allocated) * 100) / 100);
-            }
-
-            const pct = targetCost > 0 ? Math.min(100, (allocated / targetCost) * 100) : 0;
-            const missing = Math.max(0, Math.round((targetCost - allocated) * 100) / 100);
-            const isComplete = pct >= 100;
-            if (isComplete) readyCount++;
-            else inProgressCount++;
-
-            const estBase = estimatePurchaseDate(accId, targetCost, cumBase[accId] || 0, false);
-            const estSim = activeSim ? estimatePurchaseDate(accId, targetCost, cumSim[accId] || 0, true) : null;
-            if (estSim?.immediate) readySimCount++;
-
-            if (mode === 'cascade') {
-                cumBase[accId] = (cumBase[accId] || 0) + targetCost;
-                if (activeSim) cumSim[accId] = (cumSim[accId] || 0) + targetCost;
-            }
-
-            const itemCat = plannerCategories?.[item.id] || 'Autre dépense';
-            return {
-                item,
-                index,
-                accId,
-                accName: accounts.find(a => String(a.id) === accId)?.name || 'Compte',
-                secuBase: Number(safetyBases?.[accId]) || 0,
-                category: itemCat,
-                targetCost,
-                allocated,
-                pct,
-                missing,
-                isComplete,
-                estBase,
-                estSim,
-            };
-        });
-
-        const totalCapacity = accountFilter === 'ALL'
-            ? visibleAccounts.reduce((s, a) => s + (availableByAccount[a.id] || 0), 0)
-            : (availableByAccount[accountFilter] || 0);
-
-        return { cards, totalCapacity, totalBudget, readyCount, inProgressCount, readySimCount, activeSim };
-    }, [orderedItems, availableByAccount, visibleAccounts, mode, hasSimulation, includeSim, plannerCategories, accounts, safetyBases, accountFilter]);
+    const orderedFilteredIds = computed.cards.map(c => String(c.item.id));
+    const availableByAccount = computed.availableByAccount;
 
     const handleAddSubmit = (e) => {
         e.preventDefault();
@@ -428,7 +307,9 @@ export default function BudgetPlannerTab({
                         </p>
                     ) : (
                         <div className="space-y-4">
-                            {computed.cards.map(c => (
+                            {computed.cards.map(c => {
+                                const isPinned = pinnedSet.has(String(c.item.id));
+                                return (
                                 <div
                                     key={c.item.id}
                                     className={`bg-white dark:bg-[#111113] rounded-xl p-4 border ${
@@ -444,6 +325,11 @@ export default function BudgetPlannerTab({
                                                     {c.isComplete ? 'FINANCÉ 100%' : `EN COURS ${c.pct.toFixed(0)}%`}
                                                 </span>
                                                 <h5 className="text-sm font-mono font-bold uppercase text-zinc-900 dark:text-white">{c.item.name}</h5>
+                                                {isPinned && (
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[9px] font-mono font-bold uppercase">
+                                                        <Pin size={10} /> Dashboard
+                                                    </span>
+                                                )}
                                                 {computed.activeSim && c.estSim?.immediate && !c.isComplete && (
                                                     <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500 text-emerald-400 text-[10px] font-mono font-bold">
                                                         FINANÇABLE AVEC SIMULATION
@@ -465,6 +351,18 @@ export default function BudgetPlannerTab({
                                                     <CheckCircle2 size={13} /> CONCRÉTISER L'ACHAT
                                                 </button>
                                             )}
+                                            <button
+                                                type="button"
+                                                onClick={() => togglePinItem(c.item.id)}
+                                                className={`p-1.5 rounded border transition-colors ${isPinned
+                                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                    : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                                }`}
+                                                title={isPinned ? 'Retirer du Dashboard' : 'Épingler dans le Dashboard'}
+                                                aria-label={isPinned ? 'Retirer du Dashboard' : 'Épingler dans le Dashboard'}
+                                            >
+                                                <Pin size={13} />
+                                            </button>
                                             <button type="button" onClick={() => moveItem(c.item.id, -1)} className="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-white" title="Monter">
                                                 <ChevronUp size={13} />
                                             </button>
@@ -524,7 +422,8 @@ export default function BudgetPlannerTab({
                                         )}
                                     </div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>

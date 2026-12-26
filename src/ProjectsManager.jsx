@@ -3,7 +3,7 @@ import {
     Plus, Trash2, CheckCircle2, Circle, Layers, Clock, ArrowRight,
     FileText, Flag, X, Search, Users, Maximize2, Edit2, Wallet, Copy, LogOut,
     ChevronUp, ChevronDown, LayoutList, Columns3, CalendarRange, CheckSquare,
-    AlertTriangle, Lock, UserCheck, StickyNote, SlidersHorizontal, ExternalLink
+    AlertTriangle, Lock, UserCheck, StickyNote, SlidersHorizontal, ExternalLink, ShieldCheck
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import ShareProjectModal from './ShareProjectModal';
@@ -15,6 +15,7 @@ import {
     STEP_PRIORITIES,
     calculateProjectProgress,
     canAccessProjectLinkedAccount,
+    computeProjectBudgetHeadroom,
     countProjectStepStats,
     extractObjectiveItems,
     formatAssigneeLabel,
@@ -62,6 +63,8 @@ export default function ProjectsManager({ data, updateData, setView }) {
     const [focusedProjectId, setFocusedProjectId] = useState(null);
     const [sharingProjectId, setSharingProjectId] = useState(null);
     const [deletingProjectId, setDeletingProjectId] = useState(null);
+    const [isSafetyPanelOpen, setIsSafetyPanelOpen] = useState(false);
+    const [safetyDrafts, setSafetyDrafts] = useState({});
 
     // Inline Quick Budget Operation State
     const [quickTxProjectId, setQuickTxProjectId] = useState(null);
@@ -207,22 +210,66 @@ export default function ProjectsManager({ data, updateData, setView }) {
         return hasProjectAccess({ project: proj, currentUserId: uid, currentEmail: email, projectShares: shares });
     }, []);
 
-    // Global & Owned account balance calculation (strictly owner-scoped)
-    const getAccountBalance = useCallback((accountId) => {
-        const targetAcc = accounts.find((a) => String(a.id) === String(accountId));
-        if (!targetAcc) return 0;
-        const txs = transactions.filter((t) => String(t.accountId) === String(accountId));
-        const txBalance = txs.reduce((acc, t) => (t.type === 'income' ? acc + parseFloat(t.amount) : acc - parseFloat(t.amount)), 0);
-        return (parseFloat(targetAcc.initialBalance) || 0) + txBalance;
-    }, [accounts, transactions]);
+    const mergedSettings = useMemo(
+        () => ({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) }),
+        [data?.profile?.settings, data?.settings]
+    );
 
-    const availableForProjectsGlobal = useMemo(() => {
-        const totalBalance = accounts.reduce((sum, acc) => sum + getAccountBalance(acc.id), 0);
-        const safetyBases = data?.budget?.planner?.safetyBases || {};
-        const totalSafety = Object.values(safetyBases).reduce((acc, val) => acc + (parseFloat(val) || 0), 0);
-        const totalPlannerItems = (data?.budget?.planner?.items || []).reduce((acc, item) => acc + (parseFloat(item.cost) || 0), 0);
-        return Math.max(0, totalBalance - totalSafety - totalPlannerItems);
-    }, [accounts, getAccountBalance, data?.budget?.planner?.safetyBases, data?.budget?.planner?.items]);
+    const budgetHeadroom = useMemo(
+        () =>
+            computeProjectBudgetHeadroom({
+                accounts,
+                transactions,
+                budgetPlanner: data?.budget?.planner,
+                settings: mergedSettings
+            }),
+        [accounts, transactions, data?.budget?.planner, mergedSettings]
+    );
+
+    // Account balance after applying active Project Safety Base (Budget or Independent)
+    const getAccountBalance = useCallback(
+        (accountId) => budgetHeadroom.getProjectAccountBalance(accountId),
+        [budgetHeadroom]
+    );
+
+    const availableForProjectsGlobal = budgetHeadroom.availableForProjectsGlobal;
+
+    const updateProjectSafetySettings = (patch) => {
+        updateData((prev) => {
+            const prevSettings = { ...(prev?.profile?.settings || {}), ...(prev?.settings || {}) };
+            const nextSettings = { ...prevSettings, ...patch };
+            return {
+                ...prev,
+                settings: nextSettings,
+                profile: { ...(prev?.profile || {}), settings: nextSettings }
+            };
+        });
+    };
+
+    const saveProjectSafetyAccount = (accId, rawVal) => {
+        const parsed = parseFloat(String(rawVal ?? '').replace(',', '.'));
+        const nextCustomBases = { ...budgetHeadroom.customSafetyBases };
+        if (Number.isFinite(parsed) && parsed > 0) {
+            nextCustomBases[String(accId)] = Math.round(parsed * 100) / 100;
+        } else {
+            delete nextCustomBases[String(accId)];
+        }
+        updateProjectSafetySettings({ projectSafetyMode: 'custom', projectSafetyBases: nextCustomBases });
+        setSafetyDrafts((prev) => {
+            if (!(String(accId) in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[String(accId)];
+            return copy;
+        });
+    };
+
+    const copyBudgetSafetyToProjects = () => {
+        updateProjectSafetySettings({
+            projectSafetyMode: 'custom',
+            projectSafetyBases: { ...budgetHeadroom.budgetSafetyBases }
+        });
+        setSafetyDrafts({});
+    };
 
     // Flush dirty shared notes via partial PATCH (never overwrites objectives/status)
     const flushProjectNotes = useCallback((projectId, overrideText = null) => {
@@ -1041,6 +1088,25 @@ export default function ProjectsManager({ data, updateData, setView }) {
 
                     <button
                         type="button"
+                        onClick={() => setIsSafetyPanelOpen((prev) => !prev)}
+                        className={`px-3 py-2 rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 border transition-colors ${
+                            isSafetyPanelOpen
+                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
+                        }`}
+                        title="Configurer la base de sécurité utilisée par le module Projets"
+                    >
+                        <ShieldCheck size={14} className={budgetHeadroom.mode === 'custom' ? 'text-emerald-500' : ''} />
+                        <span>{budgetHeadroom.mode === 'custom' ? 'Sécu Projets' : 'Sécu Budget'}</span>
+                        {!isPrivacyMode && (
+                            <span className="opacity-75 tabular-nums">
+                                ({budgetHeadroom.totalActiveSafety.toLocaleString('fr-FR')} €)
+                            </span>
+                        )}
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={openCreateModal}
                         className="px-4 py-2 bg-zinc-900 dark:bg-white hover:opacity-90 text-white dark:text-[#09090b] font-mono text-xs font-bold rounded-lg flex items-center gap-2 transition-opacity"
                     >
@@ -1048,6 +1114,177 @@ export default function ProjectsManager({ data, updateData, setView }) {
                     </button>
                 </div>
             </div>
+
+            {isSafetyPanelOpen && (
+                <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4 animate-in fade-in slide-in-from-top-2 duration-150">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                        <div className="flex items-center gap-2.5">
+                            <div className="p-2 rounded-xl bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-emerald-500">
+                                <ShieldCheck size={16} />
+                            </div>
+                            <div>
+                                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
+                                    Base de sécurité (Projets)
+                                </h3>
+                                <p className="text-[11px] font-mono text-zinc-500">
+                                    Disponible global projets :{' '}
+                                    <strong className="text-emerald-500 tabular-nums">
+                                        {isPrivacyMode ? '•••• €' : `${availableForProjectsGlobal.toLocaleString('fr-FR')} €`}
+                                    </strong>
+                                    {' · '}Réserve active :{' '}
+                                    <span className="text-zinc-900 dark:text-white font-bold tabular-nums">
+                                        {isPrivacyMode ? '•••• €' : `${budgetHeadroom.totalActiveSafety.toLocaleString('fr-FR')} €`}
+                                    </span>
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setIsSafetyPanelOpen(false)}
+                            className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                            aria-label="Fermer les réglages de sécurité Projets"
+                        >
+                            <X size={14} />
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <button
+                            type="button"
+                            onClick={() => updateProjectSafetySettings({ projectSafetyMode: 'budget' })}
+                            className={`text-left p-4 rounded-xl border transition-all ${
+                                budgetHeadroom.mode === 'budget'
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                    : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="text-xs font-mono font-bold uppercase tracking-wider">Base Budget &amp; Finance</span>
+                                <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                                    budgetHeadroom.mode === 'budget'
+                                        ? 'bg-white/15 text-white dark:bg-black/15 dark:text-[#09090b]'
+                                        : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                                }`}>
+                                    {isPrivacyMode ? '•••• €' : `${budgetHeadroom.totalBudgetSafety.toLocaleString('fr-FR')} €`}
+                                </span>
+                            </div>
+                            <p className={`text-[11px] ${budgetHeadroom.mode === 'budget' ? 'opacity-80' : 'text-zinc-500'}`}>
+                                Réutilise les seuils configurés dans le Planificateur Budget &amp; Finance et déduit les envies d&apos;achats prévues.
+                            </p>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => updateProjectSafetySettings({ projectSafetyMode: 'custom' })}
+                            className={`text-left p-4 rounded-xl border transition-all ${
+                                budgetHeadroom.mode === 'custom'
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                    : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="text-xs font-mono font-bold uppercase tracking-wider">Base dédiée Projets</span>
+                                <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                                    budgetHeadroom.mode === 'custom'
+                                        ? 'bg-white/15 text-white dark:bg-black/15 dark:text-[#09090b]'
+                                        : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                                }`}>
+                                    {isPrivacyMode ? '•••• €' : `${budgetHeadroom.totalCustomSafety.toLocaleString('fr-FR')} €`}
+                                </span>
+                            </div>
+                            <p className={`text-[11px] ${budgetHeadroom.mode === 'custom' ? 'opacity-80' : 'text-zinc-500'}`}>
+                                Seuil de sécurité indépendant, valable uniquement pour les projets sans impacter Budget &amp; Finance.
+                            </p>
+                        </button>
+                    </div>
+
+                    {budgetHeadroom.mode === 'custom' && (
+                        <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                                    Seuils par compte (Projets uniquement)
+                                </span>
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <label className="flex items-center gap-1.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={budgetHeadroom.deductPlannerItems}
+                                            onChange={(e) => updateProjectSafetySettings({ projectSafetyDeductPlanner: e.target.checked })}
+                                            className="accent-emerald-500"
+                                        />
+                                        Déduire aussi les envies du Planificateur ({isPrivacyMode ? '••••' : `${budgetHeadroom.totalPlannerItemsCost.toLocaleString('fr-FR')} €`})
+                                    </label>
+                                    {budgetHeadroom.totalBudgetSafety > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={copyBudgetSafetyToProjects}
+                                            className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 hover:border-zinc-400"
+                                        >
+                                            Importer seuils Budget
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+
+                            {accounts.length === 0 ? (
+                                <p className="text-xs font-mono text-zinc-500 py-2">
+                                    Aucun compte bancaire configuré dans Budget &amp; Finance.
+                                </p>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                    {accounts.map((acc) => {
+                                        const accIdStr = String(acc.id);
+                                        const storedVal = budgetHeadroom.customSafetyBases[accIdStr] || 0;
+                                        const inputVal = accIdStr in safetyDrafts
+                                            ? safetyDrafts[accIdStr]
+                                            : (storedVal === 0 ? '' : String(storedVal));
+                                        const rawBal = budgetHeadroom.getRawAccountBalance(acc.id);
+                                        const netAvail = Math.max(0, budgetHeadroom.getProjectAccountBalance(acc.id));
+
+                                        return (
+                                            <div key={acc.id} className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 space-y-2">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-xs font-bold text-zinc-900 dark:text-white truncate">{acc.name}</span>
+                                                    <span className="text-[10px] font-mono text-zinc-500 tabular-nums shrink-0">
+                                                        Solde : {isPrivacyMode ? '••••' : `${rawBal.toLocaleString('fr-FR')} €`}
+                                                    </span>
+                                                </div>
+                                                <div className="flex gap-1.5">
+                                                    <input
+                                                        type="number"
+                                                        step="10"
+                                                        min="0"
+                                                        placeholder="0 €"
+                                                        value={inputVal}
+                                                        onChange={(e) => setSafetyDrafts((prev) => ({ ...prev, [accIdStr]: e.target.value }))}
+                                                        onKeyDown={(e) => {
+                                                            if (e.key === 'Enter') {
+                                                                e.preventDefault();
+                                                                saveProjectSafetyAccount(acc.id, inputVal);
+                                                            }
+                                                        }}
+                                                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => saveProjectSafetyAccount(acc.id, inputVal)}
+                                                        className="px-2.5 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-[10px] font-mono font-bold uppercase hover:opacity-90 shrink-0"
+                                                    >
+                                                        OK
+                                                    </button>
+                                                </div>
+                                                <p className="text-[10px] font-mono text-zinc-500">
+                                                    Dispo projets : <span className="text-emerald-500 font-bold tabular-nums">{isPrivacyMode ? '••••' : `${netAvail.toLocaleString('fr-FR')} €`}</span>
+                                                </p>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* KPI Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
