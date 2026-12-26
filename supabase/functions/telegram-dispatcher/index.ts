@@ -146,7 +146,10 @@ const formatOffsetLabel = (offsetMin: number): string => {
 const isWithinOffsetWindow = (targetMs: number, offsetMin: number, nowMs: number): boolean => {
     const notifyAtMs = targetMs - offsetMin * 60_000;
     const sinceTargetMs = nowMs - notifyAtMs;
-    return sinceTargetMs >= -5_000 && sinceTargetMs <= 150_000;
+    if (sinceTargetMs < -15_000 || sinceTargetMs > 300_000) return false;
+    if (offsetMin >= 2 && nowMs >= targetMs - 30_000) return false;
+    if (offsetMin === 1 && nowMs >= targetMs) return false;
+    return true;
 };
 
 const getLocalWeekdayShort = (date: Date, timeZone: string): string => {
@@ -5680,6 +5683,8 @@ Deno.serve(async (req: Request) => {
         return tzLoc.minutesOfDay >= targetMin && tzLoc.minutesOfDay <= targetEnd;
     });
     const isoMinus366dDate = new Date(nowMs - 366 * 24 * 3600_000).toISOString().slice(0, 10);
+    const needInvites = users.some((u) => u.notifyInvites);
+    const needMessages = users.some((u) => u.notifyMessages);
     const needHabitsData = needBriefing || needHabitEvening || needWeeklyReview;
     const needBudgetSafetyData = needBriefing || needWeeklyReview || users.some((u) => u.notifyBudget && (u.budgetAlertOptions.safetyThreshold || u.budgetAlertOptions.categoryCeilings));
     const needBudgetOpsData = needBriefing || users.some((u) => u.notifyBudget && u.budgetAlertOptions.dueOperations);
@@ -5687,8 +5692,6 @@ Deno.serve(async (req: Request) => {
     const needProjectsData = needBriefing || needWeeklyReview || needInvites || users.some((u) => u.notifyProjects);
     const needEvents = needBriefing || needWeeklyReview || users.some((u) => u.notifyEvents || u.notifyInvites);
     const needTodos = needBriefing || needWeeklyReview || users.some((u) => u.notifyTodos || u.notifyInvites);
-    const needInvites = users.some((u) => u.notifyInvites);
-    const needMessages = users.some((u) => u.notifyMessages);
 
     // 3. Charger logs récents + toutes les tables nécessaires en parallèle
     const [
@@ -5743,7 +5746,7 @@ Deno.serve(async (req: Request) => {
             ? supabaseAdmin
                 .from('todos')
                 .select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id')
-                .neq('completed', true)
+                .not('completed', 'is', true)
             : Promise.resolve({ data: [] }),
         needTodos
             ? supabaseAdmin
@@ -5867,6 +5870,43 @@ Deno.serve(async (req: Request) => {
             ? supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').gte('date', needHabitEvening ? isoMinus366dDate : isoMinus30dDate)
             : Promise.resolve({ data: [] }),
     ]);
+
+    const cronQueryEntries: Array<[string, any]> = [
+        ['telegram_dispatch_log', logsRes],
+        ['calendar_events', eventsRes],
+        ['event_participants', eventPartsRes],
+        ['todos', todosRes],
+        ['todo_lists', todoListsRes],
+        ['todo_list_shares', todoSharesRes],
+        ['notifications', notifsRes],
+        ['direct_messages', dmRes],
+        ['chat_rooms', chatRoomsRes],
+        ['chat_participants', chatPartsRes],
+        ['chat_messages', chatMsgsRes],
+        ['contacts', contactsRes],
+        ['ventures', venturesRes],
+        ['venture_shares', ventureSharesRes],
+        ['venture_chats', ventureChatsRes],
+        ['journal_folders', journalFoldersRes],
+        ['journal_shares', journalSharesRes],
+        ['projects', projectsRes],
+        ['project_shares', projectSharesRes],
+        ['accounts', accountsRes],
+        ['account_shares', accountSharesRes],
+        ['prospection_boards', prospectionBoardsRes],
+        ['prospection_shares', prospectionSharesRes],
+        ['transactions', transactionsRes],
+        ['safety_bases', safetyBasesRes],
+        ['scheduled', scheduledRes],
+        ['recurring', recurringRes],
+        ['habits', habitsRes],
+        ['habit_logs', habitLogsRes],
+    ];
+    for (const [label, qRes] of cronQueryEntries) {
+        if (qRes?.error) {
+            console.error(`Erreur requête cron (${label}):`, qRes.error.message || qRes.error);
+        }
+    }
 
     const sentKeysSet = new Set<string>();
     for (const row of logsRes.data || []) {
