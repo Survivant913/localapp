@@ -963,11 +963,14 @@ export default function Dashboard({ data, updateData, setView }) {
         const idStr = String(itemId);
         const nextPinned = (budgetConfig.pinnedPlannerIds || []).filter(p => String(p) !== idStr);
         const nextSettings = { ...mergedSettings, pinnedPlannerIds: nextPinned };
-        updateData({
-            ...data,
-            settings: nextSettings,
-            profile: { ...(data?.profile || {}), settings: nextSettings },
-        });
+        updateData(
+            {
+                ...data,
+                settings: nextSettings,
+                profile: { ...(data?.profile || {}), settings: nextSettings },
+            },
+            currentUserId ? { table: 'profiles', id: currentUserId, data: { settings: nextSettings }, action: 'update' } : null
+        );
     };
 
     const accountShares = Array.isArray(data.account_shares) ? data.account_shares : [];

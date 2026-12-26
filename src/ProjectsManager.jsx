@@ -235,15 +235,20 @@ export default function ProjectsManager({ data, updateData, setView }) {
     const availableForProjectsGlobal = budgetHeadroom.availableForProjectsGlobal;
 
     const updateProjectSafetySettings = (patch) => {
-        updateData((prev) => {
-            const prevSettings = { ...(prev?.profile?.settings || {}), ...(prev?.settings || {}) };
-            const nextSettings = { ...prevSettings, ...patch };
-            return {
-                ...prev,
-                settings: nextSettings,
-                profile: { ...(prev?.profile || {}), settings: nextSettings }
-            };
-        });
+        const base = latestDataRef.current || data;
+        const prevSettings = { ...(base?.profile?.settings || {}), ...(base?.settings || {}) };
+        const nextSettings = { ...prevSettings, ...patch };
+        updateData(
+            (prev) => {
+                const s = { ...(prev?.profile?.settings || {}), ...(prev?.settings || {}), ...patch };
+                return {
+                    ...prev,
+                    settings: s,
+                    profile: { ...(prev?.profile || {}), settings: s }
+                };
+            },
+            currentUserId ? { table: 'profiles', id: currentUserId, data: { settings: nextSettings }, action: 'update' } : null
+        );
     };
 
     const saveProjectSafetyAccount = (accId, rawVal) => {

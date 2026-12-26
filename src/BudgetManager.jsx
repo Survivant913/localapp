@@ -129,11 +129,14 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             ...baseSettings,
             ...patch,
         };
-        updateData({
-            ...data,
-            settings: mergedSettings,
-            profile: { ...(data?.profile || {}), settings: mergedSettings },
-        });
+        updateData(
+            {
+                ...data,
+                settings: mergedSettings,
+                profile: { ...(data?.profile || {}), settings: mergedSettings },
+            },
+            currentUserId ? { table: 'profiles', id: currentUserId, data: { settings: mergedSettings }, action: 'update' } : null
+        );
     };
 
     useEffect(() => {
@@ -728,17 +731,35 @@ export default function BudgetManager({ data, updateData, initialTab }) {
 
     const deletePlannerItem = (id) => {
         const idStr = String(id);
-        const nextPinned = Array.isArray(baseSettings?.pinnedPlannerIds)
+        const hadPinned = Array.isArray(baseSettings?.pinnedPlannerIds) && baseSettings.pinnedPlannerIds.some(p => String(p) === idStr);
+        const hasCategoryEntry = baseSettings?.plannerCategories && Object.prototype.hasOwnProperty.call(baseSettings.plannerCategories, idStr);
+        const nextPinned = hadPinned
             ? baseSettings.pinnedPlannerIds.filter(p => String(p) !== idStr)
-            : undefined;
-        const nextSettings = nextPinned ? { ...baseSettings, pinnedPlannerIds: nextPinned } : baseSettings;
+            : baseSettings?.pinnedPlannerIds;
+        let nextCategories = baseSettings?.plannerCategories;
+        if (hasCategoryEntry) {
+            nextCategories = { ...baseSettings.plannerCategories };
+            delete nextCategories[idStr];
+        }
+        const settingsChanged = hadPinned || hasCategoryEntry;
+        const nextSettings = settingsChanged
+            ? {
+                ...baseSettings,
+                ...(nextPinned !== undefined ? { pinnedPlannerIds: nextPinned } : {}),
+                ...(hasCategoryEntry ? { plannerCategories: nextCategories } : {}),
+            }
+            : baseSettings;
+        const dbReqs = [{ table: 'planner_items', id: id, action: 'delete' }];
+        if (settingsChanged && currentUserId) {
+            dbReqs.push({ table: 'profiles', id: currentUserId, data: { settings: nextSettings }, action: 'update' });
+        }
         updateData(
             {
                 ...data,
-                ...(nextPinned ? { settings: nextSettings, profile: { ...(data?.profile || {}), settings: nextSettings } } : {}),
+                ...(settingsChanged ? { settings: nextSettings, profile: { ...(data?.profile || {}), settings: nextSettings } } : {}),
                 budget: { ...budgetData, planner: { ...planner, items: (planner.items || []).filter(i => i.id !== id) } },
             },
-            { table: 'planner_items', id: id, action: 'delete' }
+            dbReqs
         );
     };
 
@@ -765,21 +786,39 @@ export default function BudgetManager({ data, updateData, initialTab }) {
             const newTransactions = [newTransaction, ...transactionsList]; 
             const newItems = (planner.items || []).filter(i => i.id !== item.id); 
             const idStr = String(item.id);
-            const nextPinned = Array.isArray(baseSettings?.pinnedPlannerIds)
+            const hadPinned = Array.isArray(baseSettings?.pinnedPlannerIds) && baseSettings.pinnedPlannerIds.some(p => String(p) === idStr);
+            const hasCategoryEntry = baseSettings?.plannerCategories && Object.prototype.hasOwnProperty.call(baseSettings.plannerCategories, idStr);
+            const nextPinned = hadPinned
                 ? baseSettings.pinnedPlannerIds.filter(p => String(p) !== idStr)
-                : undefined;
-            const nextSettings = nextPinned ? { ...baseSettings, pinnedPlannerIds: nextPinned } : baseSettings;
-            
+                : baseSettings?.pinnedPlannerIds;
+            let nextCategories = baseSettings?.plannerCategories;
+            if (hasCategoryEntry) {
+                nextCategories = { ...baseSettings.plannerCategories };
+                delete nextCategories[idStr];
+            }
+            const settingsChanged = hadPinned || hasCategoryEntry;
+            const nextSettings = settingsChanged
+                ? {
+                    ...baseSettings,
+                    ...(nextPinned !== undefined ? { pinnedPlannerIds: nextPinned } : {}),
+                    ...(hasCategoryEntry ? { plannerCategories: nextCategories } : {}),
+                }
+                : baseSettings;
+            const dbReqs = [
+                { table: 'transactions', data: { ...newTransaction, account_id: newTransaction.accountId }, action: 'insert' },
+                { table: 'planner_items', id: item.id, action: 'delete' },
+            ];
+            if (settingsChanged && currentUserId) {
+                dbReqs.push({ table: 'profiles', id: currentUserId, data: { settings: nextSettings }, action: 'update' });
+            }
+
             updateData(
                 {
                     ...data,
-                    ...(nextPinned ? { settings: nextSettings, profile: { ...(data?.profile || {}), settings: nextSettings } } : {}),
+                    ...(settingsChanged ? { settings: nextSettings, profile: { ...(data?.profile || {}), settings: nextSettings } } : {}),
                     budget: { ...budgetData, transactions: newTransactions, planner: { ...planner, items: newItems } },
                 },
-                [
-                    { table: 'transactions', data: { ...newTransaction, account_id: newTransaction.accountId }, action: 'insert' },
-                    { table: 'planner_items', id: item.id, action: 'delete' },
-                ]
+                dbReqs
             ); 
         } 
     };
@@ -940,6 +979,12 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 [newItem.id]: pCat || 'Autre dépense',
             },
         };
+        const dbReqs = [
+            { table: 'planner_items', data: { ...newItem, target_account_id: newItem.targetAccountId }, action: 'insert' },
+        ];
+        if (currentUserId) {
+            dbReqs.push({ table: 'profiles', id: currentUserId, data: { settings: mergedSettings }, action: 'update' });
+        }
         updateData(
             {
                 ...data,
@@ -947,7 +992,7 @@ export default function BudgetManager({ data, updateData, initialTab }) {
                 profile: { ...(data?.profile || {}), settings: mergedSettings },
                 budget: { ...budgetData, planner: { ...planner, items: [...(planner.items || []), newItem] } },
             },
-            { table: 'planner_items', data: { ...newItem, target_account_id: newItem.targetAccountId }, action: 'insert' }
+            dbReqs
         );
     };
 

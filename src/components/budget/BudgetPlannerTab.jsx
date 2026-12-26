@@ -36,15 +36,25 @@ export default function BudgetPlannerTab({
     const [accountFilter, setAccountFilter] = useState('ALL');
     const [name, setName] = useState('');
     const [cost, setCost] = useState('');
-    const [targetAccountId, setTargetAccountId] = useState(visibleAccounts[0]?.id || accounts[0]?.id || '');
+    const accountPool = useMemo(() => (visibleAccounts.length > 0 ? visibleAccounts : accounts), [visibleAccounts, accounts]);
+    const [targetAccountId, setTargetAccountId] = useState(() => accountPool[0]?.id || '');
     const [category, setCategory] = useState(budgetConfig.budgetCategories?.expense?.[0] || 'Autre dépense');
 
-    const [safetyAccId, setSafetyAccId] = useState(visibleAccounts[0]?.id || accounts[0]?.id || '');
-    const [safetyInput, setSafetyInput] = useState(() => {
-        const id = visibleAccounts[0]?.id || accounts[0]?.id || '';
-        const v = Number(safetyBases?.[id]) || 0;
-        return v === 0 ? '' : String(v);
-    });
+    const [safetyAccId, setSafetyAccId] = useState(() => accountPool[0]?.id || '');
+    const [safetyDraft, setSafetyDraft] = useState(null);
+
+    const effectiveTargetAccountId = useMemo(() => {
+        if (accountPool.some(a => String(a.id) === String(targetAccountId))) return targetAccountId;
+        return accountPool[0]?.id || '';
+    }, [accountPool, targetAccountId]);
+
+    const effectiveSafetyAccId = useMemo(() => {
+        if (accountPool.some(a => String(a.id) === String(safetyAccId))) return safetyAccId;
+        return accountPool[0]?.id || '';
+    }, [accountPool, safetyAccId]);
+
+    const savedSafetyValue = Number(safetyBases?.[effectiveSafetyAccId]) || 0;
+    const displayedSafetyInput = safetyDraft !== null ? safetyDraft : (savedSafetyValue === 0 ? '' : String(savedSafetyValue));
 
     const sim = useMemo(() => loadWhatIfSimulation(), []);
     const hasSimulation = (sim.chocs?.length || 0) > 0 || (sim.vars?.length || 0) > 0;
@@ -109,16 +119,15 @@ export default function BudgetPlannerTab({
 
     const handleAddSubmit = (e) => {
         e.preventDefault();
-        if (!name.trim() || !cost || !targetAccountId) return;
-        onAddPlannerItem({ name: name.trim(), cost, targetAccountId, category });
+        if (!name.trim() || !cost || !effectiveTargetAccountId) return;
+        onAddPlannerItem({ name: name.trim(), cost, targetAccountId: effectiveTargetAccountId, category });
         setName('');
         setCost('');
     };
 
     const handleSafetyAccountChange = (id) => {
         setSafetyAccId(id);
-        const v = Number(safetyBases?.[id]) || 0;
-        setSafetyInput(v === 0 ? '' : String(v));
+        setSafetyDraft(null);
     };
 
     return (
@@ -216,8 +225,8 @@ export default function BudgetPlannerTab({
                         </div>
                         <div>
                             <label className="block text-[10px] font-mono uppercase text-zinc-500 mb-1">Compte source</label>
-                            <select value={targetAccountId} onChange={(e) => setTargetAccountId(e.target.value)} className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
-                                {visibleAccounts.map(a => (
+                            <select value={effectiveTargetAccountId} onChange={(e) => setTargetAccountId(e.target.value)} className="w-full p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
+                                {accountPool.map(a => (
                                     <option key={a.id} value={a.id}>
                                         {a.name} (Dispo: {formatEuro(availableByAccount[a.id] || 0)})
                                     </option>
@@ -242,22 +251,26 @@ export default function BudgetPlannerTab({
                         <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white pb-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2">
                             <ShieldCheck size={14} className="text-emerald-500" /> Seuil de sécurité
                         </h4>
-                        <select value={safetyAccId} onChange={(e) => handleSafetyAccountChange(e.target.value)} className="w-full p-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
-                            {visibleAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        <select value={effectiveSafetyAccId} onChange={(e) => handleSafetyAccountChange(e.target.value)} className="w-full p-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none">
+                            {accountPool.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                         </select>
                         <div className="flex gap-2">
                             <input
                                 type="number"
                                 step="10"
                                 min="0"
-                                value={safetyInput}
-                                onChange={(e) => setSafetyInput(e.target.value)}
+                                value={displayedSafetyInput}
+                                onChange={(e) => setSafetyDraft(e.target.value)}
                                 placeholder="0 €"
                                 className="flex-1 p-2 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none"
                             />
                             <button
                                 type="button"
-                                onClick={() => onSaveSafetyBase(safetyAccId, safetyInput)}
+                                onClick={() => {
+                                    if (!effectiveSafetyAccId) return;
+                                    onSaveSafetyBase(effectiveSafetyAccId, displayedSafetyInput);
+                                    setSafetyDraft(null);
+                                }}
                                 className="px-3 py-2 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-mono font-bold"
                             >
                                 OK
