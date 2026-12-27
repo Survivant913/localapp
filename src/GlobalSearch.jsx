@@ -2,17 +2,20 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import {
     Search, FolderKanban, StickyNote, CheckSquare, Settings, LayoutDashboard, Box,
     Wallet, Calendar as CalendarIcon, X, ChevronRight, Activity, CalendarRange,
-    Target, Users, Book, MessageSquare, PhoneCall
+    Target, Users, Book, MessageSquare, PhoneCall, PenTool
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { normalizeBoardData } from './utils/prospectionDefaults';
 import { hasJournalAccess as checkJournalItemAccess } from './utils/journalAccess';
+import { extractSearchableWhiteboardText, filterAccessibleWhiteboards } from './utils/whiteboardEngine';
 
 export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle }) {
     const [query, setQuery] = useState('');
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [prospectionBoards, setProspectionBoards] = useState([]);
     const [prospectionShares, setProspectionShares] = useState([]);
+    const [whiteboards, setWhiteboards] = useState([]);
+    const [whiteboardShares, setWhiteboardShares] = useState([]);
     const [liveCollab, setLiveCollab] = useState(null); // État collaboratif rafraîchi à l'ouverture
     const inputRef = useRef(null);
     const itemRefs = useRef([]);
@@ -34,6 +37,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             setLiveCollab(null);
             setProspectionBoards([]);
             setProspectionShares([]);
+            setWhiteboards([]);
+            setWhiteboardShares([]);
             return;
         }
         let cancelled = false;
@@ -43,6 +48,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                 const [
                     boardsRes,
                     sharesRes,
+                    wbRes,
+                    wbSharesRes,
                     jFoldersRes,
                     jPagesRes,
                     jSharesRes,
@@ -56,6 +63,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                 ] = await Promise.all([
                     supabase.from('prospection_boards').select('*').order('updated_at', { ascending: false }),
                     supabase.from('prospection_shares').select('*'),
+                    supabase.from('whiteboards').select('*').order('updated_at', { ascending: false }),
+                    supabase.from('whiteboard_shares').select('*'),
                     supabase.from('journal_folders').select('*'),
                     supabase.from('journal_pages').select('*'),
                     supabase.from('journal_shares').select('*'),
@@ -70,6 +79,8 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                 if (cancelled) return;
                 if (boardsRes.data) setProspectionBoards(boardsRes.data);
                 if (sharesRes.data) setProspectionShares(sharesRes.data);
+                if (wbRes.data) setWhiteboards(wbRes.data);
+                if (wbSharesRes.data) setWhiteboardShares(wbSharesRes.data);
                 setLiveCollab({
                     journal_folders: jFoldersRes.data || null,
                     journal_pages: jPagesRes.data || null,
@@ -91,6 +102,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
         const liveTables = [
             'prospection_boards', 'prospection_shares',
+            'whiteboards', 'whiteboard_shares',
             'journal_shares', 'journal_folders', 'journal_pages',
             'venture_shares', 'ventures',
             'project_shares', 'projects',
@@ -120,6 +132,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         const modules = [
             { id: 'dashboard', title: 'Tableau de bord', type: 'module', icon: <LayoutDashboard size={16}/> },
             { id: 'workspace', title: 'Workspace', type: 'module', icon: <Box size={16}/> },
+            { id: 'whiteboard', title: 'Tableau Blanc (BETA)', type: 'module', icon: <PenTool size={16}/> },
             { id: 'chat', title: 'Messages', type: 'module', icon: <MessageSquare size={16}/> },
             { id: 'planning', title: 'Agenda', type: 'module', icon: <CalendarRange size={16}/> },
             { id: 'calendar', title: 'Calendrier Financier', type: 'module', icon: <CalendarIcon size={16}/> },
@@ -397,9 +410,35 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             });
         });
 
+        // 10. Tableaux Blancs (isolation stricte propriétaire/invité)
+        const accessibleWhiteboards = filterAccessibleWhiteboards({
+            boards: whiteboards,
+            shares: whiteboardShares,
+            currentUserId: myId,
+            currentEmail: myEmail,
+        });
+
+        accessibleWhiteboards.forEach(wb => {
+            const title = String(wb.title || 'Tableau Blanc');
+            const bodyText = extractSearchableWhiteboardText(wb);
+            const hay = `${title} ${bodyText}`.toLowerCase();
+            if (hay.includes(q)) {
+                const isOwner = !wb.user_id || (myId && String(wb.user_id) === String(myId));
+                res.push({
+                    id: 'whiteboard',
+                    itemId: wb.id,
+                    title,
+                    subtitle: isOwner ? 'Tableau Blanc (BETA)' : 'Tableau Blanc (Partagé)',
+                    type: 'whiteboard',
+                    icon: <PenTool size={16}/>,
+                    score: title.toLowerCase().startsWith(q) ? 89 : (title.toLowerCase().includes(q) ? 83 : 72),
+                });
+            }
+        });
+
         // Tri par pertinence (score)
         return res.sort((a, b) => b.score - a.score).slice(0, 12);
-    }, [query, data, prospectionBoards, prospectionShares, liveCollab, myId, myEmail]);
+    }, [query, data, prospectionBoards, prospectionShares, whiteboards, whiteboardShares, liveCollab, myId, myEmail]);
 
     const safeSelectedIndex = results.length === 0
         ? -1
@@ -409,7 +448,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         if (!item) return;
         const deepLinkTypes = new Set([
             'venture', 'project', 'journal_folder', 'journal_page', 'note',
-            'invoice', 'quote', 'prospection_board', 'prospection_company',
+            'invoice', 'quote', 'prospection_board', 'prospection_company', 'whiteboard',
         ]);
         if (deepLinkTypes.has(item.type)) {
             const payload = {

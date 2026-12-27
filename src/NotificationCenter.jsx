@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
     Bell, Trash2, Check, ExternalLink, X, Calendar, MessageSquare,
     FolderKanban, Box, Book, CheckSquare, Wallet, PhoneCall,
-    StickyNote, UserPlus, Users, Activity, Target, CheckCheck
+    StickyNote, UserPlus, Users, Activity, Target, CheckCheck, PenTool
 } from 'lucide-react';
 import { format, isToday, isYesterday } from 'date-fns';
 import { fr } from 'date-fns/locale';
@@ -12,6 +12,7 @@ const MODULE_ICONS = {
     planning: <Calendar size={17} className="text-emerald-500" />,
     chat: <MessageSquare size={17} className="text-blue-500" />,
     workspace: <Box size={17} className="text-indigo-500" />,
+    whiteboard: <PenTool size={17} className="text-zinc-700 dark:text-zinc-200" />,
     projects: <FolderKanban size={17} className="text-purple-500" />,
     journal: <Book size={17} className="text-amber-500" />,
     todo: <CheckSquare size={17} className="text-cyan-500" />,

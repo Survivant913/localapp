@@ -1,0 +1,363 @@
+import { Lock, ThumbsUp } from 'lucide-react';
+import { getWhiteboardColor, normalizeEmail } from '../../utils/whiteboardEngine';
+
+const TEXT_SIZE_CLASSES = {
+    sm: 'text-xs',
+    md: 'text-sm',
+    lg: 'text-base',
+    xl: 'text-xl font-bold',
+};
+
+const TEXT_ALIGN_CLASSES = {
+    left: 'text-left',
+    center: 'text-center',
+    right: 'text-right',
+};
+
+const HANDLES = [
+    { id: 'nw', cursor: 'nwse-resize', style: { top: -5, left: -5 } },
+    { id: 'n', cursor: 'ns-resize', style: { top: -5, left: '50%', transform: 'translateX(-50%)' } },
+    { id: 'ne', cursor: 'nesw-resize', style: { top: -5, right: -5 } },
+    { id: 'e', cursor: 'ew-resize', style: { top: '50%', right: -5, transform: 'translateY(-50%)' } },
+    { id: 'se', cursor: 'nwse-resize', style: { bottom: -5, right: -5 } },
+    { id: 's', cursor: 'ns-resize', style: { bottom: -5, left: '50%', transform: 'translateX(-50%)' } },
+    { id: 'sw', cursor: 'nesw-resize', style: { bottom: -5, left: -5 } },
+    { id: 'w', cursor: 'ew-resize', style: { top: '50%', left: -5, transform: 'translateY(-50%)' } },
+];
+
+const ANCHORS = [
+    { id: 'top', style: { top: -14, left: '50%', transform: 'translateX(-50%)' } },
+    { id: 'right', style: { top: '50%', right: -14, transform: 'translateY(-50%)' } },
+    { id: 'bottom', style: { bottom: -14, left: '50%', transform: 'translateX(-50%)' } },
+    { id: 'left', style: { top: '50%', left: -14, transform: 'translateY(-50%)' } },
+];
+
+export default function WhiteboardElementCard({
+    el,
+    isSelected,
+    isEditing,
+    canEdit,
+    showAnchors,
+    highlightedAnchor,
+    currentUserEmail,
+    remoteEditor,
+    onPointerDown,
+    onDoubleClick,
+    onStartResize,
+    onStartConnector,
+    onUpdateElement,
+    onFinishEdit,
+    onToggleVote,
+}) {
+    const color = getWhiteboardColor(el.color);
+    const normEmail = normalizeEmail(currentUserEmail);
+
+    const stopPropagation = (e) => e.stopPropagation();
+
+    const renderContent = () => {
+        if (el.type === 'frame') {
+            return (
+                <div
+                    className={`w-full h-full rounded-2xl border-2 border-dashed ${color.cardBorder} relative transition-shadow`}
+                    style={{ backgroundColor: color.fill }}
+                >
+                    <div
+                        className="absolute -top-7 left-0 flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg border border-b-0 border-zinc-300 dark:border-zinc-700 bg-white/90 dark:bg-[#141417]/95 backdrop-blur-sm shadow-sm max-w-full"
+                        onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (canEdit && !el.locked) onDoubleClick?.(el.id);
+                        }}
+                    >
+                        {isEditing ? (
+                            <input
+                                type="text"
+                                autoFocus
+                                value={el.title || ''}
+                                onChange={(e) => onUpdateElement(el.id, { title: e.target.value })}
+                                onBlur={onFinishEdit}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Enter' || e.key === 'Escape') onFinishEdit();
+                                }}
+                                onPointerDown={stopPropagation}
+                                className="bg-transparent text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none min-w-[120px]"
+                            />
+                        ) : (
+                            <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 truncate">
+                                {el.title || 'Zone sans titre'}
+                            </span>
+                        )}
+                        {el.locked && <Lock size={11} className="text-zinc-400 shrink-0" />}
+                    </div>
+                </div>
+            );
+        }
+
+        if (el.type === 'sticky') {
+            const votes = Array.isArray(el.votes) ? el.votes : [];
+            const hasVoted = Boolean(normEmail && votes.includes(normEmail));
+            return (
+                <div className={`w-full h-full rounded-xl border-2 ${color.stickyBg} ${color.stickyBorder} shadow-md flex flex-col justify-between p-3 select-none`}>
+                    <div className="flex-1 min-h-0 flex flex-col">
+                        {isEditing ? (
+                            <textarea
+                                autoFocus
+                                value={el.text || ''}
+                                onChange={(e) => onUpdateElement(el.id, { text: e.target.value })}
+                                onBlur={onFinishEdit}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Escape') onFinishEdit();
+                                }}
+                                onPointerDown={stopPropagation}
+                                placeholder="Écrire une idée..."
+                                className="w-full h-full bg-transparent resize-none outline-none text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-500/70 leading-relaxed"
+                            />
+                        ) : (
+                            <div className="w-full h-full overflow-y-auto custom-scrollbar text-sm font-medium text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap break-words leading-relaxed">
+                                {el.text || <span className="text-zinc-500/70 italic text-xs">Double-cliquez pour écrire...</span>}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="pt-2 mt-1 border-t border-black/10 dark:border-white/10 flex items-center justify-between gap-2 text-[10px] font-mono">
+                        <span className="text-zinc-600 dark:text-zinc-400 truncate">
+                            {el.authorEmail ? el.authorEmail.split('@')[0] : 'Post-it'}
+                        </span>
+                        <button
+                            type="button"
+                            onPointerDown={stopPropagation}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleVote?.(el.id);
+                            }}
+                            disabled={!canEdit}
+                            className={`px-1.5 py-0.5 rounded flex items-center gap-1 border transition-colors ${
+                                hasVoted
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white font-bold'
+                                    : 'bg-black/5 dark:bg-white/5 text-zinc-700 dark:text-zinc-300 border-black/10 dark:border-white/10 hover:bg-black/10 dark:hover:bg-white/15'
+                            }`}
+                            title="Voter pour cette idée"
+                        >
+                            <ThumbsUp size={10} />
+                            <span>{votes.length}</span>
+                        </button>
+                    </div>
+                </div>
+            );
+        }
+
+        if (el.type === 'text') {
+            const isCard = el.variant !== 'plain';
+            const sizeCls = TEXT_SIZE_CLASSES[el.fontSize || 'md'] || TEXT_SIZE_CLASSES.md;
+            const alignCls = TEXT_ALIGN_CLASSES[el.align || 'left'] || TEXT_ALIGN_CLASSES.left;
+            return (
+                <div
+                    className={`w-full h-full rounded-xl p-3 flex flex-col gap-1.5 select-none ${
+                        isCard
+                            ? `${color.cardBg} border ${color.cardBorder} shadow-sm`
+                            : 'bg-transparent border border-transparent hover:border-zinc-300/60 dark:hover:border-zinc-700/60'
+                    }`}
+                >
+                    {isEditing ? (
+                        <div className="flex flex-col h-full gap-1.5" onPointerDown={stopPropagation}>
+                            {isCard && (
+                                <input
+                                    type="text"
+                                    value={el.title || ''}
+                                    onChange={(e) => onUpdateElement(el.id, { title: e.target.value })}
+                                    onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === 'Escape') onFinishEdit();
+                                    }}
+                                    placeholder="Titre (optionnel)..."
+                                    className={`w-full bg-transparent outline-none text-xs font-mono font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 border-b border-zinc-200 dark:border-zinc-800 pb-1 ${alignCls}`}
+                                />
+                            )}
+                            <textarea
+                                autoFocus
+                                value={el.text || ''}
+                                onChange={(e) => onUpdateElement(el.id, { text: e.target.value })}
+                                onBlur={onFinishEdit}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Escape') onFinishEdit();
+                                }}
+                                placeholder="Saisissez votre texte..."
+                                className={`flex-1 w-full bg-transparent resize-none outline-none text-zinc-900 dark:text-zinc-100 leading-relaxed ${sizeCls} ${alignCls}`}
+                            />
+                        </div>
+                    ) : (
+                        <div className={`w-full h-full overflow-y-auto custom-scrollbar flex flex-col gap-1 ${alignCls}`}>
+                            {isCard && el.title && (
+                                <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 border-b border-zinc-200/70 dark:border-zinc-800 pb-1">
+                                    {el.title}
+                                </div>
+                            )}
+                            <div className={`whitespace-pre-wrap break-words text-zinc-900 dark:text-zinc-100 leading-relaxed ${sizeCls}`}>
+                                {el.text || <span className="text-zinc-400 italic text-xs">Double-cliquez pour éditer...</span>}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        if (el.type === 'shape') {
+            const kind = el.shapeKind || 'rounded';
+            const dashed = el.borderStyle === 'dashed';
+            const w = Math.max(80, Number(el.width || 200));
+            const h = Math.max(60, Number(el.height || 120));
+
+            return (
+                <div className="w-full h-full relative flex items-center justify-center select-none">
+                    <svg className="absolute inset-0 w-full h-full overflow-visible pointer-events-none" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+                        {kind === 'circle' ? (
+                            <ellipse
+                                cx={w / 2}
+                                cy={h / 2}
+                                rx={Math.max(10, w / 2 - 2)}
+                                ry={Math.max(10, h / 2 - 2)}
+                                fill={color.fill}
+                                stroke={color.stroke}
+                                strokeWidth={2}
+                                strokeDasharray={dashed ? '7 5' : undefined}
+                            />
+                        ) : kind === 'diamond' ? (
+                            <polygon
+                                points={`${w / 2},2 ${w - 2},${h / 2} ${w / 2},${h - 2} 2,${h / 2}`}
+                                fill={color.fill}
+                                stroke={color.stroke}
+                                strokeWidth={2}
+                                strokeLinejoin="round"
+                                strokeDasharray={dashed ? '7 5' : undefined}
+                            />
+                        ) : (
+                            <rect
+                                x={2}
+                                y={2}
+                                width={Math.max(10, w - 4)}
+                                height={Math.max(10, h - 4)}
+                                rx={kind === 'rounded' ? 14 : 3}
+                                fill={color.fill}
+                                stroke={color.stroke}
+                                strokeWidth={2}
+                                strokeDasharray={dashed ? '7 5' : undefined}
+                            />
+                        )}
+                    </svg>
+
+                    <div className={`relative z-10 w-full h-full flex items-center justify-center ${kind === 'diamond' ? 'px-8 py-6' : 'px-4 py-3'}`}>
+                        {isEditing ? (
+                            <textarea
+                                autoFocus
+                                value={el.text || ''}
+                                onChange={(e) => onUpdateElement(el.id, { text: e.target.value })}
+                                onBlur={onFinishEdit}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Escape') onFinishEdit();
+                                }}
+                                onPointerDown={stopPropagation}
+                                placeholder="Texte..."
+                                className="w-full h-full bg-transparent resize-none outline-none text-center text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center justify-center leading-snug"
+                            />
+                        ) : (
+                            <div className="text-center text-xs font-semibold text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap break-words leading-snug">
+                                {el.text || ''}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        return null;
+    };
+
+    return (
+        <div
+            data-wb-id={el.id}
+            style={{
+                position: 'absolute',
+                left: el.x,
+                top: el.y,
+                width: el.width,
+                height: el.height,
+                zIndex: el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10)),
+            }}
+            onPointerDown={(e) => onPointerDown(e, el)}
+            onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (canEdit && !el.locked) onDoubleClick?.(el.id);
+            }}
+            className={`group ${
+                el.locked ? 'cursor-default' : (canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-default')
+            } ${
+                isSelected ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-transparent rounded-xl' : ''
+            } ${
+                remoteEditor ? 'ring-2 rounded-xl' : ''
+            }`}
+        >
+            {remoteEditor && (
+                <div
+                    className="absolute -top-6 right-0 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-white shadow z-50 pointer-events-none"
+                    style={{ backgroundColor: remoteEditor.color || '#3b82f6' }}
+                >
+                    {remoteEditor.name}
+                </div>
+            )}
+
+            {el.locked && el.type !== 'frame' && (
+                <div className="absolute top-1.5 right-1.5 z-20 p-1 rounded bg-black/20 dark:bg-white/10 text-zinc-700 dark:text-zinc-300 pointer-events-none">
+                    <Lock size={10} />
+                </div>
+            )}
+
+            {renderContent()}
+
+            {/* Poignées de redimensionnement */}
+            {isSelected && canEdit && !el.locked && !isEditing && (
+                <>
+                    {HANDLES.map((h) => (
+                        <div
+                            key={h.id}
+                            onPointerDown={(e) => {
+                                e.stopPropagation();
+                                onStartResize(e, el, h.id);
+                            }}
+                            style={{ ...h.style, cursor: h.cursor }}
+                            className="absolute w-2.5 h-2.5 bg-white dark:bg-zinc-900 border-2 border-blue-500 rounded-sm z-50 shadow-sm hover:scale-125 transition-transform"
+                        />
+                    ))}
+                </>
+            )}
+
+            {/* Ports d'ancrage pour connecteurs aimantés */}
+            {canEdit && showAnchors && el.type !== 'frame' && (
+                <>
+                    {ANCHORS.map((a) => {
+                        const isHighlighted = highlightedAnchor === a.id;
+                        return (
+                            <button
+                                key={a.id}
+                                type="button"
+                                onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    onStartConnector?.(e, el, a.id);
+                                }}
+                                style={a.style}
+                                title="Tirer une flèche depuis ce bord"
+                                className={`absolute w-3.5 h-3.5 rounded-full border-2 z-50 transition-all ${
+                                    isHighlighted
+                                        ? 'bg-blue-500 border-white scale-125 shadow-md'
+                                        : 'bg-white dark:bg-zinc-900 border-blue-500 opacity-75 hover:opacity-100 hover:scale-125'
+                                }`}
+                            />
+                        );
+                    })}
+                </>
+            )}
+        </div>
+    );
+}

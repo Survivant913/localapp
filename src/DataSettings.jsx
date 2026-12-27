@@ -32,6 +32,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     
     const [showDashboard, setShowDashboard] = useState(data.settings?.showDashboard ?? true);
     const [showWorkspace, setShowWorkspace] = useState(data.settings?.showWorkspace ?? true);
+    const [showWhiteboard, setShowWhiteboard] = useState(data.settings?.showWhiteboard ?? true);
     const [showChat, setShowChat] = useState(data.settings?.showChat ?? true);
     const [notificationsEnabled, setNotificationsEnabled] = useState(data.settings?.notifications_enabled ?? true);
     const [showPlanning, setShowPlanning] = useState(data.settings?.showPlanning ?? true);
@@ -80,6 +81,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             
             setShowDashboard(data.settings.showDashboard ?? true);
             setShowWorkspace(data.settings.showWorkspace ?? true);
+            setShowWhiteboard(data.settings.showWhiteboard ?? true);
             setShowChat(data.settings.showChat ?? true);
             setNotificationsEnabled(data.settings.notifications_enabled ?? true);
             setShowPlanning(data.settings.showPlanning ?? true);
@@ -162,6 +164,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             showHabits,
             showDashboard,
             showWorkspace,
+            showWhiteboard,
             showChat,
             notifications_enabled: notificationsEnabled,
             showPlanning,
@@ -299,6 +302,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                             {[
                                 { label: 'Tableau de bord', desc: 'Vue principale', state: showDashboard, setter: setShowDashboard },
                                 { label: 'Workspace', desc: 'Espaces de travail', state: showWorkspace, setter: setShowWorkspace },
+                                { label: 'Tableau Blanc (BETA)', desc: 'Toile infinie collaborative', state: showWhiteboard, setter: setShowWhiteboard },
                                 { label: 'Messages', desc: 'Chat et discussions', state: showChat, setter: setShowChat },
                                 { label: 'Notifications', desc: 'Activer les alertes', state: notificationsEnabled, setter: setNotificationsEnabled },
                                 { label: 'Agenda', desc: 'Planning', state: showPlanning, setter: setShowPlanning },

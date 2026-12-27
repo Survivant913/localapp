@@ -17,6 +17,13 @@ export const NOTIFICATION_MODULES = {
         deepLinkType: 'venture',
         badgeClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/30',
     },
+    whiteboard: {
+        id: 'whiteboard',
+        label: 'Tableau Blanc',
+        view: 'whiteboard',
+        deepLinkType: 'whiteboard',
+        badgeClass: 'bg-zinc-500/15 text-zinc-800 dark:text-zinc-300 border-zinc-400/40',
+    },
     projects: {
         id: 'projects',
         label: 'Mes Projets',
@@ -134,6 +141,11 @@ const inferModuleFromText = (rawType, rawTitle = '', rawMessage = '') => {
         else if (t.includes('analytic') || t.includes('analyse')) subTab = 'analytics';
         else if (t.includes('editor') || t.includes('carnet')) subTab = 'editor';
         return { module: 'workspace', subTab };
+    }
+
+    // 1B. Tableau Blanc
+    if (t.includes('whiteboard') || t.includes('tableau_blanc') || fullText.includes('tableau blanc')) {
+        return { module: 'whiteboard', subTab: null };
     }
 
     // 2. Contacts / Demandes d'amis
@@ -255,6 +267,9 @@ const normalizeRawModuleParam = (rawParam, { rawType = '', title = '', message =
 
     if (m === 'workspace' || m === 'workspaces' || m === 'venture' || m === 'ventures') {
         return 'workspace';
+    }
+    if (m === 'whiteboard' || m === 'whiteboards' || m === 'tableau-blanc' || m === 'tableaublanc') {
+        return 'whiteboard';
     }
     if (m === 'planning' || m === 'agenda' || m === 'event' || m === 'events') {
         return 'planning';

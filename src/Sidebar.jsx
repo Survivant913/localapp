@@ -3,7 +3,7 @@ import {
   LayoutDashboard, FolderKanban, Wallet, 
   StickyNote, CheckSquare, Settings, LogOut, X, Coffee, Menu,
   Users, Box, Target, Book, CalendarRange, Clock, Activity,
-  MessageSquare, Search, Bell, PhoneCall
+  MessageSquare, Search, Bell, PhoneCall, PenTool
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -53,6 +53,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
   const menuItems = [
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
     { id: 'workspace', label: 'Workspace', icon: Box }, 
+    { id: 'whiteboard', label: 'Tableau Blanc', icon: PenTool, tag: 'BETA' },
     { id: 'chat', label: 'Messages', icon: MessageSquare, badge: unreadCount },
     { id: 'planning', label: 'Agenda', icon: CalendarRange },
     { id: 'projects', label: 'Mes Projets', icon: FolderKanban },
@@ -78,6 +79,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
       // Les nouveaux (par défaut true)
       if (item.id === 'dashboard') return settings?.showDashboard !== false;
       if (item.id === 'workspace') return settings?.showWorkspace !== false;
+      if (item.id === 'whiteboard') return settings?.showWhiteboard !== false;
       if (item.id === 'chat') return settings?.showChat !== false;
       if (item.id === 'planning') return settings?.showPlanning !== false;
       if (item.id === 'budget') return settings?.showBudget !== false;
@@ -182,8 +184,17 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                 </div>
                 
                 {!isCollapsed && (
-                  <span className="whitespace-nowrap overflow-hidden transition-all duration-300 flex-1 text-left">
-                    {item.label}
+                  <span className="whitespace-nowrap overflow-hidden transition-all duration-300 flex-1 text-left flex items-center gap-2">
+                    <span className="truncate">{item.label}</span>
+                    {item.tag && (
+                      <span className={`px-1.5 py-[1px] rounded border text-[8px] font-mono font-bold uppercase tracking-widest shrink-0 ${
+                        isActive
+                          ? 'bg-zinc-900/10 text-zinc-900 border-zinc-900/30'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-700/80'
+                      }`}>
+                        {item.tag}
+                      </span>
+                    )}
                   </span>
                 )}
 
@@ -194,8 +205,13 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                 )}
 
                 {isCollapsed && (
-                  <div className="absolute left-16 ml-2 bg-[#111113] text-white text-xs px-3 py-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 z-50 whitespace-nowrap border border-zinc-800 shadow-xl font-medium tracking-wide">
-                    {item.label}
+                  <div className="absolute left-16 ml-2 bg-[#111113] text-white text-xs px-3 py-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 z-50 whitespace-nowrap border border-zinc-800 shadow-xl font-medium tracking-wide flex items-center gap-2">
+                    <span>{item.label}</span>
+                    {item.tag && (
+                      <span className="px-1 py-[1px] rounded border border-zinc-700 bg-zinc-900 text-zinc-300 text-[8px] font-mono font-bold uppercase tracking-widest">
+                        {item.tag}
+                      </span>
+                    )}
                     {item.badge > 0 && ` (${item.badge})`}
                     <div className="absolute top-1/2 -left-1 -mt-1 w-2 h-2 bg-[#111113] border-l border-b border-zinc-800 transform rotate-45"></div>
                   </div>

@@ -34,6 +34,7 @@ import JournalManager from './JournalManager';
 import PlanningManager from './PlanningManager';
 import HabitTracker from './HabitTracker'; 
 import ChatManager from './ChatManager'; 
+import WhiteboardManager from './WhiteboardManager';
 import { Loader2, Lock } from 'lucide-react';
 
 const hasInvitedEmail = (invitedStr, targetEmail) => {
@@ -1915,13 +1916,14 @@ export default function App() {
      case 'chat': return <ChatManager user={session.user} />; 
      case 'clients': return <ClientHub data={data} updateData={updateData} />;
      case 'workspace': return <Workspace data={data} updateData={updateData} workspaceFocus={isWorkspaceFocus} setWorkspaceFocus={setIsWorkspaceFocus} navigationId={navigationId} setNavigationId={setNavigationId} />;
+     case 'whiteboard': return <WhiteboardManager currentUser={session?.user} data={data} />;
      case 'settings': return <DataSettings data={data} loadExternalData={updateData} darkMode={data.settings?.theme === 'dark'} toggleTheme={toggleTheme} />;
      case 'planning': return <PlanningManager data={data} updateData={updateData} />;
      default: return <Dashboard data={data} updateData={updateData} setView={setView} />;
    }
  };
 
- const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection'; 
+ const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection' || currentView === 'whiteboard'; 
 
  return (
    <div className="flex h-screen overflow-hidden bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 font-sans transition-colors duration-200">
