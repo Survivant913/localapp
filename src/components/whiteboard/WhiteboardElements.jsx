@@ -1,5 +1,27 @@
-import { Lock, ThumbsUp } from 'lucide-react';
-import { getWhiteboardColor, normalizeEmail } from '../../utils/whiteboardEngine';
+import { Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon } from 'lucide-react';
+import { getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
+import WhiteboardTableBlock from './WhiteboardTableBlock';
+
+const sanitizeHttpUrl = (raw) => {
+    const str = String(raw || '').trim();
+    if (!str) return null;
+    try {
+        const parsed = new URL(str.startsWith('http://') || str.startsWith('https://') ? str : `https://${str}`);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
+    } catch {
+        return null;
+    }
+};
+
+const extractDomainLabel = (raw) => {
+    const safe = sanitizeHttpUrl(raw);
+    if (!safe) return 'Lien web';
+    try {
+        return new URL(safe).hostname.replace(/^www\./, '');
+    } catch {
+        return 'Lien web';
+    }
+};
 
 const TEXT_SIZE_CLASSES = {
     sm: 'text-xs',
@@ -48,6 +70,10 @@ export default function WhiteboardElementCard({
     onUpdateElement,
     onFinishEdit,
     onToggleVote,
+    onAddMindmapChild,
+    onToggleMindmapCollapse,
+    mindmapHasChildren,
+    mindmapCollapsedCount,
 }) {
     const color = getWhiteboardColor(el.color);
     const normEmail = normalizeEmail(currentUserEmail);
@@ -260,7 +286,7 @@ export default function WhiteboardElementCard({
                                 }}
                                 onPointerDown={stopPropagation}
                                 placeholder="Texte..."
-                                className="w-full h-full bg-transparent resize-none outline-none text-center text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center justify-center leading-snug"
+                                className="w-full h-full bg-transparent resize-none outline-none text-center text-xs font-semibold text-zinc-900 dark:text-zinc-100 leading-snug pt-2"
                             />
                         ) : (
                             <div className="text-center text-xs font-semibold text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap break-words leading-snug">
@@ -269,6 +295,265 @@ export default function WhiteboardElementCard({
                         )}
                     </div>
                 </div>
+            );
+        }
+
+        if (el.type === 'table') {
+            return (
+                <WhiteboardTableBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+
+        if (el.type === 'mindmap_node') {
+            const isRoot = Boolean(el.isRoot || !el.parentId);
+            return (
+                <div
+                    className={`w-full h-full rounded-2xl border-2 px-3 py-2 flex items-center justify-center relative shadow-md select-none ${
+                        isRoot ? 'bg-zinc-900 dark:bg-white text-white dark:text-black' : `${color.cardBg} text-zinc-900 dark:text-zinc-100`
+                    }`}
+                    style={!isRoot ? { borderColor: color.stroke } : { borderColor: color.swatch }}
+                >
+                    {isEditing ? (
+                        <textarea
+                            autoFocus
+                            value={el.text || ''}
+                            onChange={(e) => onUpdateElement(el.id, { text: e.target.value })}
+                            onBlur={onFinishEdit}
+                            onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === 'Escape') onFinishEdit();
+                                if (e.key === 'Tab') {
+                                    e.preventDefault();
+                                    onFinishEdit();
+                                    onAddMindmapChild?.(el, 'right');
+                                }
+                            }}
+                            onPointerDown={stopPropagation}
+                            placeholder="Branche..."
+                            className={`w-full h-full bg-transparent resize-none outline-none text-center text-xs font-bold leading-snug pt-2 ${
+                                isRoot ? 'text-white dark:text-black placeholder-zinc-400' : 'text-zinc-900 dark:text-zinc-100'
+                            }`}
+                        />
+                    ) : (
+                        <div className={`text-center text-xs font-bold whitespace-pre-wrap break-words leading-snug ${isRoot ? 'text-sm' : ''}`}>
+                            {el.text || 'Branche'}
+                        </div>
+                    )}
+
+                    {/* Bouton Replier / Déplier la branche */}
+                    {(mindmapHasChildren || mindmapCollapsedCount > 0) && (
+                        <button
+                            type="button"
+                            onPointerDown={stopPropagation}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleMindmapCollapse?.(el.id);
+                            }}
+                            disabled={!canEdit}
+                            className="absolute -bottom-3 right-2 px-1.5 py-0.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black border border-zinc-700 dark:border-zinc-300 text-[9px] font-mono font-bold shadow flex items-center gap-0.5 z-40"
+                            title={el.collapsed ? 'Déplier la branche' : 'Replier les enfants'}
+                        >
+                            {el.collapsed ? <ChevronRight size={10} /> : <ChevronDown size={10} />}
+                            {el.collapsed && mindmapCollapsedCount > 0 && <span>+{mindmapCollapsedCount}</span>}
+                        </button>
+                    )}
+
+                    {/* Boutons + rapides pour ramifier la Mindmap */}
+                    {canEdit && !el.locked && !isEditing && (
+                        <>
+                            {[
+                                { dir: 'right', pos: { top: '50%', right: -26, transform: 'translateY(-50%)' }, label: 'Ajouter enfant à droite' },
+                                { dir: 'bottom', pos: { bottom: -26, left: '50%', transform: 'translateX(-50%)' }, label: 'Ajouter enfant en bas' },
+                                { dir: 'left', pos: { top: '50%', left: -26, transform: 'translateY(-50%)' }, label: 'Ajouter enfant à gauche' },
+                                { dir: 'top', pos: { top: -26, left: '50%', transform: 'translateX(-50%)' }, label: 'Ajouter enfant en haut' },
+                            ].map((btn) => (
+                                <button
+                                    key={btn.dir}
+                                    type="button"
+                                    onPointerDown={stopPropagation}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        onAddMindmapChild?.(el, btn.dir);
+                                    }}
+                                    style={btn.pos}
+                                    title={btn.label}
+                                    className={`absolute w-5 h-5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black shadow-md flex items-center justify-center transition-all hover:scale-125 z-40 ${
+                                        isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-95'
+                                    }`}
+                                >
+                                    <Plus size={12} strokeWidth={2.5} />
+                                </button>
+                            ))}
+                        </>
+                    )}
+                </div>
+            );
+        }
+
+        if (el.type === 'image') {
+            return (
+                <div className={`w-full h-full rounded-xl border-2 ${color.cardBorder} bg-white dark:bg-[#141417] shadow-md overflow-hidden flex flex-col select-none`}>
+                    <div className="flex-1 min-h-0 bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center overflow-hidden">
+                        {el.src ? (
+                            <img
+                                src={el.src}
+                                alt={el.caption || 'Image tableau'}
+                                draggable={false}
+                                className="w-full h-full object-contain pointer-events-none"
+                            />
+                        ) : (
+                            <div className="text-zinc-400 flex flex-col items-center gap-1 text-xs font-mono">
+                                <ImageIcon size={22} />
+                                <span>Image vide</span>
+                            </div>
+                        )}
+                    </div>
+                    {(isEditing || el.caption) && (
+                        <div className="px-2.5 py-1.5 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#141417]">
+                            {isEditing ? (
+                                <input
+                                    type="text"
+                                    autoFocus
+                                    value={el.caption || ''}
+                                    onChange={(e) => onUpdateElement(el.id, { caption: e.target.value })}
+                                    onBlur={onFinishEdit}
+                                    onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === 'Enter' || e.key === 'Escape') onFinishEdit();
+                                    }}
+                                    onPointerDown={stopPropagation}
+                                    placeholder="Légende..."
+                                    className="w-full bg-transparent outline-none text-[11px] font-mono text-zinc-800 dark:text-zinc-200"
+                                />
+                            ) : (
+                                <p className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 truncate">{el.caption}</p>
+                            )}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        if (el.type === 'link') {
+            const safeHref = sanitizeHttpUrl(el.url);
+            const domain = extractDomainLabel(el.url);
+            return (
+                <div className={`w-full h-full rounded-xl border-2 ${color.cardBorder} ${color.cardBg} shadow-md p-3 flex flex-col justify-between gap-1.5 select-none`}>
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
+                            <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-zinc-500 block truncate">
+                                {domain}
+                            </span>
+                            {isEditing ? (
+                                <input
+                                    type="text"
+                                    autoFocus
+                                    value={el.title || ''}
+                                    onChange={(e) => onUpdateElement(el.id, { title: e.target.value })}
+                                    onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === 'Escape') onFinishEdit();
+                                    }}
+                                    onPointerDown={stopPropagation}
+                                    placeholder="Titre du lien..."
+                                    className="w-full bg-transparent outline-none text-xs font-bold text-zinc-900 dark:text-white border-b border-zinc-300 dark:border-zinc-700 pb-0.5 mt-0.5"
+                                />
+                            ) : (
+                                <h4 className="text-xs font-bold text-zinc-900 dark:text-white truncate mt-0.5">
+                                    {el.title || domain}
+                                </h4>
+                            )}
+                        </div>
+
+                        {safeHref && (
+                            <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onPointerDown={stopPropagation}
+                                onClick={stopPropagation}
+                                className="p-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black shrink-0 hover:opacity-85 transition-opacity"
+                                title={safeHref}
+                            >
+                                <ExternalLink size={12} />
+                            </a>
+                        )}
+                    </div>
+
+                    {isEditing ? (
+                        <div className="space-y-1" onPointerDown={stopPropagation}>
+                            <input
+                                type="text"
+                                value={el.url || ''}
+                                onChange={(e) => onUpdateElement(el.id, { url: e.target.value })}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Escape') onFinishEdit();
+                                }}
+                                placeholder="https://..."
+                                className="w-full bg-transparent outline-none text-[10px] font-mono text-blue-600 dark:text-blue-400"
+                            />
+                            <input
+                                type="text"
+                                value={el.note || ''}
+                                onChange={(e) => onUpdateElement(el.id, { note: e.target.value })}
+                                onBlur={onFinishEdit}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Enter' || e.key === 'Escape') onFinishEdit();
+                                }}
+                                placeholder="Note courte..."
+                                className="w-full bg-transparent outline-none text-[11px] text-zinc-700 dark:text-zinc-300"
+                            />
+                        </div>
+                    ) : (
+                        <p className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
+                            {el.note || el.url || 'Double-cliquez pour configurer le lien'}
+                        </p>
+                    )}
+                </div>
+            );
+        }
+
+        if (el.type === 'path') {
+            const baseW = Math.max(10, Number(el.baseWidth || el.width || 40));
+            const baseH = Math.max(10, Number(el.baseHeight || el.height || 40));
+            const d = pointsToSmoothSvgPath(el.points);
+            const isHi = el.mode === 'highlighter';
+            const sw = Number(el.strokeWidth || (isHi ? 18 : 3.5));
+
+            return (
+                <svg
+                    className="w-full h-full overflow-visible"
+                    viewBox={`0 0 ${baseW} ${baseH}`}
+                    preserveAspectRatio="none"
+                >
+                    <path
+                        d={d}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={Math.max(16, sw + 10)}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                        style={{ pointerEvents: 'stroke' }}
+                    />
+                    <path
+                        d={d}
+                        fill="none"
+                        stroke={color.swatch}
+                        strokeOpacity={isHi ? 0.36 : 1}
+                        strokeWidth={sw}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                        style={{ pointerEvents: 'none' }}
+                    />
+                </svg>
             );
         }
 
@@ -284,6 +569,7 @@ export default function WhiteboardElementCard({
                 top: el.y,
                 width: el.width,
                 height: el.height,
+                pointerEvents: el.type === 'path' && !isSelected ? 'none' : 'auto',
                 zIndex: el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10)),
             }}
             onPointerDown={(e) => onPointerDown(e, el)}
@@ -334,7 +620,7 @@ export default function WhiteboardElementCard({
             )}
 
             {/* Ports d'ancrage pour connecteurs aimantés */}
-            {canEdit && showAnchors && el.type !== 'frame' && (
+            {canEdit && showAnchors && el.type !== 'frame' && el.type !== 'path' && (
                 <>
                     {ANCHORS.map((a) => {
                         const isHighlighted = highlightedAnchor === a.id;

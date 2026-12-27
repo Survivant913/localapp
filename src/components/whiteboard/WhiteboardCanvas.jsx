@@ -5,23 +5,34 @@ import {
     ArrowLeft, Users, MousePointer2, Hand, StickyNote, Type, Square,
     Circle, Diamond, GitBranch, Frame, Undo2, Redo2, ZoomIn, ZoomOut,
     Maximize2, Magnet, Grid, CircleDot, Trash2, Copy, Lock, Unlock,
-    ArrowUpToLine, ArrowDownToLine, Eye, ChevronDown, Check, Edit3
+    ArrowUpToLine, ArrowDownToLine, Eye, ChevronDown, Check, Edit3,
+    PenTool, Highlighter, Eraser, Table2, Network, Image as ImageIcon,
+    AlignStartVertical, AlignCenterVertical, AlignEndVertical,
+    AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
+    AlignLeft, AlignCenter, AlignRight
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
 import {
+    alignElements,
     buildConnectorSvgPath,
+    computeMindmapChildPlacement,
     createElementId,
+    distributeElements,
     exportBoardSnapshotFromYDoc,
     getConnectorEndpoints,
     getCursorColorForUser,
     getElementAnchorPoint,
     getElementBoundingBox,
+    getMindmapVisibilityState,
     getWhiteboardColor,
     GRID_SIZE,
     hydrateYDocFromBoard,
     makeDefaultElement,
     normalizeEmail,
+    normalizePathPointsToBox,
+    pathIntersectsPoint,
+    pointsToSmoothSvgPath,
     readElementsFromYDoc,
     rectsIntersect,
     snapToGrid,
@@ -29,18 +40,36 @@ import {
 } from '../../utils/whiteboardEngine';
 import WhiteboardElementCard from './WhiteboardElements';
 import WhiteboardMinimap from './WhiteboardMinimap';
+import WhiteboardMediaModal, { compressImageFileToDataUrl } from './WhiteboardMediaModal';
 
 const TOOLS = [
     { id: 'select', label: 'Sélection (V)', icon: MousePointer2, key: 'v' },
     { id: 'hand', label: 'Main / Déplacer (H)', icon: Hand, key: 'h' },
+    { id: 'pen', label: 'Stylo libre (P)', icon: PenTool, key: 'p' },
+    { id: 'highlighter', label: 'Surligneur (M)', icon: Highlighter, key: 'm' },
+    { id: 'eraser', label: 'Gomme (E)', icon: Eraser, key: 'e' },
     { id: 'sticky', label: 'Post-it (N)', icon: StickyNote, key: 'n' },
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
+    { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
+    { id: 'mindmap_node', label: 'Mindmap / Branche (K)', icon: Network, key: 'k' },
     { id: 'shape_rounded', label: 'Rectangle (R)', icon: Square, key: 'r' },
     { id: 'shape_circle', label: 'Cercle (O)', icon: Circle, key: 'o' },
     { id: 'shape_diamond', label: 'Losange (D)', icon: Diamond, key: 'd' },
     { id: 'connector', label: 'Flèche / Lien (C)', icon: GitBranch, key: 'c' },
     { id: 'frame', label: 'Cadre / Zone (F)', icon: Frame, key: 'f' },
 ];
+
+const getMinSizeForElement = (el) => {
+    switch (el?.type) {
+        case 'frame': return { minW: 240, minH: 160 };
+        case 'table': return { minW: 280, minH: 180 };
+        case 'mindmap_node': return { minW: 130, minH: 52 };
+        case 'image': return { minW: 100, minH: 80 };
+        case 'link': return { minW: 210, minH: 96 };
+        case 'path': return { minW: 24, minH: 24 };
+        default: return { minW: 110, minH: 64 };
+    }
+};
 
 const clampZoom = (z) => Math.max(0.15, Math.min(2.5, Number(z) || 1));
 
@@ -90,10 +119,15 @@ export default function WhiteboardCanvas({
     const [remotePeers, setRemotePeers] = useState([]);
     const [followClientId, setFollowClientId] = useState(null);
 
-    // Interactions en cours (drag, resize, pan, marquee, draw connector)
+    // Interactions en cours (drag, resize, pan, marquee, draw connector, draw path, eraser)
     const [marqueeRect, setMarqueeRect] = useState(null);
     const [connectorDraft, setConnectorDraft] = useState(null);
+    const [pathDraft, setPathDraft] = useState(null);
+    const [eraserCursor, setEraserCursor] = useState(null);
     const [hoverAnchorHint, setHoverAnchorHint] = useState(null);
+    const [drawColor, setDrawColor] = useState('zinc');
+    const [penStrokeSize, setPenStrokeSize] = useState(3.5);
+    const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
     const interactionRef = useRef(null);
 
     const elementsById = useMemo(() => {
@@ -384,37 +418,126 @@ export default function WhiteboardCanvas({
             const snapshotMap = new Map();
             yElements.forEach((val, key) => snapshotMap.set(key, val));
 
-            // Détacher proprement les connecteurs restants reliés à un élément supprimé
-            snapshotMap.forEach((el, key) => {
-                if (el?.type === 'connector' && !delSet.has(key)) {
-                    let changed = false;
-                    const next = { ...el };
-                    if (el.fromId && delSet.has(String(el.fromId))) {
-                        const srcEl = snapshotMap.get(String(el.fromId));
-                        next.fromPoint = getElementAnchorPoint(srcEl, el.fromAnchor) || { x: 0, y: 0 };
-                        next.fromId = null;
-                        changed = true;
-                    }
-                    if (el.toId && delSet.has(String(el.toId))) {
-                        const dstEl = snapshotMap.get(String(el.toId));
-                        next.toPoint = getElementAnchorPoint(dstEl, el.toAnchor) || { x: 160, y: 0 };
-                        next.toId = null;
-                        changed = true;
-                    }
-                    if (changed) yElements.set(key, next);
-                }
-            });
-
+            // Supprimer les éléments déverrouillés sélectionnés
+            const actuallyDeleted = new Set();
             delSet.forEach((id) => {
                 const target = yElements.get(id);
                 if (target && !target.locked) {
                     yElements.delete(id);
+                    actuallyDeleted.add(id);
+                }
+            });
+
+            // Nettoyer les connecteurs reliés à un bloc ou nœud mindmap supprimé
+            snapshotMap.forEach((el, key) => {
+                if (el?.type === 'connector' && !actuallyDeleted.has(key)) {
+                    const touchesDeleted =
+                        (el.fromId && actuallyDeleted.has(String(el.fromId))) ||
+                        (el.toId && actuallyDeleted.has(String(el.toId)));
+                    if (touchesDeleted && !el.locked) {
+                        yElements.delete(key);
+                    }
                 }
             });
         });
         setSelectedIds([]);
         setEditingId(null);
     }, [canEdit, selectedIds, transactElements]);
+
+    const handleAddMindmapChild = useCallback((parentEl, direction = 'right') => {
+        if (!canEdit || !parentEl) return;
+        const placement = computeMindmapChildPlacement(parentEl, direction, elements);
+        const childId = createElementId('mindmap_node');
+        const connId = createElementId('connector');
+
+        const childNode = makeDefaultElement('mindmap_node', {
+            id: childId,
+            x: placement.x,
+            y: placement.y,
+            width: placement.width,
+            height: placement.height,
+            text: 'Nouvelle branche',
+            parentId: parentEl.id,
+            isRoot: false,
+            color: parentEl.color || 'violet',
+            zIndex: Date.now(),
+        });
+
+        const branchConnector = makeDefaultElement('connector', {
+            id: connId,
+            fromId: parentEl.id,
+            fromAnchor: placement.fromAnchor,
+            toId: childId,
+            toAnchor: placement.toAnchor,
+            style: 'curved',
+            arrowEnd: 'none',
+            color: parentEl.color || 'violet',
+            zIndex: 8,
+        });
+
+        transactElements((yElements) => {
+            const pCur = yElements.get(String(parentEl.id));
+            if (pCur && pCur.collapsed) {
+                yElements.set(String(parentEl.id), { ...pCur, collapsed: false });
+            }
+            yElements.set(childId, childNode);
+            yElements.set(connId, branchConnector);
+        });
+        setSelectedIds([childId]);
+        setEditingId(childId);
+    }, [canEdit, elements, transactElements]);
+
+    const handleToggleMindmapCollapse = useCallback((nodeId) => {
+        if (!canEdit) return;
+        transactElements((yElements) => {
+            const cur = yElements.get(String(nodeId));
+            if (!cur || cur.type !== 'mindmap_node') return;
+            yElements.set(String(nodeId), { ...cur, collapsed: !cur.collapsed });
+        });
+    }, [canEdit, transactElements]);
+
+    const getViewportCenterWorld = useCallback(() => {
+        const rect = containerRef.current?.getBoundingClientRect();
+        const w = rect?.width || canvasSize.width || 1000;
+        const h = rect?.height || canvasSize.height || 700;
+        return {
+            x: Math.round((w / 2 - viewport.x) / viewport.zoom),
+            y: Math.round((h / 2 - viewport.y) / viewport.zoom),
+        };
+    }, [viewport, canvasSize]);
+
+    const placeMediaElement = useCallback((kind, payload, worldCoords = null) => {
+        if (!canEdit) return;
+        const center = worldCoords || getViewportCenterWorld();
+        if (kind === 'image') {
+            const w = payload.width || 320;
+            const h = payload.height || 220;
+            const el = makeDefaultElement('image', {
+                x: Math.round(center.x - w / 2),
+                y: Math.round(center.y - h / 2),
+                width: w,
+                height: h,
+                src: payload.src,
+                caption: payload.caption || '',
+                zIndex: Date.now(),
+            });
+            addElement(el);
+            setTool('select');
+            return;
+        }
+        if (kind === 'link') {
+            const el = makeDefaultElement('link', {
+                x: Math.round(center.x - 150),
+                y: Math.round(center.y - 58),
+                url: payload.url,
+                title: payload.title || '',
+                note: payload.note || '',
+                zIndex: Date.now(),
+            });
+            addElement(el);
+            setTool('select');
+        }
+    }, [canEdit, getViewportCenterWorld, addElement]);
 
     const duplicateSelection = useCallback(() => {
         if (!canEdit || selectedIds.length === 0) return;
@@ -520,6 +643,16 @@ export default function WhiteboardCanvas({
                 deleteSelection();
                 return;
             }
+            if (e.key === 'Enter' && !editingId && canEdit && selectedIds.length === 1) {
+                const sel = elementsById.get(selectedIds[0]);
+                if (sel?.type === 'mindmap_node') {
+                    e.preventDefault();
+                    const parent = sel.parentId ? elementsById.get(sel.parentId) : null;
+                    if (parent) handleAddMindmapChild(parent, 'bottom');
+                    else handleAddMindmapChild(sel, 'right');
+                    return;
+                }
+            }
             if (e.key === 'Escape') {
                 setEditingId(null);
                 setSelectedIds([]);
@@ -535,7 +668,47 @@ export default function WhiteboardCanvas({
                 return;
             }
             const matched = TOOLS.find((t) => t.key === k);
-            if (matched) setTool(matched.id);
+            if (matched) {
+                setTool(matched.id);
+                if (matched.id === 'highlighter' && drawColor === 'zinc') setDrawColor('amber');
+            }
+        };
+
+        const onPaste = async (e) => {
+            if (!canEdit || isTyping(document.activeElement)) return;
+            const items = Array.from(e.clipboardData?.items || []);
+            const imgItem = items.find((it) => it.type?.startsWith('image/'));
+            if (imgItem) {
+                const file = imgItem.getAsFile();
+                if (file) {
+                    e.preventDefault();
+                    try {
+                        const compressed = await compressImageFileToDataUrl(file);
+                        placeMediaElement('image', compressed);
+                    } catch (err) {
+                        console.warn('Paste image ignore:', err);
+                    }
+                    return;
+                }
+            }
+
+            const rawText = String(e.clipboardData?.getData('text/plain') || '').trim();
+            if (!rawText) return;
+            e.preventDefault();
+            const center = getViewportCenterWorld();
+            if (/^https?:\/\/\S+$/i.test(rawText)) {
+                placeMediaElement('link', { url: rawText }, center);
+            } else {
+                const el = makeDefaultElement('sticky', {
+                    x: center.x - 110,
+                    y: center.y - 85,
+                    text: rawText.slice(0, 800),
+                    authorEmail: userEmail,
+                    zIndex: Date.now(),
+                });
+                addElement(el);
+                setTool('select');
+            }
         };
 
         const onKeyUp = (e) => {
@@ -544,11 +717,13 @@ export default function WhiteboardCanvas({
 
         window.addEventListener('keydown', onKeyDown);
         window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('paste', onPaste);
         return () => {
             window.removeEventListener('keydown', onKeyDown);
             window.removeEventListener('keyup', onKeyUp);
+            window.removeEventListener('paste', onPaste);
         };
-    }, [canEdit, selectedIds, editingId, deleteSelection, duplicateSelection]);
+    }, [canEdit, selectedIds, editingId, deleteSelection, duplicateSelection, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail]);
 
     // --- ZOOM & PAN CAMÉRA ---
     const zoomByFactor = (factor, anchorClientX = null, anchorClientY = null) => {
@@ -703,6 +878,34 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (tool === 'pen' || tool === 'highlighter') {
+            const isHi = tool === 'highlighter';
+            const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
+            const sw = isHi ? 18 : penStrokeSize;
+            const draft = {
+                mode: 'draw_path',
+                modeKind: tool,
+                color: colorId,
+                strokeWidth: sw,
+                points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
+            };
+            interactionRef.current = draft;
+            setPathDraft(draft);
+            return;
+        }
+
+        if (tool === 'eraser') {
+            interactionRef.current = { mode: 'erase' };
+            setEraserCursor(worldPt);
+            const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, 14 / Math.max(0.35, viewport.zoom)));
+            if (hits.length > 0) {
+                transactElements((yElements) => {
+                    hits.forEach((h) => yElements.delete(String(h.id)));
+                });
+            }
+            return;
+        }
+
         if (tool === 'connector') {
             const snapAnchor = findNearestAnchor(worldPt.x, worldPt.y);
             const p1 = snapAnchor ? snapAnchor.point : worldPt;
@@ -737,6 +940,34 @@ export default function WhiteboardCanvas({
         e.stopPropagation();
 
         if (!canEdit) return;
+        if (tool === 'pen' || tool === 'highlighter') {
+            const isHi = tool === 'highlighter';
+            const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
+            const sw = isHi ? 18 : penStrokeSize;
+            const draft = {
+                mode: 'draw_path',
+                modeKind: tool,
+                color: colorId,
+                strokeWidth: sw,
+                points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
+            };
+            interactionRef.current = draft;
+            setPathDraft(draft);
+            return;
+        }
+
+        if (tool === 'eraser') {
+            interactionRef.current = { mode: 'erase' };
+            setEraserCursor(worldPt);
+            const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, 14 / Math.max(0.35, viewport.zoom)));
+            if (hits.length > 0) {
+                transactElements((yElements) => {
+                    hits.forEach((h) => yElements.delete(String(h.id)));
+                });
+            }
+            return;
+        }
+
         if (tool === 'connector') {
             const worldPt = screenToWorld(e.clientX, e.clientY);
             const snap = findNearestAnchor(worldPt.x, worldPt.y) || {
@@ -758,6 +989,31 @@ export default function WhiteboardCanvas({
         }
 
         if (editingId === el.id) return;
+        if (tool === 'pen' || tool === 'highlighter') {
+            const worldPt = screenToWorld(e.clientX, e.clientY);
+            const isHi = tool === 'highlighter';
+            const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
+            const sw = isHi ? 18 : penStrokeSize;
+            const draft = {
+                mode: 'draw_path',
+                modeKind: tool,
+                color: colorId,
+                strokeWidth: sw,
+                points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
+            };
+            interactionRef.current = draft;
+            setPathDraft(draft);
+            return;
+        }
+        if (tool === 'eraser') {
+            const worldPt = screenToWorld(e.clientX, e.clientY);
+            interactionRef.current = { mode: 'erase' };
+            setEraserCursor(worldPt);
+            if (el.type === 'path' && !el.locked) {
+                transactElements((yElements) => yElements.delete(String(el.id)));
+            }
+            return;
+        }
         setEditingId(null);
 
         let nextSelected = selectedIds;
@@ -796,12 +1052,13 @@ export default function WhiteboardCanvas({
     const handleStartResize = (e, el, handleId) => {
         if (!canEdit || el.locked) return;
         const worldPt = screenToWorld(e.clientX, e.clientY);
+        const { minW, minH } = getMinSizeForElement(el);
         interactionRef.current = {
             mode: 'resize',
             elementId: el.id,
             handle: handleId,
             startWorld: worldPt,
-            orig: { x: el.x, y: el.y, width: el.width, height: el.height, minW: el.type === 'frame' ? 240 : 110, minH: el.type === 'frame' ? 160 : 64 },
+            orig: { x: el.x, y: el.y, width: el.width, height: el.height, minW, minH },
         };
     };
 
@@ -827,10 +1084,38 @@ export default function WhiteboardCanvas({
 
         const inter = interactionRef.current;
         if (!inter) {
+            if (tool === 'eraser' && canEdit) {
+                setEraserCursor(worldPt);
+            } else if (eraserCursor) {
+                setEraserCursor(null);
+            }
             if (tool === 'connector' && canEdit) {
                 setHoverAnchorHint(findNearestAnchor(worldPt.x, worldPt.y));
             } else if (hoverAnchorHint) {
                 setHoverAnchorHint(null);
+            }
+            return;
+        }
+
+        if (inter.mode === 'draw_path') {
+            const pts = inter.points;
+            const last = pts[pts.length - 1];
+            const px = Math.round(worldPt.x * 10) / 10;
+            const py = Math.round(worldPt.y * 10) / 10;
+            if (!last || Math.hypot(px - last[0], py - last[1]) >= 2.2) {
+                inter.points = [...pts, [px, py]];
+                setPathDraft({ ...inter });
+            }
+            return;
+        }
+
+        if (inter.mode === 'erase') {
+            setEraserCursor(worldPt);
+            const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, 14 / Math.max(0.35, viewport.zoom)));
+            if (hits.length > 0) {
+                transactElements((yElements) => {
+                    hits.forEach((h) => yElements.delete(String(h.id)));
+                });
             }
             return;
         }
@@ -927,6 +1212,32 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (inter.mode === 'draw_path') {
+            setPathDraft(null);
+            const normBox = normalizePathPointsToBox(inter.points, inter.strokeWidth);
+            const pathEl = makeDefaultElement('path', {
+                mode: inter.modeKind,
+                x: normBox.x,
+                y: normBox.y,
+                width: normBox.width,
+                height: normBox.height,
+                baseWidth: normBox.width,
+                baseHeight: normBox.height,
+                points: normBox.points,
+                strokeWidth: inter.strokeWidth,
+                color: inter.color,
+                zIndex: inter.modeKind === 'highlighter' ? 18 : Date.now(),
+            });
+            transactElements((yElements) => {
+                yElements.set(String(pathEl.id), pathEl);
+            });
+            return;
+        }
+
+        if (inter.mode === 'erase') {
+            return;
+        }
+
         if (inter.mode === 'draw_connector') {
             const snapTarget = findNearestAnchor(worldPt.x, worldPt.y, inter.fromId);
             setHoverAnchorHint(snapTarget);
@@ -972,6 +1283,32 @@ export default function WhiteboardCanvas({
                     yElements.set(String(id), { ...cur, x: nx, y: ny });
                 });
             });
+            return;
+        }
+
+        if (inter.mode === 'draw_path') {
+            setPathDraft(null);
+            const normBox = normalizePathPointsToBox(inter.points, inter.strokeWidth);
+            const pathEl = makeDefaultElement('path', {
+                mode: inter.modeKind,
+                x: normBox.x,
+                y: normBox.y,
+                width: normBox.width,
+                height: normBox.height,
+                baseWidth: normBox.width,
+                baseHeight: normBox.height,
+                points: normBox.points,
+                strokeWidth: inter.strokeWidth,
+                color: inter.color,
+                zIndex: inter.modeKind === 'highlighter' ? 18 : Date.now(),
+            });
+            transactElements((yElements) => {
+                yElements.set(String(pathEl.id), pathEl);
+            });
+            return;
+        }
+
+        if (inter.mode === 'erase') {
             return;
         }
 
@@ -1028,6 +1365,30 @@ export default function WhiteboardCanvas({
                     height: h,
                     color: 'zinc',
                     variant: 'card',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'table') {
+                const w = isClickDrop ? 480 : Math.max(280, draggedW);
+                const h = isClickDrop ? 250 : Math.max(180, draggedH);
+                newEl = makeDefaultElement('table', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Tableau',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'mindmap_node') {
+                const w = 196;
+                const h = 68;
+                newEl = makeDefaultElement('mindmap_node', {
+                    x: inter.startX - w / 2,
+                    y: inter.startY - h / 2,
+                    width: w,
+                    height: h,
+                    text: 'Idée centrale',
+                    isRoot: true,
+                    color: 'violet',
                     zIndex: Date.now(),
                 });
             } else if (inter.tool.startsWith('shape_')) {
@@ -1088,18 +1449,56 @@ export default function WhiteboardCanvas({
         return {};
     }, [bgStyle, viewport.x, viewport.y, viewport.zoom]);
 
+    const mindmapVisibility = useMemo(() => getMindmapVisibilityState(elements), [elements]);
+
     const selectedElements = useMemo(
         () => selectedIds.map((id) => elementsById.get(id)).filter(Boolean),
         [selectedIds, elementsById]
     );
+    const selectedBoxElements = useMemo(
+        () => selectedElements.filter((e) => e.type !== 'connector' && !e.locked),
+        [selectedElements]
+    );
     const primarySelected = selectedElements.length === 1 ? selectedElements[0] : null;
     const allSelectedLocked = selectedElements.length > 0 && selectedElements.every((e) => e.locked);
 
-    const connectors = useMemo(() => elements.filter((e) => e.type === 'connector'), [elements]);
-    const boxElements = useMemo(
-        () => elements.filter((e) => e.type !== 'connector').sort((a, b) => (Number(a.zIndex) || 10) - (Number(b.zIndex) || 10)),
-        [elements]
+    const connectors = useMemo(
+        () => elements.filter((e) => {
+            if (e.type !== 'connector') return false;
+            if (e.fromId && mindmapVisibility.hiddenIds.has(e.fromId)) return false;
+            if (e.toId && mindmapVisibility.hiddenIds.has(e.toId)) return false;
+            return true;
+        }),
+        [elements, mindmapVisibility]
     );
+    const boxElements = useMemo(
+        () => elements
+            .filter((e) => e.type !== 'connector' && !mindmapVisibility.hiddenIds.has(e.id))
+            .sort((a, b) => (Number(a.zIndex) || 10) - (Number(b.zIndex) || 10)),
+        [elements, mindmapVisibility]
+    );
+
+    const handleAlign = (mode) => {
+        const patches = alignElements(selectedBoxElements, mode);
+        if (patches.length === 0) return;
+        transactElements((yElements) => {
+            patches.forEach((p) => {
+                const cur = yElements.get(String(p.id));
+                if (cur) yElements.set(String(p.id), { ...cur, x: p.x, y: p.y });
+            });
+        });
+    };
+
+    const handleDistribute = (axis) => {
+        const patches = distributeElements(selectedBoxElements, axis);
+        if (patches.length === 0) return;
+        transactElements((yElements) => {
+            patches.forEach((p) => {
+                const cur = yElements.get(String(p.id));
+                if (cur) yElements.set(String(p.id), { ...cur, x: p.x, y: p.y });
+            });
+        });
+    };
 
     const applyPatchToSelection = (patch) => {
         if (!canEdit || selectedElements.length === 0) return;
@@ -1314,6 +1713,77 @@ export default function WhiteboardCanvas({
                             >
                                 {primarySelected.variant === 'plain' ? 'Transparent' : 'Encadré'}
                             </button>
+                            <div className="flex items-center gap-0.5 ml-1">
+                                {[
+                                    { id: 'left', icon: AlignLeft },
+                                    { id: 'center', icon: AlignCenter },
+                                    { id: 'right', icon: AlignRight },
+                                ].map((al) => {
+                                    const Ico = al.icon;
+                                    return (
+                                        <button
+                                            key={al.id}
+                                            type="button"
+                                            onClick={() => updateElement(primarySelected.id, { align: al.id })}
+                                            className={`p-1 rounded ${
+                                                (primarySelected.align || 'left') === al.id
+                                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-black'
+                                                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                            }`}
+                                        >
+                                            <Ico size={12} />
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Options Tracé libre */}
+                    {primarySelected?.type === 'path' && (
+                        <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
+                            {[
+                                { w: 2.5, label: 'Fin' },
+                                { w: 4.5, label: 'Moyen' },
+                                { w: 8, label: 'Épais' },
+                            ].map((st) => (
+                                <button
+                                    key={st.w}
+                                    type="button"
+                                    onClick={() => updateElement(primarySelected.id, { strokeWidth: primarySelected.mode === 'highlighter' ? st.w * 3.5 : st.w })}
+                                    className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                >
+                                    {st.label}
+                                </button>
+                            ))}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const nextMode = primarySelected.mode === 'highlighter' ? 'pen' : 'highlighter';
+                                    updateElement(primarySelected.id, { mode: nextMode, strokeWidth: nextMode === 'highlighter' ? 18 : 3.5 });
+                                }}
+                                className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200"
+                            >
+                                {primarySelected.mode === 'highlighter' ? 'Surligneur' : 'Stylo'}
+                            </button>
+                        </div>
+                    )}
+
+                    {/* Alignement & Distribution Multi-Sélection */}
+                    {selectedBoxElements.length >= 2 && (
+                        <div className="flex items-center gap-0.5 pr-2 border-r border-zinc-200 dark:border-zinc-800">
+                            <button type="button" onClick={() => handleAlign('left')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner à gauche"><AlignStartVertical size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('center')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Centrer horizontalement"><AlignCenterVertical size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('right')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner à droite"><AlignEndVertical size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('top')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner en haut"><AlignStartHorizontal size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('middle')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Centrer verticalement"><AlignCenterHorizontal size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('bottom')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner en bas"><AlignEndHorizontal size={13} /></button>
+                            {selectedBoxElements.length >= 3 && (
+                                <>
+                                    <button type="button" onClick={() => handleDistribute('x')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer horizontalement">H</button>
+                                    <button type="button" onClick={() => handleDistribute('y')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer verticalement">V</button>
+                                </>
+                            )}
                         </div>
                     )}
 
@@ -1452,6 +1922,24 @@ export default function WhiteboardCanvas({
                 onPointerDown={handleCanvasPointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onDragOver={(e) => {
+                    if (canEdit && e.dataTransfer?.types?.includes('Files')) {
+                        e.preventDefault();
+                    }
+                }}
+                onDrop={async (e) => {
+                    if (!canEdit) return;
+                    const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type?.startsWith('image/'));
+                    if (!file) return;
+                    e.preventDefault();
+                    const worldPt = screenToWorld(e.clientX, e.clientY);
+                    try {
+                        const compressed = await compressImageFileToDataUrl(file);
+                        placeMediaElement('image', { ...compressed, caption: file.name.replace(/\.[^/.]+$/, '') }, worldPt);
+                    } catch (err) {
+                        console.warn('Drop image ignore:', err);
+                    }
+                }}
                 onContextMenu={(e) => e.preventDefault()}
                 style={bgCanvasStyle}
                 className={`w-full h-full relative overflow-hidden touch-none ${cursorModeClass}`}
@@ -1464,10 +1952,12 @@ export default function WhiteboardCanvas({
                     }}
                     className="absolute top-0 left-0 w-0 h-0 overflow-visible"
                 >
-                    {/* BLOCS DOM (Frames, Post-its, Textes, Formes) */}
+                    {/* BLOCS DOM (Frames, Post-its, Textes, Formes, Tableaux, Mindmap, Médias, Tracés) */}
                     {boxElements.map((el) => {
                         const remoteEditor = remotePeers.find((p) => p.editingId === el.id) || null;
                         const isSelected = selectedIds.includes(el.id);
+                        const hasKids = el.type === 'mindmap_node' && (mindmapVisibility.childrenByParent.get(el.id)?.length || 0) > 0;
+                        const collapsedCount = el.type === 'mindmap_node' ? (mindmapVisibility.collapsedCounts.get(el.id) || 0) : 0;
                         return (
                             <WhiteboardElementCard
                                 key={el.id}
@@ -1479,6 +1969,8 @@ export default function WhiteboardCanvas({
                                 highlightedAnchor={hoverAnchorHint?.elementId === el.id ? hoverAnchorHint.anchor : null}
                                 currentUserEmail={userEmail}
                                 remoteEditor={remoteEditor}
+                                mindmapHasChildren={hasKids}
+                                mindmapCollapsedCount={collapsedCount}
                                 onPointerDown={handleElementPointerDown}
                                 onDoubleClick={(id) => {
                                     setSelectedIds([id]);
@@ -1489,6 +1981,8 @@ export default function WhiteboardCanvas({
                                 onUpdateElement={updateElement}
                                 onFinishEdit={() => setEditingId(null)}
                                 onToggleVote={toggleVoteOnSticky}
+                                onAddMindmapChild={handleAddMindmapChild}
+                                onToggleMindmapCollapse={handleToggleMindmapCollapse}
                             />
                         );
                     })}
@@ -1595,6 +2089,34 @@ export default function WhiteboardCanvas({
                                 />
                             );
                         })()}
+
+                        {pathDraft && (() => {
+                            const d = pointsToSmoothSvgPath(pathDraft.points);
+                            const c = getWhiteboardColor(pathDraft.color);
+                            const isHi = pathDraft.modeKind === 'highlighter';
+                            return (
+                                <path
+                                    d={d}
+                                    fill="none"
+                                    stroke={c.swatch}
+                                    strokeOpacity={isHi ? 0.38 : 1}
+                                    strokeWidth={pathDraft.strokeWidth || 3.5}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                />
+                            );
+                        })()}
+
+                        {tool === 'eraser' && eraserCursor && (
+                            <circle
+                                cx={eraserCursor.x}
+                                cy={eraserCursor.y}
+                                r={14 / Math.max(0.35, viewport.zoom)}
+                                fill="rgba(244, 63, 94, 0.12)"
+                                stroke="#f43f5e"
+                                strokeWidth={1.5 / Math.max(0.35, viewport.zoom)}
+                            />
+                        )}
                     </svg>
 
                     {/* RECTANGLE DE LASSO / CRÉATION */}
@@ -1649,7 +2171,58 @@ export default function WhiteboardCanvas({
                 </div>
             </div>
 
-            {/* BARRE D'OUTILS FLOTTANTE BAS (MOTEUR D'ÉDITION ÉTAPE 1) */}
+            {/* SOUS-BARRE STYLO / SURLIGNEUR LORSQU'ACTIF */}
+            {canEdit && (tool === 'pen' || tool === 'highlighter') && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl"
+                >
+                    <span className="text-[10px] font-mono font-bold uppercase text-zinc-500">
+                        {tool === 'highlighter' ? 'Surligneur' : 'Stylo'}
+                    </span>
+                    <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800">
+                        {WHITEBOARD_COLORS.map((c) => {
+                            const activeColor = tool === 'highlighter' && drawColor === 'zinc' ? 'amber' : drawColor;
+                            return (
+                                <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => setDrawColor(c.id)}
+                                    className={`w-4 h-4 rounded-full border transition-transform hover:scale-125 ${
+                                        activeColor === c.id ? 'ring-2 ring-zinc-900 dark:ring-white scale-110' : 'border-black/20'
+                                    }`}
+                                    style={{ backgroundColor: c.swatch }}
+                                    title={c.label}
+                                />
+                            );
+                        })}
+                    </div>
+                    {tool === 'pen' && (
+                        <div className="flex items-center gap-1 text-[10px] font-mono">
+                            {[
+                                { w: 2.5, label: 'Fin' },
+                                { w: 3.5, label: 'Normal' },
+                                { w: 7, label: 'Épais' },
+                            ].map((st) => (
+                                <button
+                                    key={st.w}
+                                    type="button"
+                                    onClick={() => setPenStrokeSize(st.w)}
+                                    className={`px-1.5 py-0.5 rounded ${
+                                        penStrokeSize === st.w
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    {st.label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* BARRE D'OUTILS FLOTTANTE BAS (MOTEUR D'ÉDITION ÉTAPE 1 + ÉTAPE 2) */}
             {canEdit && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
@@ -1662,7 +2235,10 @@ export default function WhiteboardCanvas({
                             <button
                                 key={t.id}
                                 type="button"
-                                onClick={() => setTool(t.id)}
+                                onClick={() => {
+                                    setTool(t.id);
+                                    if (t.id === 'highlighter' && drawColor === 'zinc') setDrawColor('amber');
+                                }}
                                 title={t.label}
                                 className={`p-2 rounded-xl transition-all shrink-0 flex items-center gap-1.5 text-xs font-mono ${
                                     active
@@ -1674,6 +2250,15 @@ export default function WhiteboardCanvas({
                             </button>
                         );
                     })}
+
+                    <button
+                        type="button"
+                        onClick={() => setIsMediaModalOpen(true)}
+                        title="Ajouter Image ou Carte Lien (ou Ctrl+V)"
+                        className="p-2 rounded-xl text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                    >
+                        <ImageIcon size={16} />
+                    </button>
 
                     <div className="w-px h-6 bg-zinc-200 dark:bg-zinc-800 mx-1 shrink-0" />
 
@@ -1779,6 +2364,14 @@ export default function WhiteboardCanvas({
                 }))}
                 onJumpToWorld={jumpToWorldCenter}
             />
+
+            {isMediaModalOpen && (
+                <WhiteboardMediaModal
+                    onAddImage={(payload) => placeMediaElement('image', payload)}
+                    onAddLink={(payload) => placeMediaElement('link', payload)}
+                    onClose={() => setIsMediaModalOpen(false)}
+                />
+            )}
         </div>
     );
 }

@@ -241,6 +241,109 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'path') {
+        const mode = partial.mode === 'highlighter' ? 'highlighter' : 'pen';
+        const w = Math.max(8, Number(partial.width ?? 40));
+        const h = Math.max(8, Number(partial.height ?? 40));
+        return {
+            id,
+            type: 'path',
+            mode,
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: w,
+            height: h,
+            baseWidth: Math.max(8, Number(partial.baseWidth ?? w)),
+            baseHeight: Math.max(8, Number(partial.baseHeight ?? h)),
+            points: Array.isArray(partial.points) ? partial.points : [[0, 0]],
+            strokeWidth: Number(partial.strokeWidth ?? (mode === 'highlighter' ? 18 : 3.5)),
+            color: partial.color || (mode === 'highlighter' ? 'amber' : 'zinc'),
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'table') {
+        const cols = Array.isArray(partial.columns) && partial.columns.length > 0
+            ? partial.columns
+            : [
+                { id: createElementId('col'), label: 'Fait', type: 'check' },
+                { id: createElementId('col'), label: 'Élément', type: 'text' },
+                { id: createElementId('col'), label: 'Montant / Qté', type: 'text' },
+            ];
+        const rows = Array.isArray(partial.rows) && partial.rows.length > 0
+            ? partial.rows
+            : [
+                { id: createElementId('row'), cells: { [cols[0].id]: false, [cols[1].id]: 'Ligne 1', [cols[2]?.id]: '100' } },
+                { id: createElementId('row'), cells: { [cols[0].id]: false, [cols[1].id]: 'Ligne 2', [cols[2]?.id]: '250' } },
+            ];
+        return {
+            id,
+            type: 'table',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(280, Number(partial.width ?? 480)),
+            height: Math.max(180, Number(partial.height ?? 250)),
+            title: String(partial.title ?? 'Tableau'),
+            color: partial.color || 'zinc',
+            columns: cols,
+            rows,
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'mindmap_node') {
+        return {
+            id,
+            type: 'mindmap_node',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(130, Number(partial.width ?? 196)),
+            height: Math.max(52, Number(partial.height ?? 68)),
+            text: String(partial.text ?? (partial.parentId ? 'Nouvelle branche' : 'Idée centrale')),
+            parentId: partial.parentId || null,
+            isRoot: Boolean(partial.isRoot ?? !partial.parentId),
+            collapsed: Boolean(partial.collapsed),
+            color: partial.color || 'violet',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'image') {
+        return {
+            id,
+            type: 'image',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(100, Number(partial.width ?? 320)),
+            height: Math.max(80, Number(partial.height ?? 220)),
+            src: String(partial.src || ''),
+            caption: String(partial.caption ?? ''),
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'link') {
+        return {
+            id,
+            type: 'link',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(210, Number(partial.width ?? 300)),
+            height: Math.max(96, Number(partial.height ?? 116)),
+            url: String(partial.url || ''),
+            title: String(partial.title ?? ''),
+            note: String(partial.note ?? ''),
+            color: partial.color || 'blue',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -440,8 +543,343 @@ export const extractSearchableWhiteboardText = (board) => {
         if (el.title) parts.push(el.title);
         if (el.text) parts.push(el.text);
         if (el.label) parts.push(el.label);
+        if (el.caption) parts.push(el.caption);
+        if (el.note) parts.push(el.note);
+        if (el.url) parts.push(el.url);
+        if (el.type === 'table') {
+            if (Array.isArray(el.columns)) {
+                for (const col of el.columns) {
+                    if (col?.label) parts.push(col.label);
+                }
+            }
+            if (Array.isArray(el.rows)) {
+                for (const row of el.rows) {
+                    if (row?.cells && typeof row.cells === 'object') {
+                        for (const val of Object.values(row.cells)) {
+                            if (typeof val === 'string' && val.trim()) parts.push(val);
+                        }
+                    }
+                }
+            }
+        }
     }
     return parts.join(' ').trim();
+};
+
+// --- DESSIN LIBRE VECTORIEL (STYLO, SURLIGNEUR & GOMME) ---
+
+export const simplifyPathPoints = (rawPoints = [], minDist = 3) => {
+    if (!Array.isArray(rawPoints) || rawPoints.length <= 2) return rawPoints || [];
+    const out = [rawPoints[0]];
+    const minDistSq = minDist * minDist;
+    for (let i = 1; i < rawPoints.length - 1; i++) {
+        const prev = out[out.length - 1];
+        const cur = rawPoints[i];
+        const dx = cur[0] - prev[0];
+        const dy = cur[1] - prev[1];
+        if (dx * dx + dy * dy >= minDistSq) {
+            out.push(cur);
+        }
+    }
+    out.push(rawPoints[rawPoints.length - 1]);
+    return out;
+};
+
+export const normalizePathPointsToBox = (rawPoints = [], strokeWidth = 3.5) => {
+    const clean = simplifyPathPoints(rawPoints, 2.5);
+    if (clean.length === 0) {
+        return { x: 0, y: 0, width: 20, height: 20, points: [[10, 10]] };
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [px, py] of clean) {
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+    }
+    const pad = Math.max(8, Math.ceil(strokeWidth));
+    const bx = Math.round(minX - pad);
+    const by = Math.round(minY - pad);
+    const bw = Math.max(20, Math.round(maxX - minX + pad * 2));
+    const bh = Math.max(20, Math.round(maxY - minY + pad * 2));
+    const localPoints = clean.map(([px, py]) => [
+        Math.round((px - bx) * 10) / 10,
+        Math.round((py - by) * 10) / 10,
+    ]);
+    return { x: bx, y: by, width: bw, height: bh, points: localPoints };
+};
+
+export const pointsToSmoothSvgPath = (points = []) => {
+    if (!Array.isArray(points) || points.length === 0) return '';
+    if (points.length === 1) {
+        const [x, y] = points[0];
+        return `M ${x} ${y} L ${x + 0.1} ${y + 0.1}`;
+    }
+    if (points.length === 2) {
+        return `M ${points[0][0]} ${points[0][1]} L ${points[1][0]} ${points[1][1]}`;
+    }
+    let d = `M ${points[0][0]} ${points[0][1]}`;
+    for (let i = 1; i < points.length - 1; i++) {
+        const [cx, cy] = points[i];
+        const [nx, ny] = points[i + 1];
+        const mx = Math.round(((cx + nx) / 2) * 10) / 10;
+        const my = Math.round(((cy + ny) / 2) * 10) / 10;
+        d += ` Q ${cx} ${cy} ${mx} ${my}`;
+    }
+    const last = points[points.length - 1];
+    d += ` L ${last[0]} ${last[1]}`;
+    return d;
+};
+
+const distToSegmentSq = (px, py, ax, ay, bx, by) => {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const lenSq = abx * abx + aby * aby;
+    if (lenSq === 0) return (px - ax) ** 2 + (py - ay) ** 2;
+    let t = ((px - ax) * abx + (py - ay) * aby) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const projX = ax + t * abx;
+    const projY = ay + t * aby;
+    return (px - projX) ** 2 + (py - projY) ** 2;
+};
+
+export const pathIntersectsPoint = (pathEl, worldPt, eraserRadius = 14) => {
+    if (!pathEl || pathEl.type !== 'path' || !worldPt) return false;
+    const strokeHalf = (Number(pathEl.strokeWidth) || 3.5) / 2;
+    const tol = eraserRadius + strokeHalf;
+    const bx = Number(pathEl.x || 0);
+    const by = Number(pathEl.y || 0);
+    const bw = Number(pathEl.width || 0);
+    const bh = Number(pathEl.height || 0);
+
+    if (
+        worldPt.x < bx - tol ||
+        worldPt.x > bx + bw + tol ||
+        worldPt.y < by - tol ||
+        worldPt.y > by + bh + tol
+    ) {
+        return false;
+    }
+
+    const pts = Array.isArray(pathEl.points) ? pathEl.points : [];
+    if (pts.length === 0) return false;
+    const baseW = Math.max(10, Number(pathEl.baseWidth || bw || 40));
+    const baseH = Math.max(10, Number(pathEl.baseHeight || bh || 40));
+    const scaleX = bw > 0 ? baseW / bw : 1;
+    const scaleY = bh > 0 ? baseH / bh : 1;
+    const tolSq = tol * tol;
+    const lx = (worldPt.x - bx) * scaleX;
+    const ly = (worldPt.y - by) * scaleY;
+
+    if (pts.length === 1) {
+        return (lx - pts[0][0]) ** 2 + (ly - pts[0][1]) ** 2 <= tolSq;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+        if (distToSegmentSq(lx, ly, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) <= tolSq) {
+            return true;
+        }
+    }
+    return false;
+};
+
+// --- MINDMAP SUR TOILE (PLACEMENT & REPLI DE BRANCHES) ---
+
+export const computeMindmapChildPlacement = (parentEl, direction = 'right', elements = []) => {
+    const childW = 188;
+    const childH = 64;
+    const gapX = 92;
+    const gapY = 74;
+
+    const px = Number(parentEl?.x || 0);
+    const py = Number(parentEl?.y || 0);
+    const pw = Number(parentEl?.width || 196);
+    const ph = Number(parentEl?.height || 68);
+
+    let baseX = px + pw + gapX;
+    let baseY = py + ph / 2 - childH / 2;
+    let fromAnchor = 'right';
+    let toAnchor = 'left';
+
+    if (direction === 'left') {
+        baseX = px - childW - gapX;
+        baseY = py + ph / 2 - childH / 2;
+        fromAnchor = 'left';
+        toAnchor = 'right';
+    } else if (direction === 'bottom') {
+        baseX = px + pw / 2 - childW / 2;
+        baseY = py + ph + gapY;
+        fromAnchor = 'bottom';
+        toAnchor = 'top';
+    } else if (direction === 'top') {
+        baseX = px + pw / 2 - childW / 2;
+        baseY = py - childH - gapY;
+        fromAnchor = 'top';
+        toAnchor = 'bottom';
+    }
+
+    const others = (elements || []).filter((e) => e && e.id !== parentEl?.id && e.type !== 'connector' && e.type !== 'frame' && e.type !== 'path');
+    const horizontalAxis = direction === 'right' || direction === 'left';
+    const stepOffsets = [0, 88, -88, 176, -176, 264, -264, 352, -352, 440, -440];
+
+    for (const off of stepOffsets) {
+        const cx = Math.round(horizontalAxis ? baseX : baseX + off);
+        const cy = Math.round(horizontalAxis ? baseY + off : baseY);
+        const probe = { x: cx - 10, y: cy - 10, width: childW + 20, height: childH + 20 };
+        const collides = others.some((o) =>
+            rectsIntersect(probe, { x: Number(o.x || 0), y: Number(o.y || 0), width: Number(o.width || 160), height: Number(o.height || 68) })
+        );
+        if (!collides) {
+            return { x: cx, y: cy, width: childW, height: childH, fromAnchor, toAnchor };
+        }
+    }
+
+    return {
+        x: Math.round(baseX + (horizontalAxis ? 0 : 120)),
+        y: Math.round(baseY + (horizontalAxis ? 120 : 0)),
+        width: childW,
+        height: childH,
+        fromAnchor,
+        toAnchor,
+    };
+};
+
+export const getMindmapVisibilityState = (elements = []) => {
+    const nodes = (elements || []).filter((e) => e && e.type === 'mindmap_node');
+    const childrenByParent = new Map();
+    for (const n of nodes) {
+        if (!n.parentId) continue;
+        const arr = childrenByParent.get(n.parentId) || [];
+        arr.push(n.id);
+        childrenByParent.set(n.parentId, arr);
+    }
+
+    const collectDescendants = (rootId, visited = new Set()) => {
+        const kids = childrenByParent.get(rootId) || [];
+        for (const kid of kids) {
+            if (visited.has(kid)) continue;
+            visited.add(kid);
+            collectDescendants(kid, visited);
+        }
+        return visited;
+    };
+
+    const hiddenIds = new Set();
+    const collapsedCounts = new Map();
+
+    for (const n of nodes) {
+        if (n.collapsed) {
+            const desc = collectDescendants(n.id);
+            collapsedCounts.set(n.id, desc.size);
+            desc.forEach((id) => hiddenIds.add(id));
+        }
+    }
+
+    return { hiddenIds, collapsedCounts, childrenByParent };
+};
+
+// --- TOTAUX NUMÉRIQUES TABLEAUX ---
+
+export const parseStrictNumericCell = (raw) => {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.trim().replace(/\s+/g, '').replace(/€/g, '').replace(',', '.');
+    if (!cleaned || !/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+};
+
+export const computeTableColumnTotals = (tableEl) => {
+    const totals = {};
+    if (!tableEl || tableEl.type !== 'table') return totals;
+    const cols = Array.isArray(tableEl.columns) ? tableEl.columns : [];
+    const rows = Array.isArray(tableEl.rows) ? tableEl.rows : [];
+
+    for (const col of cols) {
+        if (!col || col.type === 'check') continue;
+        let sum = 0;
+        let numericCount = 0;
+        let nonNumericSeen = false;
+
+        for (const row of rows) {
+            const raw = row?.cells?.[col.id];
+            if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+            const parsed = parseStrictNumericCell(raw);
+            if (parsed === null) {
+                nonNumericSeen = true;
+                break;
+            }
+            sum += parsed;
+            numericCount += 1;
+        }
+
+        if (!nonNumericSeen && numericCount > 0) {
+            totals[col.id] = {
+                sum: Math.round(sum * 100) / 100,
+                count: numericCount,
+            };
+        }
+    }
+    return totals;
+};
+
+// --- ALIGNEMENT & DISTRIBUTION MULTI-SÉLECTION ---
+
+export const alignElements = (elements = [], mode = 'left') => {
+    const unlocked = (elements || []).filter((e) => e && !e.locked && e.type !== 'connector');
+    if (unlocked.length < 2) return [];
+
+    const minX = Math.min(...unlocked.map((e) => Number(e.x || 0)));
+    const maxX = Math.max(...unlocked.map((e) => Number(e.x || 0) + Number(e.width || 0)));
+    const minY = Math.min(...unlocked.map((e) => Number(e.y || 0)));
+    const maxY = Math.max(...unlocked.map((e) => Number(e.y || 0) + Number(e.height || 0)));
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+
+    return unlocked.map((e) => {
+        const w = Number(e.width || 0);
+        const h = Number(e.height || 0);
+        let nx = Number(e.x || 0);
+        let ny = Number(e.y || 0);
+        if (mode === 'left') nx = minX;
+        else if (mode === 'center') nx = Math.round(midX - w / 2);
+        else if (mode === 'right') nx = maxX - w;
+        else if (mode === 'top') ny = minY;
+        else if (mode === 'middle') ny = Math.round(midY - h / 2);
+        else if (mode === 'bottom') ny = maxY - h;
+        return { id: e.id, x: Math.round(nx), y: Math.round(ny) };
+    });
+};
+
+export const distributeElements = (elements = [], axis = 'x') => {
+    const unlocked = (elements || []).filter((e) => e && !e.locked && e.type !== 'connector');
+    if (unlocked.length < 3) return [];
+
+    if (axis === 'x') {
+        const sorted = [...unlocked].sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+        const firstCenter = Number(sorted[0].x || 0) + Number(sorted[0].width || 0) / 2;
+        const last = sorted[sorted.length - 1];
+        const lastCenter = Number(last.x || 0) + Number(last.width || 0) / 2;
+        const step = (lastCenter - firstCenter) / (sorted.length - 1);
+        return sorted.map((e, idx) => ({
+            id: e.id,
+            x: Math.round(firstCenter + step * idx - Number(e.width || 0) / 2),
+            y: Number(e.y || 0),
+        }));
+    }
+
+    const sorted = [...unlocked].sort((a, b) => Number(a.y || 0) - Number(b.y || 0));
+    const firstCenter = Number(sorted[0].y || 0) + Number(sorted[0].height || 0) / 2;
+    const last = sorted[sorted.length - 1];
+    const lastCenter = Number(last.y || 0) + Number(last.height || 0) / 2;
+    const step = (lastCenter - firstCenter) / (sorted.length - 1);
+    return sorted.map((e, idx) => ({
+        id: e.id,
+        x: Number(e.x || 0),
+        y: Math.round(firstCenter + step * idx - Number(e.height || 0) / 2),
+    }));
 };
 
 export const createStarterBoardData = (template = 'blank', bgStyle = 'dots') => {
