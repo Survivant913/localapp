@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { getTaskbarModules } from './utils/appModules';
+import { performSafeLogout } from './utils/sessionSecurity';
 
 export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobile, labels, darkMode, toggleTheme, unreadCount, settings, onSearchClick, unreadNotificationsCount, toggleNotifications, toggleContacts }) {
   // MODIFICATION ICI : useState(true) pour que la sidebar soit fermée au démarrage
@@ -31,22 +32,11 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
   };
 
   const handleLogout = async () => {
-    try {
-      const currentTheme = localStorage.getItem('freelanceCockpitTheme'); 
-      await supabase.auth.signOut();
-      localStorage.clear();
-      sessionStorage.clear();
-      if (currentTheme) {
-        localStorage.setItem('freelanceCockpitTheme', currentTheme);
-      }
+    await performSafeLogout(supabase, () => {
       if (isMobileOpen && toggleMobile) {
         toggleMobile();
       }
-      window.location.replace(window.location.origin);
-    } catch (error) {
-      console.error("Erreur déconnexion:", error);
-      window.location.href = "/";
-    }
+    });
   };
 
   const menuItems = getTaskbarModules(settings, unreadCount);

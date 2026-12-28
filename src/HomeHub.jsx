@@ -15,7 +15,9 @@ import {
     EyeOff,
     FileText,
     FolderKanban,
+    HelpCircle,
     LayoutDashboard,
+    LogOut,
     Moon,
     Palette,
     PenTool,
@@ -31,6 +33,7 @@ import {
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { getTaskbarModules } from './utils/appModules';
+import { performSafeLogout } from './utils/sessionSecurity';
 import {
     calculateTotalBalance,
     getTodayISO,
@@ -55,9 +58,11 @@ import {
     orderAndSplitHomeModules,
 } from './utils/homeHubHelpers';
 import { generateLifeSecretaryReport, getSecretaryPeriodMeta } from './utils/lifeSecretaryEngine';
+import { generateLifeQuestionsCatalog } from './utils/lifeQuestionsEngine';
 import HomeQuickActionModal from './components/home/HomeQuickActionModal';
 import HomeCustomizeModal from './components/home/HomeCustomizeModal';
 import LifeSecretaryModal from './components/home/LifeSecretaryModal';
+import HomeQuestionsModal from './components/home/HomeQuestionsModal';
 
 const formatGreeting = (date) => {
     const h = date.getHours();
@@ -111,6 +116,9 @@ export default function HomeHub({
     const [customizeTab, setCustomizeTab] = useState(null);
     const [showAmbianceMenu, setShowAmbianceMenu] = useState(false);
     const [secretaryReport, setSecretaryReport] = useState(null);
+    const [questionsList, setQuestionsList] = useState(null);
+    const [typedLength, setTypedLength] = useState(0);
+    const summaryTypingDoneRef = useRef(false);
 
     useEffect(() => {
         const iv = setInterval(() => setNow(new Date()), 1000);
@@ -222,6 +230,10 @@ export default function HomeHub({
 
     const showDashboardShortcut = settings?.showDashboard !== false;
     const secretaryMeta = useMemo(() => getSecretaryPeriodMeta(now), [now]);
+
+    const handleLogout = async () => {
+        await performSafeLogout(supabase);
+    };
 
     const overview = useMemo(() => {
         const budget = data?.budget || {};
@@ -512,6 +524,55 @@ export default function HomeHub({
         setSecretaryReport(freshReport);
     };
 
+    const openQuestionsModal = () => {
+        const list = generateLifeQuestionsCatalog({
+            now: new Date(),
+            data,
+            user,
+            isPrivacyMode,
+        });
+        setQuestionsList(list);
+    };
+
+    const summaryHourKey = `${toLocalISO(now)}-${now.getHours()}`;
+    const autoSummaryText = useMemo(() => {
+        if (!homeConfig.autoSummaryEnabled) return '';
+        const snapNow = new Date();
+        const rpt = generateLifeSecretaryReport({
+            now: snapNow,
+            data,
+            user,
+            isPrivacyMode,
+        });
+        if (rpt?.summarySimpleParagraphs?.length) {
+            return rpt.summarySimpleParagraphs.join('\n');
+        }
+        return rpt?.summarySimple || rpt?.intro || '';
+    }, [summaryHourKey, data, user, isPrivacyMode, homeConfig.autoSummaryEnabled]);
+
+    useEffect(() => {
+        if (!homeConfig.autoSummaryEnabled || !autoSummaryText) return undefined;
+        if (summaryTypingDoneRef.current) {
+            setTypedLength(autoSummaryText.length);
+            return undefined;
+        }
+        setTypedLength(0);
+        const timer = setInterval(() => {
+            setTypedLength((prev) => {
+                const next = prev + 1;
+                if (next >= autoSummaryText.length) {
+                    summaryTypingDoneRef.current = true;
+                    clearInterval(timer);
+                    return autoSummaryText.length;
+                }
+                return next;
+            });
+        }, 34);
+        return () => clearInterval(timer);
+    }, [autoSummaryText, homeConfig.autoSummaryEnabled]);
+
+    const displayedAutoSummary = autoSummaryText ? autoSummaryText.slice(0, typedLength) : '';
+
     const renderModuleTile = (mod, featured = false) => {
         const IconComp = mod.icon;
         return (
@@ -730,13 +791,23 @@ export default function HomeHub({
                         >
                             {darkMode ? <Sun size={15} /> : <Moon size={15} />}
                         </button>
+                        <button
+                            type="button"
+                            onClick={handleLogout}
+                            className="p-2 rounded-full text-zinc-400/65 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                            title="Se déconnecter"
+                            aria-label="Se déconnecter"
+                        >
+                            <LogOut size={14} />
+                        </button>
                     </div>
                 </header>
 
                 {/* Zone centrale large et aérée */}
-                <div className="flex-1 w-full max-w-[1640px] mx-auto px-5 sm:px-10 lg:px-14 xl:px-16 flex flex-col justify-center py-8 sm:py-10 space-y-8 lg:space-y-10">
-                    {/* Hero Horloge & Salut + Recherche en direct + Actions rapides + Bilan */}
-                    <div className="max-w-2xl w-full mx-auto text-center space-y-5">
+                <div className="flex-1 w-full max-w-[1640px] mx-auto px-5 sm:px-10 lg:px-14 xl:px-16 flex flex-col justify-center py-6 sm:py-8 space-y-6 lg:space-y-8">
+                    <div className="space-y-4">
+                        {/* Hero Horloge & Salut + Recherche en direct + Actions rapides + Bilan */}
+                        <div className="max-w-2xl w-full mx-auto text-center space-y-5">
                         <div className="space-y-1">
                             <p className="text-xs font-mono uppercase tracking-[0.2em] text-zinc-500 dark:text-zinc-400">
                                 {formatFrenchDate(now)}
@@ -846,8 +917,8 @@ export default function HomeHub({
                             )}
                         </div>
 
-                        {/* Actions rapides + Bilan */}
-                        {(quickActionButtons.length > 0 || homeConfig.secretaryEnabled) && (
+                        {/* Actions rapides + Bilan + Questions */}
+                        {(quickActionButtons.length > 0 || homeConfig.secretaryEnabled || homeConfig.questionsEnabled) && (
                             <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
                                 {quickActionButtons.map((act) => {
                                     const IconComp = act.icon;
@@ -876,7 +947,49 @@ export default function HomeHub({
                                         <span>{secretaryMeta.buttonLabel}</span>
                                     </button>
                                 )}
+
+                                {homeConfig.questionsEnabled && (
+                                    <button
+                                        type="button"
+                                        onClick={openQuestionsModal}
+                                        className="p-2 rounded-full bg-white/75 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/[0.12] backdrop-blur-xl border border-zinc-200/90 dark:border-white/[0.12] hover:border-zinc-400 dark:hover:border-white/25 text-zinc-700 dark:text-zinc-200 transition-all shadow-sm"
+                                        title="Questions rapides"
+                                        aria-label="Questions rapides"
+                                    >
+                                        <HelpCircle size={14} />
+                                    </button>
+                                )}
                             </div>
+                        )}
+                    </div>
+
+                        {/* Résumé animé discret au lancement étalé horizontalement avec espace pré-réservé */}
+                        {homeConfig.autoSummaryEnabled && autoSummaryText && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (typedLength < autoSummaryText.length) {
+                                        summaryTypingDoneRef.current = true;
+                                        setTypedLength(autoSummaryText.length);
+                                    } else if (homeConfig.secretaryEnabled) {
+                                        openSecretaryModal();
+                                    }
+                                }}
+                                className="max-w-6xl w-full mx-auto block px-4 text-center text-xs sm:text-[13px] leading-relaxed font-normal text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                                title={typedLength < autoSummaryText.length ? 'Afficher tout le texte' : 'Ouvrir le Bilan'}
+                            >
+                                <span className="relative block w-full whitespace-pre-line">
+                                    <span className="block opacity-0 select-none pointer-events-none" aria-hidden="true">
+                                        {autoSummaryText}
+                                    </span>
+                                    <span className="absolute inset-0 block">
+                                        <span>{displayedAutoSummary}</span>
+                                        {typedLength < autoSummaryText.length && (
+                                            <span className="inline-block w-1.5 h-3.5 align-middle ml-1 bg-zinc-400 dark:bg-zinc-500 animate-pulse rounded-sm" />
+                                        )}
+                                    </span>
+                                </span>
+                            </button>
                         )}
                     </div>
 
@@ -1026,6 +1139,14 @@ export default function HomeHub({
                     report={secretaryReport}
                     onNavigate={(view) => setView(view)}
                     onClose={() => setSecretaryReport(null)}
+                />
+            )}
+
+            {questionsList && (
+                <HomeQuestionsModal
+                    questions={questionsList}
+                    onNavigate={(view) => setView(view)}
+                    onClose={() => setQuestionsList(null)}
                 />
             )}
         </div>

@@ -172,11 +172,11 @@ export default function HomeCustomizeModal({
     return (
         <div
             onClick={onClose}
-            className="fixed inset-0 z-[130] bg-black/60 backdrop-blur-md flex items-center justify-center p-4"
+            className="fixed inset-0 z-[130] bg-black/65 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5"
         >
             <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-2xl max-h-[85vh] rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden text-zinc-900 dark:text-zinc-100"
+                className="w-full max-w-4xl h-[88vh] max-h-[880px] rounded-2xl sm:rounded-3xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden text-zinc-900 dark:text-zinc-100"
             >
                 <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
@@ -356,21 +356,32 @@ export default function HomeCustomizeModal({
                                 </div>
                             </div>
 
-                            {/* Bilan sur l'accueil */}
-                            <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/70 cursor-pointer">
-                                <span className="text-xs font-bold text-zinc-900 dark:text-white">
-                                    Bilan
-                                </span>
-                                <div className="relative inline-flex items-center shrink-0">
-                                    <input
-                                        type="checkbox"
-                                        checked={homeConfig.secretaryEnabled}
-                                        onChange={(e) => onSavePatch({ secretaryEnabled: e.target.checked })}
-                                        className="sr-only peer"
-                                    />
-                                    <div className="w-10 h-5 bg-zinc-300 dark:bg-zinc-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500" />
-                                </div>
-                            </label>
+                            {/* Options d'accueil : Bilan, Résumé animé & Questions */}
+                            <div className="space-y-2">
+                                {[
+                                    { key: 'secretaryEnabled', label: 'Bilan', checked: homeConfig.secretaryEnabled },
+                                    { key: 'autoSummaryEnabled', label: 'Résumé animé à l’ouverture', checked: homeConfig.autoSummaryEnabled },
+                                    { key: 'questionsEnabled', label: 'Questions rapides', checked: homeConfig.questionsEnabled },
+                                ].map((opt) => (
+                                    <label
+                                        key={opt.key}
+                                        className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/70 cursor-pointer"
+                                    >
+                                        <span className="text-xs font-bold text-zinc-900 dark:text-white">
+                                            {opt.label}
+                                        </span>
+                                        <div className="relative inline-flex items-center shrink-0">
+                                            <input
+                                                type="checkbox"
+                                                checked={opt.checked}
+                                                onChange={(e) => onSavePatch({ [opt.key]: e.target.checked })}
+                                                className="sr-only peer"
+                                            />
+                                            <div className="w-10 h-5 bg-zinc-300 dark:bg-zinc-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500" />
+                                        </div>
+                                    </label>
+                                ))}
+                            </div>
 
                             {/* Ambiance visuelle */}
                             <div className="space-y-2.5">

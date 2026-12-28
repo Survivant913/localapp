@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { 
   Settings, Moon, Sun, Upload, 
   RefreshCw, CheckCircle2, Building2, Image as ImageIcon, Trash2,
-  Palette, LayoutDashboard
+  Palette, LayoutDashboard, ShieldCheck
 } from 'lucide-react';
 import BudgetSettingsSection from './components/budget/BudgetSettingsSection';
 import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
@@ -15,6 +15,12 @@ import {
   normalizeTelegramSettings,
   mergeTelegramIntoSettings,
 } from './utils/telegramConfig';
+import {
+  LAST_ACTIVITY_STORAGE_KEY,
+  SESSION_IDLE_OPTIONS,
+  normalizeSessionSecuritySettings,
+  syncSessionStoragePreference,
+} from './utils/sessionSecurity';
 
 export default function DataSettings({ data, loadExternalData, toggleTheme, darkMode }) {
     // --- ETATS LOCAUX ---
@@ -25,6 +31,10 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     const [grayShade, setGrayShade] = useState(data.settings?.grayShade || 'slate');
     const [startupView, setStartupView] = useState(data.settings?.startup_view === 'dashboard' ? 'dashboard' : 'home');
     const [homeSecretaryEnabled, setHomeSecretaryEnabled] = useState(data.settings?.home_secretary_enabled ?? true);
+    const [homeAutoSummaryEnabled, setHomeAutoSummaryEnabled] = useState(data.settings?.home_auto_summary_enabled ?? true);
+    const [homeQuestionsEnabled, setHomeQuestionsEnabled] = useState(data.settings?.home_questions_enabled ?? true);
+    const [sessionExpireOnClose, setSessionExpireOnClose] = useState(() => normalizeSessionSecuritySettings(data.settings).expireOnClose);
+    const [sessionIdleMinutes, setSessionIdleMinutes] = useState(() => normalizeSessionSecuritySettings(data.settings).idleMinutes);
 
     // VISIBILITÉ SIDEBAR
     const [showClients, setShowClients] = useState(data.settings?.showClients ?? false);
@@ -78,6 +88,11 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             setGrayShade(data.settings.grayShade || 'slate');
             setStartupView(data.settings.startup_view === 'dashboard' ? 'dashboard' : 'home');
             setHomeSecretaryEnabled(data.settings.home_secretary_enabled ?? true);
+            setHomeAutoSummaryEnabled(data.settings.home_auto_summary_enabled ?? true);
+            setHomeQuestionsEnabled(data.settings.home_questions_enabled ?? true);
+            const sec = normalizeSessionSecuritySettings(data.settings);
+            setSessionExpireOnClose(sec.expireOnClose);
+            setSessionIdleMinutes(sec.idleMinutes);
             setShowClients(data.settings.showClients ?? false);
             setShowGoals(data.settings.showGoals ?? false);
             setShowProjects(data.settings.showProjects ?? false);
@@ -164,6 +179,10 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             grayShade,
             startup_view: startupView,
             home_secretary_enabled: homeSecretaryEnabled,
+            home_auto_summary_enabled: homeAutoSummaryEnabled,
+            home_questions_enabled: homeQuestionsEnabled,
+            session_expire_on_close: Boolean(sessionExpireOnClose),
+            session_idle_minutes: Number(sessionIdleMinutes) || 0,
             showClients,
             showGoals,
             showProjects,
@@ -234,6 +253,11 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             }
             : null;
         
+        syncSessionStoragePreference(Boolean(sessionExpireOnClose));
+        if ((Number(sessionIdleMinutes) || 0) > 0) {
+            try { localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(Date.now())); } catch {}
+        }
+
         loadExternalData(newSettings, dbReq); 
         setIsSaved(true);
         setTimeout(() => setIsSaved(false), 2000);
@@ -316,14 +340,74 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
 
                     <hr className="border-zinc-200 dark:border-zinc-800"/>
 
-                    {/* Bilan sur l'accueil */}
-                    <label className="flex items-center justify-between gap-4 cursor-pointer">
-                        <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Bilan (Menu d’accueil)</h4>
-                        <div className="relative inline-flex items-center shrink-0">
-                            <input type="checkbox" checked={homeSecretaryEnabled} onChange={(e) => setHomeSecretaryEnabled(e.target.checked)} className="sr-only peer" />
-                            <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+                    {/* Options Menu d'accueil */}
+                    <div className="space-y-4">
+                        <label className="flex items-center justify-between gap-4 cursor-pointer">
+                            <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Bilan (Menu d’accueil)</h4>
+                            <div className="relative inline-flex items-center shrink-0">
+                                <input type="checkbox" checked={homeSecretaryEnabled} onChange={(e) => setHomeSecretaryEnabled(e.target.checked)} className="sr-only peer" />
+                                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+                            </div>
+                        </label>
+                        <label className="flex items-center justify-between gap-4 cursor-pointer">
+                            <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Résumé animé à l’ouverture</h4>
+                            <div className="relative inline-flex items-center shrink-0">
+                                <input type="checkbox" checked={homeAutoSummaryEnabled} onChange={(e) => setHomeAutoSummaryEnabled(e.target.checked)} className="sr-only peer" />
+                                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+                            </div>
+                        </label>
+                        <label className="flex items-center justify-between gap-4 cursor-pointer">
+                            <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Questions rapides (Menu d’accueil)</h4>
+                            <div className="relative inline-flex items-center shrink-0">
+                                <input type="checkbox" checked={homeQuestionsEnabled} onChange={(e) => setHomeQuestionsEnabled(e.target.checked)} className="sr-only peer" />
+                                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+                            </div>
+                        </label>
+                    </div>
+
+                    <hr className="border-zinc-200 dark:border-zinc-800"/>
+
+                    {/* Sécurité & Déconnexion automatique */}
+                    <div className="space-y-4">
+                        <div className="flex items-center gap-2">
+                            <ShieldCheck size={16} className="text-zinc-500 dark:text-zinc-400" />
+                            <h4 className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">Sécurité &amp; Session</h4>
                         </div>
-                    </label>
+
+                        <label className="flex items-center justify-between gap-4 cursor-pointer">
+                            <div>
+                                <p className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Déconnexion à la fermeture du navigateur</p>
+                                <p className="text-xs text-zinc-500">Si activé, vous devrez vous reconnecter après avoir fermé le navigateur ou l’onglet.</p>
+                            </div>
+                            <div className="relative inline-flex items-center shrink-0">
+                                <input type="checkbox" checked={sessionExpireOnClose} onChange={(e) => setSessionExpireOnClose(e.target.checked)} className="sr-only peer" />
+                                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+                            </div>
+                        </label>
+
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <div>
+                                <p className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Déconnexion automatique après inactivité</p>
+                                <p className="text-xs text-zinc-500">Déconnecte la session si aucune action (souris, clavier, défilement) n’est détectée.</p>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-1 rounded-xl">
+                                {SESSION_IDLE_OPTIONS.map((opt) => (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        onClick={() => setSessionIdleMinutes(opt.value)}
+                                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                            Number(sessionIdleMinutes) === opt.value
+                                                ? 'bg-white dark:bg-zinc-800 shadow text-zinc-900 dark:text-white'
+                                                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
 
                     <hr className="border-zinc-200 dark:border-zinc-800"/>
 

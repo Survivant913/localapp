@@ -12,6 +12,13 @@ import {
   resolveProjectFundingState
 } from './utils/projectHelpers';
 import { buildCleanTodoState, hasTodoAccess } from './utils/todoAccess';
+import {
+  evaluateIdleState,
+  LAST_ACTIVITY_STORAGE_KEY,
+  normalizeSessionSecuritySettings,
+  performSafeLogout,
+  syncSessionStoragePreference,
+} from './utils/sessionSecurity';
 import Login from './Login';
 import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
@@ -36,7 +43,7 @@ import PlanningManager from './PlanningManager';
 import HabitTracker from './HabitTracker'; 
 import ChatManager from './ChatManager'; 
 import WhiteboardManager from './WhiteboardManager';
-import { Loader2, Lock, Bell, X } from 'lucide-react';
+import { Loader2, Lock, Bell, Clock, X } from 'lucide-react';
 
 const hasInvitedEmail = (invitedStr, targetEmail) => {
   if (!invitedStr || !targetEmail) return false;
@@ -208,6 +215,20 @@ export default function App() {
  const [unsavedChanges, setUnsavedChanges] = useState(false);
  const [isSaving, setIsSaving] = useState(false);
  const recentUpdatesRef = useRef({});
+ const [idleWarningSeconds, setIdleWarningSeconds] = useState(null);
+ const lastActivityAtRef = useRef(Date.now());
+ const lastActivityWriteRef = useRef(0);
+ const wasAuthenticatedRef = useRef(false);
+ const idleLoggingOutRef = useRef(false);
+ const sessionSecurity = normalizeSessionSecuritySettings(data?.settings);
+
+ const resetIdleActivity = () => {
+   const nowMs = Date.now();
+   lastActivityAtRef.current = nowMs;
+   lastActivityWriteRef.current = nowMs;
+   setIdleWarningSeconds((prev) => (prev !== null ? null : prev));
+   try { localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowMs)); } catch {}
+ };
 
  // --- NOUVEAU BLOC : CALCUL INITIAL DES MESSAGES NON LUS ---
  useEffect(() => {
@@ -1245,16 +1266,103 @@ export default function App() {
  }, [data.settings?.theme]);
 
  useEffect(() => {
-   supabase.auth.getSession().then(({ data: { session } }) => {
-     setSession(session);
-     if (session) initDataLoad(session.user.id); else setLoading(false);
+   supabase.auth.getSession().then(({ data: { session: initialSess } }) => {
+     if (initialSess) wasAuthenticatedRef.current = true;
+     setSession(initialSess);
+     if (initialSess) initDataLoad(initialSess.user.id); else setLoading(false);
    });
-   const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-     setSession(session);
-     if (session && !isLoaded.current) initDataLoad(session.user.id); else if (!session) setLoading(false);
+   const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSess) => {
+     if (nextSess) {
+       if (event === 'SIGNED_IN' && !wasAuthenticatedRef.current) {
+         const nowMs = Date.now();
+         lastActivityAtRef.current = nowMs;
+         lastActivityWriteRef.current = nowMs;
+         try { localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowMs)); } catch {}
+       }
+       wasAuthenticatedRef.current = true;
+     } else {
+       wasAuthenticatedRef.current = false;
+     }
+     setSession(nextSess);
+     if (nextSess && !isLoaded.current) initDataLoad(nextSess.user.id); else if (!nextSess) setLoading(false);
    });
    return () => subscription.unsubscribe();
  }, []);
+
+ // Synchronise le mode de stockage de session (fermeture navigateur) dès chargement des réglages
+ useEffect(() => {
+   if (!session || !loadSuccess.current) return;
+   syncSessionStoragePreference(sessionSecurity.expireOnClose);
+ }, [session, sessionSecurity.expireOnClose]);
+
+ // Surveillance d'inactivité & déconnexion automatique (souris, clavier, tactile, veille/retour sur onglet)
+ useEffect(() => {
+   const idleMins = sessionSecurity.idleMinutes;
+   if (!session || !loadSuccess.current || idleMins <= 0) {
+     setIdleWarningSeconds(null);
+     return undefined;
+   }
+
+   try {
+     const rawTs = Number(localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY));
+     if (Number.isFinite(rawTs) && rawTs > 0 && rawTs <= Date.now()) {
+       lastActivityAtRef.current = rawTs;
+     } else {
+       const nowMs = Date.now();
+       lastActivityAtRef.current = nowMs;
+       localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowMs));
+     }
+   } catch {}
+
+   const checkIdle = () => {
+     if (idleLoggingOutRef.current) return;
+     const res = evaluateIdleState({
+       nowMs: Date.now(),
+       lastActivityMs: lastActivityAtRef.current,
+       idleMinutes: idleMins,
+     });
+     if (res.expired) {
+       idleLoggingOutRef.current = true;
+       setIdleWarningSeconds(null);
+       performSafeLogout(supabase);
+     } else if (res.warningActive) {
+       setIdleWarningSeconds(res.remainingSeconds);
+     } else {
+       setIdleWarningSeconds((prev) => (prev !== null ? null : prev));
+     }
+   };
+
+   const handleActivity = () => {
+     if (idleLoggingOutRef.current) return;
+     const nowMs = Date.now();
+     lastActivityAtRef.current = nowMs;
+     setIdleWarningSeconds((prev) => (prev !== null ? null : prev));
+     if (nowMs - lastActivityWriteRef.current >= 3000) {
+       lastActivityWriteRef.current = nowMs;
+       try { localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowMs)); } catch {}
+     }
+   };
+
+   const handleVisibilityOrFocus = () => {
+     if (document.visibilityState === 'visible') {
+       checkIdle();
+     }
+   };
+
+   checkIdle();
+   const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'pointerdown'];
+   events.forEach((evt) => window.addEventListener(evt, handleActivity, { passive: true }));
+   document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+   window.addEventListener('focus', checkIdle);
+   const interval = setInterval(checkIdle, 1000);
+
+   return () => {
+     events.forEach((evt) => window.removeEventListener(evt, handleActivity));
+     document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+     window.removeEventListener('focus', checkIdle);
+     clearInterval(interval);
+   };
+ }, [session, sessionSecurity.idleMinutes]);
 
  // --- CHARGEMENT INITIAL (MOTEUR DE RATTRAPAGE ET +6H INTACTE) ---
  const initDataLoad = async (userId) => {
@@ -2174,6 +2282,23 @@ export default function App() {
          onClose={() => { setIsSearchOpen(false); setSearchSeed(''); }} 
          onToggle={() => { setSearchSeed(''); setIsSearchOpen(prev => !prev); }} 
      />
+
+     {idleWarningSeconds !== null && (
+       <div className="fixed bottom-5 right-5 z-[140] px-4 py-3 rounded-2xl bg-zinc-950/95 text-white border border-zinc-800 shadow-2xl backdrop-blur-xl flex items-center gap-3 animate-in slide-in-from-bottom-2 fade-in">
+         <Clock size={16} className="text-amber-400 shrink-0" />
+         <div className="text-xs leading-snug">
+           <span className="font-semibold block">Inactivité détectée</span>
+           <span className="text-zinc-400 font-mono tabular-nums">Déconnexion dans {idleWarningSeconds}s</span>
+         </div>
+         <button
+           type="button"
+           onClick={resetIdleActivity}
+           className="px-3 py-1.5 rounded-xl bg-white text-[#09090b] text-xs font-bold hover:bg-zinc-200 transition-colors shrink-0"
+         >
+           Rester connecté
+         </button>
+       </div>
+     )}
    </div>
  );
 }

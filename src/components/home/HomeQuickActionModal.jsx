@@ -282,7 +282,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
             <form
                 onSubmit={handleSubmit}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-4 text-zinc-900 dark:text-zinc-100"
+                className="w-full max-w-lg rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl p-6 space-y-4 text-zinc-900 dark:text-zinc-100"
             >
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">

@@ -67,6 +67,8 @@ export function normalizeHomeSettings(rawSettings = {}) {
 
     const startupView = src.startup_view === 'dashboard' ? 'dashboard' : 'home';
     const secretaryEnabled = src.home_secretary_enabled !== false;
+    const autoSummaryEnabled = src.home_auto_summary_enabled !== false;
+    const questionsEnabled = src.home_questions_enabled !== false;
 
     return {
         homeTheme: {
@@ -82,6 +84,8 @@ export function normalizeHomeSettings(rawSettings = {}) {
         moduleOrder,
         startupView,
         secretaryEnabled,
+        autoSummaryEnabled,
+        questionsEnabled,
     };
 }
 
@@ -95,6 +99,8 @@ export function mergeHomeSettings(baseSettings = {}, patch = {}) {
         ...(patch.moduleOrder !== undefined ? { home_module_order: patch.moduleOrder } : {}),
         ...(patch.startupView !== undefined ? { startup_view: patch.startupView } : {}),
         ...(patch.secretaryEnabled !== undefined ? { home_secretary_enabled: Boolean(patch.secretaryEnabled) } : {}),
+        ...(patch.autoSummaryEnabled !== undefined ? { home_auto_summary_enabled: Boolean(patch.autoSummaryEnabled) } : {}),
+        ...(patch.questionsEnabled !== undefined ? { home_questions_enabled: Boolean(patch.questionsEnabled) } : {}),
     };
     const norm = normalizeHomeSettings(nextRaw);
     return {
@@ -105,6 +111,8 @@ export function mergeHomeSettings(baseSettings = {}, patch = {}) {
         home_module_order: norm.moduleOrder,
         startup_view: norm.startupView,
         home_secretary_enabled: norm.secretaryEnabled,
+        home_auto_summary_enabled: norm.autoSummaryEnabled,
+        home_questions_enabled: norm.questionsEnabled,
     };
 }
 
