@@ -413,6 +413,12 @@ export default function WhiteboardCanvas({
     }, []);
 
     const centeredOnceRef = useRef(false);
+    const boardBgFallbackRef = useRef(board?.bg_style || board?.data?.bgStyle || 'dots');
+
+    useEffect(() => {
+        boardBgFallbackRef.current = board?.bg_style || board?.data?.bgStyle || 'dots';
+    }, [board?.bg_style, board?.data?.bgStyle]);
+
     useEffect(() => {
         if (centeredOnceRef.current) return;
         const el = containerRef.current;
@@ -451,7 +457,7 @@ export default function WhiteboardCanvas({
                 });
             }
         }
-    }, [board?.id, board?.data]);
+    }, [board?.id]);
 
     // --- SAUVEGARDE VERS SUPABASE ---
     const flushSaveToDb = useCallback(async () => {
@@ -506,7 +512,7 @@ export default function WhiteboardCanvas({
 
         setElements(readElementsFromYDoc(ydoc, curPortalId));
         const nextBg = levelMeta.get('bgStyle');
-        setBgStyle(nextBg || (curPortalId ? 'dots' : (board?.bg_style || board?.data?.bgStyle || 'dots')));
+        setBgStyle(nextBg || (curPortalId ? 'dots' : (boardBgFallbackRef.current || 'dots')));
 
         const nextTimer = rootMeta.get('timer');
         if (nextTimer && typeof nextTimer === 'object') setTimerMeta(nextTimer);
@@ -534,7 +540,7 @@ export default function WhiteboardCanvas({
         if (splitPortalRef.current?.portalId) {
             setSplitElements(readElementsFromYDoc(ydoc, splitPortalRef.current.portalId));
         }
-    }, [board?.bg_style, board?.data?.bgStyle]);
+    }, []);
 
     const syncFromYDocRef = useRef(syncFromYDoc);
     syncFromYDocRef.current = syncFromYDoc;
@@ -664,7 +670,7 @@ export default function WhiteboardCanvas({
         setConfirmRestoreId(null);
         setFocusedElementId(null);
         setPresentingIndex(null);
-        syncFromYDoc();
+        syncFromYDocRef.current();
 
         if (providerRef.current) {
             providerRef.current.awareness.setLocalStateField('portalId', activePortalId || null);
@@ -715,7 +721,7 @@ export default function WhiteboardCanvas({
             undoManager.destroy();
             if (undoManagerRef.current === undoManager) undoManagerRef.current = null;
         };
-    }, [activePortalId, board.id, syncFromYDoc]);
+    }, [activePortalId, board.id]);
 
     useEffect(() => {
         if (!ydocRef.current || !splitPortal?.portalId) {

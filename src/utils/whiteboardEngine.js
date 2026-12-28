@@ -653,11 +653,17 @@ export const makeDefaultElement = (type, partial = {}) => {
                     text: b.kind === 'divider' ? '' : String(b.text ?? ''),
                     ...(b.kind === 'todo' ? { done: Boolean(b.done) } : {}),
                 }))
-            : [
-                { id: createElementId('blk'), kind: 'h1', text: 'Objectif & Contexte' },
-                { id: createElementId('blk'), kind: 'p', text: 'Rédigez une note détaillée, des spécifications ou un plan d’action...' },
-                { id: createElementId('blk'), kind: 'bullet', text: 'Point clé à retenir' },
-            ];
+            : null;
+        const defaultHtml =
+            '<h1>Objectif &amp; Contexte</h1>' +
+            '<p>Rédigez une note détaillée, des spécifications ou un plan d’action...</p>' +
+            '<ul><li><p>Point clé à retenir</p></li></ul>';
+        const contentHtml = typeof partial.contentHtml === 'string' && partial.contentHtml.trim()
+            ? partial.contentHtml
+            : (blocks ? docBlocksToHtml(blocks) : defaultHtml);
+        const contentText = typeof partial.contentText === 'string'
+            ? partial.contentText
+            : stripHtmlToText(contentHtml);
         return {
             id,
             type: 'doc',
@@ -666,7 +672,9 @@ export const makeDefaultElement = (type, partial = {}) => {
             width: Math.max(300, Number(partial.width ?? 420)),
             height: Math.max(220, Number(partial.height ?? 340)),
             title: String(partial.title ?? 'Carte Document'),
-            blocks,
+            contentHtml,
+            contentText,
+            ...(blocks ? { blocks } : {}),
             color: partial.color || 'zinc',
             locked: Boolean(partial.locked),
             zIndex,
@@ -971,9 +979,13 @@ const collectSearchableFromList = (list = [], parts = []) => {
                 });
             }
         }
-        if (el.type === 'doc' && Array.isArray(el.blocks)) {
-            for (const blk of el.blocks) {
-                if (blk?.text) parts.push(blk.text);
+        if (el.type === 'doc') {
+            const plain = el.contentText || stripHtmlToText(el.contentHtml || '');
+            if (plain) parts.push(plain);
+            if (Array.isArray(el.blocks)) {
+                for (const blk of el.blocks) {
+                    if (blk?.text) parts.push(blk.text);
+                }
             }
         }
         if (el.type === 'matrix') {
@@ -1947,11 +1959,12 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
         if (el.type === 'doc') {
             chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
             chunks.push(`<text x="${x + 14}" y="${y + 28}" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Carte Document').slice(0, 44))}</text>`);
-            const blocks = Array.isArray(el.blocks) ? el.blocks.slice(0, 5) : [];
-            blocks.forEach((b, bIdx) => {
-                const prefix = b.kind === 'bullet' ? '• ' : b.kind === 'todo' ? (b.done ? '[x] ' : '[ ] ') : b.kind === 'quote' ? '❝ ' : '';
-                const line = b.kind === 'divider' ? '──────────' : `${prefix}${b.text || ''}`;
-                chunks.push(`<text x="${x + 14}" y="${y + 52 + bIdx * 18}" font-family="sans-serif" font-size="11" fill="${b.kind === 'h1' || b.kind === 'h2' ? c.swatch : inkHex}">${escapeXml(line.slice(0, 58))}</text>`);
+            const docPlain = el.contentText || stripHtmlToText(el.contentHtml || '');
+            const lines = docPlain
+                ? docPlain.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 5)
+                : (Array.isArray(el.blocks) ? el.blocks.slice(0, 5).map((b) => (b.kind === 'divider' ? '──────────' : String(b.text || ''))) : []);
+            lines.forEach((line, bIdx) => {
+                chunks.push(`<text x="${x + 14}" y="${y + 52 + bIdx * 18}" font-family="sans-serif" font-size="11" fill="${bIdx === 0 ? c.swatch : inkHex}">${escapeXml(line.slice(0, 58))}</text>`);
             });
             continue;
         }
@@ -2179,6 +2192,43 @@ export const computeTopVotedElements = (elements = [], limit = 3) => {
     }
     scored.sort((a, b) => b.total - a.total || a.title.localeCompare(b.title));
     return scored.slice(0, Math.max(1, limit)).map((item, idx) => ({ ...item, rank: idx + 1 }));
+};
+
+export const stripHtmlToText = (html = '') =>
+    String(html || '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|h1|h2|h3|li|blockquote|div)>/gi, '\n')
+        .replace(/<hr\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+const escapeHtml = (str = '') =>
+    String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+export const docBlocksToHtml = (blocks = []) => {
+    if (!Array.isArray(blocks) || blocks.length === 0) return '<p></p>';
+    return blocks.map((b) => {
+        if (!b || b.kind === 'divider') return '<hr />';
+        const txt = escapeHtml(b.text || '');
+        if (b.kind === 'h1') return `<h1>${txt}</h1>`;
+        if (b.kind === 'h2') return `<h2>${txt}</h2>`;
+        if (b.kind === 'bullet') return `<ul><li><p>${txt}</p></li></ul>`;
+        if (b.kind === 'todo') return `<ul><li><p>${b.done ? '☑ ' : '☐ '}${txt}</p></li></ul>`;
+        if (b.kind === 'quote') return `<blockquote><p>${txt}</p></blockquote>`;
+        return `<p>${txt}</p>`;
+    }).join('');
 };
 
 export const buildCustomTemplateFromBoard = ({ name = 'Modèle perso', elements = [], bgStyle = 'dots', portals = null }) => {

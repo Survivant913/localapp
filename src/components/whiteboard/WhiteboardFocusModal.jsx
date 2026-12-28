@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { X, Maximize2, Lock } from 'lucide-react';
 import { getWhiteboardColor, WHITEBOARD_COLORS } from '../../utils/whiteboardEngine';
 import WhiteboardDocBlock from './WhiteboardDocBlock';
@@ -27,6 +27,8 @@ export default function WhiteboardFocusModal({
     onUpdateElement,
     onClose,
 }) {
+    const backdropDownRef = useRef(false);
+
     useEffect(() => {
         if (!el) return undefined;
         const onKey = (e) => {
@@ -140,12 +142,20 @@ export default function WhiteboardFocusModal({
         <div
             onPointerDown={(e) => {
                 e.stopPropagation();
-                if (e.target === e.currentTarget) onClose?.();
+                backdropDownRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+                e.stopPropagation();
+                if (backdropDownRef.current && e.target === e.currentTarget) {
+                    onClose?.();
+                }
+                backdropDownRef.current = false;
             }}
             onWheel={(e) => e.stopPropagation()}
             className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 md:p-8 animate-in fade-in duration-150"
         >
             <div
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
                 className="w-full max-w-5xl h-[84vh] bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
             >

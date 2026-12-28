@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X, ArrowUpRight, Plus, Trash2, CheckSquare, StickyNote, Layers } from 'lucide-react';
-import { getWhiteboardColor, makeDefaultElement } from '../../utils/whiteboardEngine';
+import { getWhiteboardColor, makeDefaultElement, stripHtmlToText } from '../../utils/whiteboardEngine';
 
 export default function WhiteboardSplitPanel({
     portal,
@@ -164,7 +164,7 @@ export default function WhiteboardSplitPanel({
 
                                 {item.type === 'doc' && (
                                     <div className="text-[11px] text-zinc-600 dark:text-zinc-400 line-clamp-2">
-                                        {(item.blocks || []).filter((b) => b?.text).map((b) => b.text).slice(0, 2).join(' — ') || `${(item.blocks || []).length} bloc(s)`}
+                                        {item.contentText || stripHtmlToText(item.contentHtml) || (item.blocks || []).filter((b) => b?.text).map((b) => b.text).slice(0, 2).join(' — ') || 'Document'}
                                     </div>
                                 )}
                             </div>

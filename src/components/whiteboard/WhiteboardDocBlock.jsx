@@ -1,30 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useEditor, EditorContent } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
 import {
-    FileText, GripVertical, Trash2, Plus, Heading1, Heading2, Pilcrow,
-    List, CheckSquare, Quote, Minus, Bold
+    FileText, GripVertical, Trash2, Heading1, Heading2, Pilcrow,
+    List, ListOrdered, Quote, Minus, Bold, Italic
 } from 'lucide-react';
-import { createElementId, getWhiteboardColor } from '../../utils/whiteboardEngine';
-
-const BLOCK_KINDS = [
-    { id: 'h1', label: 'H1', icon: Heading1, title: 'Grand titre' },
-    { id: 'h2', label: 'H2', icon: Heading2, title: 'Sous-titre' },
-    { id: 'p', label: 'Texte', icon: Pilcrow, title: 'Paragraphe' },
-    { id: 'bullet', label: 'Liste', icon: List, title: 'Liste à puces' },
-    { id: 'todo', label: 'Tâche', icon: CheckSquare, title: 'Case à cocher' },
-    { id: 'quote', label: 'Citation', icon: Quote, title: 'Bloc citation' },
-];
-
-const renderFormattedInline = (raw) => {
-    const text = String(raw || '');
-    if (!text) return null;
-    const segments = text.split(/(\*\*[^*]+\*\*)/g);
-    return segments.map((seg, i) => {
-        if (seg.startsWith('**') && seg.endsWith('**') && seg.length > 4) {
-            return <strong key={i} className="font-bold text-zinc-950 dark:text-white">{seg.slice(2, -2)}</strong>;
-        }
-        return <span key={i}>{seg}</span>;
-    });
-};
+import { docBlocksToHtml, getWhiteboardColor, stripHtmlToText } from '../../utils/whiteboardEngine';
 
 export default function WhiteboardDocBlock({
     el,
@@ -34,109 +15,144 @@ export default function WhiteboardDocBlock({
     onDeleteElement,
     onSelectElement,
 }) {
-    const [activeBlockId, setActiveBlockId] = useState(null);
-    const inputRefs = useRef(new Map());
-
+    const [, setUiTick] = useState(0);
     const color = getWhiteboardColor(el.color);
     const isLocked = Boolean(el.locked) || !canEdit;
-    const blocks = Array.isArray(el.blocks) && el.blocks.length > 0
-        ? el.blocks
-        : [{ id: createElementId('blk'), kind: 'p', text: '' }];
+
+    const initialHtml = typeof el.contentHtml === 'string'
+        ? el.contentHtml
+        : docBlocksToHtml(el.blocks);
+
+    const lastSentHtmlRef = useRef(initialHtml);
+    const onUpdateRef = useRef(onUpdateElement);
+    useEffect(() => {
+        onUpdateRef.current = onUpdateElement;
+    }, [onUpdateElement]);
 
     const keepSelectNoDrag = (e) => {
         onSelectElement?.(el.id);
         e.stopPropagation();
     };
 
-    const focusBlock = (blockId) => {
-        setActiveBlockId(blockId);
-        requestAnimationFrame(() => {
-            const node = inputRefs.current.get(blockId);
-            if (node && typeof node.focus === 'function') {
-                node.focus();
-            }
-        });
-    };
-
-    const updateBlock = (blockId, patch) => {
-        if (isLocked) return;
-        onUpdateElement(el.id, {
-            blocks: blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b)),
-        });
-    };
-
-    const insertBlockAfter = (afterId, kind = 'p') => {
-        if (isLocked) return;
-        const idx = blocks.findIndex((b) => b.id === afterId);
-        const insertAt = idx >= 0 ? idx + 1 : blocks.length;
-        const nextId = createElementId('blk');
-        const newBlk = kind === 'divider'
-            ? { id: nextId, kind: 'divider', text: '' }
-            : { id: nextId, kind, text: '', ...(kind === 'todo' ? { done: false } : {}) };
-        const copy = [...blocks];
-        copy.splice(insertAt, 0, newBlk);
-        onUpdateElement(el.id, { blocks: copy });
-        if (kind !== 'divider') focusBlock(nextId);
-    };
-
-    const removeBlock = (blockId) => {
-        if (isLocked) return;
-        if (blocks.length <= 1) {
-            updateBlock(blockId, { text: '', kind: 'p' });
-            return;
-        }
-        const idx = blocks.findIndex((b) => b.id === blockId);
-        const prevBlk = idx > 0 ? blocks[idx - 1] : blocks[idx + 1];
-        onUpdateElement(el.id, { blocks: blocks.filter((b) => b.id !== blockId) });
-        if (prevBlk && prevBlk.kind !== 'divider') focusBlock(prevBlk.id);
-    };
-
-    const handleToolbarKind = (kind) => {
-        if (isLocked) return;
-        if (kind === 'divider') {
-            const targetId = activeBlockId || blocks[blocks.length - 1]?.id;
-            insertBlockAfter(targetId, 'divider');
-            return;
-        }
-        const target = blocks.find((b) => b.id === activeBlockId);
-        if (target && target.kind !== 'divider') {
-            updateBlock(target.id, {
-                kind,
-                ...(kind === 'todo' ? { done: Boolean(target.done) } : {}),
+    const editor = useEditor({
+        extensions: [
+            StarterKit.configure({
+                heading: { levels: [1, 2, 3] },
+            }),
+        ],
+        content: initialHtml,
+        editable: !isLocked,
+        editorProps: {
+            attributes: {
+                class: `prose dark:prose-invert max-w-none focus:outline-none ${
+                    isFocusMode ? 'text-sm sm:text-base leading-relaxed [&_h1]:text-xl [&_h2]:text-base' : 'text-xs leading-snug [&_h1]:text-sm [&_h2]:text-xs'
+                } [&_*]:my-1 [&_h1]:font-bold [&_h2]:font-bold [&_strong]:font-bold [&_strong]:text-zinc-950 dark:[&_strong]:text-white [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-400 [&_blockquote]:pl-3 [&_blockquote]:italic [&_hr]:my-2`,
+            },
+        },
+        onUpdate: ({ editor: ed }) => {
+            const html = ed.getHTML();
+            if (html === lastSentHtmlRef.current) return;
+            lastSentHtmlRef.current = html;
+            onUpdateRef.current?.(el.id, {
+                contentHtml: html,
+                contentText: ed.getText(),
             });
-            focusBlock(target.id);
-        } else {
-            insertBlockAfter(blocks[blocks.length - 1]?.id, kind);
-        }
-    };
+        },
+        onSelectionUpdate: () => setUiTick((t) => (t + 1) % 10000),
+        onTransaction: () => setUiTick((t) => (t + 1) % 10000),
+    }, [el.id, isFocusMode]);
 
-    const handleWrapBold = () => {
-        if (isLocked) return;
-        const targetId = activeBlockId || blocks.find((b) => b.kind !== 'divider')?.id;
-        if (!targetId) return;
-        const blk = blocks.find((b) => b.id === targetId);
-        if (!blk || blk.kind === 'divider') return;
-        const input = inputRefs.current.get(targetId);
-        const curText = String(blk.text || '');
-        if (input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
-            const start = input.selectionStart;
-            const end = input.selectionEnd;
-            if (end > start) {
-                const selected = curText.slice(start, end);
-                const updated = `${curText.slice(0, start)}**${selected}**${curText.slice(end)}`;
-                updateBlock(targetId, { text: updated });
-                return;
-            }
-        }
-        updateBlock(targetId, { text: curText ? `${curText} **gras**` : '**gras**' });
-    };
+    useEffect(() => {
+        if (!editor) return;
+        editor.setEditable(!isLocked);
+    }, [editor, isLocked]);
 
-    const wordCount = blocks
-        .map((b) => String(b.text || '').trim())
-        .filter(Boolean)
-        .join(' ')
-        .split(/\s+/)
-        .filter(Boolean).length;
+    // Synchroniser les mises à jour externes (Focus <-> Toile, Ctrl+Z, collaborateurs) sans casser le curseur
+    useEffect(() => {
+        if (!editor) return;
+        const incoming = typeof el.contentHtml === 'string'
+            ? el.contentHtml
+            : docBlocksToHtml(el.blocks);
+        if (!editor.isFocused && incoming !== editor.getHTML()) {
+            lastSentHtmlRef.current = incoming;
+            editor.commands.setContent(incoming, false);
+        }
+    }, [editor, el.contentHtml, el.blocks]);
+
+    const plainText = editor
+        ? editor.getText()
+        : (el.contentText || stripHtmlToText(initialHtml));
+    const wordCount = plainText.trim()
+        ? plainText.trim().split(/\s+/).filter(Boolean).length
+        : 0;
+
+    const toolbarBtns = editor ? [
+        {
+            id: 'bold',
+            label: 'Gras (Ctrl+B)',
+            icon: Bold,
+            active: editor.isActive('bold'),
+            run: () => editor.chain().focus().toggleBold().run(),
+        },
+        {
+            id: 'italic',
+            label: 'Italique (Ctrl+I)',
+            icon: Italic,
+            active: editor.isActive('italic'),
+            run: () => editor.chain().focus().toggleItalic().run(),
+        },
+        { sep: true },
+        {
+            id: 'h1',
+            label: 'Grand titre',
+            icon: Heading1,
+            active: editor.isActive('heading', { level: 1 }),
+            run: () => editor.chain().focus().toggleHeading({ level: 1 }).run(),
+        },
+        {
+            id: 'h2',
+            label: 'Sous-titre',
+            icon: Heading2,
+            active: editor.isActive('heading', { level: 2 }),
+            run: () => editor.chain().focus().toggleHeading({ level: 2 }).run(),
+        },
+        {
+            id: 'p',
+            label: 'Texte normal',
+            icon: Pilcrow,
+            active: !editor.isActive('heading') && !editor.isActive('blockquote'),
+            run: () => editor.chain().focus().setParagraph().run(),
+        },
+        { sep: true },
+        {
+            id: 'bullet',
+            label: 'Liste à puces',
+            icon: List,
+            active: editor.isActive('bulletList'),
+            run: () => editor.chain().focus().toggleBulletList().run(),
+        },
+        {
+            id: 'ordered',
+            label: 'Liste numérotée',
+            icon: ListOrdered,
+            active: editor.isActive('orderedList'),
+            run: () => editor.chain().focus().toggleOrderedList().run(),
+        },
+        {
+            id: 'quote',
+            label: 'Citation',
+            icon: Quote,
+            active: editor.isActive('blockquote'),
+            run: () => editor.chain().focus().toggleBlockquote().run(),
+        },
+        {
+            id: 'hr',
+            label: 'Séparateur',
+            icon: Minus,
+            active: false,
+            run: () => editor.chain().focus().setHorizontalRule().run(),
+        },
+    ] : [];
 
     return (
         <div className={`w-full h-full rounded-xl border-2 ${color.cardBorder} bg-white dark:bg-[#141417] shadow-md flex flex-col overflow-hidden select-none`}>
@@ -165,7 +181,7 @@ export default function WhiteboardDocBlock({
 
                 <div className="flex items-center gap-1.5 shrink-0" onPointerDown={keepSelectNoDrag}>
                     <span className="text-[10px] font-mono text-zinc-400 hidden sm:inline">
-                        {wordCount} mots
+                        {wordCount} mot{wordCount > 1 ? 's' : ''}
                     </span>
                     {!isLocked && onDeleteElement && !isFocusMode && (
                         <button
@@ -180,200 +196,65 @@ export default function WhiteboardDocBlock({
                 </div>
             </div>
 
-            {/* BARRE FORMATAGE RICHE */}
-            {!isLocked && (
+            {/* BARRE FORMATAGE RICHE WYSIWYG */}
+            {!isLocked && editor && (
                 <div
                     onPointerDown={keepSelectNoDrag}
                     className="px-2.5 py-1.5 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-[#09090b]/50 flex flex-wrap items-center gap-1 shrink-0"
                 >
-                    {BLOCK_KINDS.map((k) => {
-                        const Ico = k.icon;
-                        const activeKind = blocks.find((b) => b.id === activeBlockId)?.kind === k.id;
+                    {toolbarBtns.map((btn, idx) => {
+                        if (btn.sep) {
+                            return <div key={`sep_${idx}`} className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />;
+                        }
+                        const Ico = btn.icon;
                         return (
                             <button
-                                key={k.id}
+                                key={btn.id}
                                 type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => handleToolbarKind(k.id)}
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold flex items-center gap-1 transition-colors ${
-                                    activeKind
-                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-black'
+                                onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                }}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    btn.run();
+                                }}
+                                className={`p-1 rounded text-[10px] font-mono font-bold transition-colors ${
+                                    btn.active
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-black shadow-sm'
                                         : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
                                 }`}
-                                title={k.title}
+                                title={btn.label}
                             >
-                                <Ico size={11} />
-                                {isFocusMode && <span>{k.label}</span>}
+                                <Ico size={12} />
                             </button>
                         );
                     })}
-                    <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleToolbarKind('divider')}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 flex items-center gap-1"
-                        title="Insérer un séparateur"
-                    >
-                        <Minus size={11} />
-                        {isFocusMode && <span>Ligne</span>}
-                    </button>
-                    <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
-                    <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={handleWrapBold}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 flex items-center gap-1"
-                        title="Mettre en gras (**texte**)"
-                    >
-                        <Bold size={11} />
-                    </button>
                 </div>
             )}
 
-            {/* CONTENU DOCUMENT STRUCTURÉ */}
+            {/* ÉDITEUR WYSIWYG */}
             <div
                 onPointerDown={keepSelectNoDrag}
                 onWheel={(e) => e.stopPropagation()}
-                className={`flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-1.5 select-text ${
-                    isFocusMode ? 'p-6 max-w-3xl w-full mx-auto space-y-2.5' : 'p-3'
+                onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                        editor?.commands?.blur();
+                        return;
+                    }
+                    e.stopPropagation();
+                }}
+                onClick={() => {
+                    if (!isLocked && editor && !editor.isFocused) {
+                        editor.commands.focus();
+                    }
+                }}
+                className={`flex-1 min-h-0 overflow-y-auto custom-scrollbar select-text cursor-text ${
+                    isFocusMode ? 'p-6 max-w-3xl w-full mx-auto' : 'p-3'
                 }`}
             >
-                {blocks.map((blk) => {
-                    if (blk.kind === 'divider') {
-                        return (
-                            <div key={blk.id} className="group/blk py-1.5 flex items-center gap-2">
-                                <div className="flex-1 h-px bg-zinc-200 dark:bg-zinc-800" />
-                                {!isLocked && (
-                                    <button
-                                        type="button"
-                                        onClick={() => removeBlock(blk.id)}
-                                        className="opacity-0 group-hover/blk:opacity-100 p-0.5 text-zinc-400 hover:text-rose-500 transition-opacity"
-                                        title="Supprimer le séparateur"
-                                    >
-                                        <Trash2 size={10} />
-                                    </button>
-                                )}
-                            </div>
-                        );
-                    }
-
-                    const isEditingThis = !isLocked && activeBlockId === blk.id;
-                    const textStyle = blk.kind === 'h1'
-                        ? (isFocusMode ? 'text-xl font-bold tracking-tight text-zinc-950 dark:text-white' : 'text-sm font-bold text-zinc-950 dark:text-white')
-                        : blk.kind === 'h2'
-                            ? (isFocusMode ? 'text-base font-bold text-zinc-900 dark:text-zinc-100 mt-1' : 'text-xs font-bold uppercase tracking-wide text-zinc-800 dark:text-zinc-200')
-                            : blk.kind === 'quote'
-                                ? 'text-xs italic text-zinc-600 dark:text-zinc-300 leading-relaxed'
-                                : blk.kind === 'todo' && blk.done
-                                    ? 'text-xs line-through text-zinc-400 dark:text-zinc-500 leading-relaxed'
-                                    : (isFocusMode ? 'text-sm text-zinc-800 dark:text-zinc-200 leading-relaxed' : 'text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed');
-
-                    return (
-                        <div
-                            key={blk.id}
-                            className={`group/blk flex items-start gap-2 rounded-lg transition-colors ${
-                                blk.kind === 'quote'
-                                    ? 'border-l-2 pl-2.5 py-1 bg-zinc-50/70 dark:bg-[#09090b]/50'
-                                    : 'px-1 py-0.5'
-                            } ${isEditingThis ? 'bg-zinc-50 dark:bg-[#09090b]/60' : ''}`}
-                            style={blk.kind === 'quote' ? { borderLeftColor: color.swatch } : undefined}
-                        >
-                            {blk.kind === 'bullet' && (
-                                <span className="text-sm leading-none pt-1 font-bold shrink-0" style={{ color: color.swatch }}>•</span>
-                            )}
-                            {blk.kind === 'todo' && (
-                                <input
-                                    type="checkbox"
-                                    checked={Boolean(blk.done)}
-                                    disabled={isLocked}
-                                    onChange={() => updateBlock(blk.id, { done: !blk.done })}
-                                    className="mt-1 w-3.5 h-3.5 rounded accent-zinc-900 dark:accent-white shrink-0 cursor-pointer"
-                                />
-                            )}
-
-                            <div className="flex-1 min-w-0">
-                                {isEditingThis ? (
-                                    <textarea
-                                        ref={(node) => {
-                                            if (node) inputRefs.current.set(blk.id, node);
-                                            else inputRefs.current.delete(blk.id);
-                                        }}
-                                        value={blk.text || ''}
-                                        rows={blk.kind === 'p' || blk.kind === 'quote' ? Math.max(1, Math.min(8, Math.ceil((blk.text || '').length / (isFocusMode ? 72 : 44)))) : 1}
-                                        onChange={(e) => updateBlock(blk.id, { text: e.target.value })}
-                                        onBlur={() => setActiveBlockId((cur) => (cur === blk.id ? null : cur))}
-                                        onKeyDown={(e) => {
-                                            e.stopPropagation();
-                                            if (e.key === 'Escape') {
-                                                e.currentTarget.blur();
-                                                setActiveBlockId(null);
-                                            } else if (e.key === 'Enter' && !e.shiftKey) {
-                                                e.preventDefault();
-                                                const nextKind = blk.kind === 'bullet' || blk.kind === 'todo' ? blk.kind : 'p';
-                                                insertBlockAfter(blk.id, nextKind);
-                                            } else if (e.key === 'Backspace' && !blk.text && blocks.length > 1) {
-                                                e.preventDefault();
-                                                removeBlock(blk.id);
-                                            }
-                                        }}
-                                        placeholder={
-                                            blk.kind === 'h1'
-                                                ? 'Titre principal...'
-                                                : blk.kind === 'h2'
-                                                    ? 'Sous-titre...'
-                                                    : blk.kind === 'quote'
-                                                        ? 'Citation ou note...'
-                                                        : 'Écrire ici (Entrée = bloc suivant)...'
-                                        }
-                                        className={`w-full bg-transparent resize-none outline-none ${textStyle}`}
-                                    />
-                                ) : (
-                                    <div
-                                        onClick={() => {
-                                            if (!isLocked) focusBlock(blk.id);
-                                        }}
-                                        className={`min-h-[20px] whitespace-pre-wrap break-words ${textStyle} ${!isLocked ? 'cursor-text' : ''}`}
-                                    >
-                                        {blk.text ? renderFormattedInline(blk.text) : (
-                                            <span className="text-zinc-400 italic font-normal text-[11px]">
-                                                {isLocked ? '' : 'Cliquer pour rédiger...'}
-                                            </span>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-
-                            {!isLocked && blocks.length > 1 && (
-                                <button
-                                    type="button"
-                                    onMouseDown={(e) => e.preventDefault()}
-                                    onClick={() => removeBlock(blk.id)}
-                                    className="opacity-0 group-hover/blk:opacity-100 p-0.5 text-zinc-400 hover:text-rose-500 transition-opacity shrink-0"
-                                    title="Supprimer ce bloc"
-                                >
-                                    <Trash2 size={10} />
-                                </button>
-                            )}
-                        </div>
-                    );
-                })}
+                <EditorContent editor={editor} />
             </div>
-
-            {!isLocked && (
-                <div
-                    onPointerDown={keepSelectNoDrag}
-                    className="px-3 py-1.5 border-t border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-[#09090b]/60 flex items-center justify-between text-[10px] font-mono shrink-0"
-                >
-                    <button
-                        type="button"
-                        onClick={() => insertBlockAfter(blocks[blocks.length - 1]?.id, 'p')}
-                        className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white font-bold flex items-center gap-1"
-                    >
-                        <Plus size={11} /> Ajouter un bloc
-                    </button>
-                    <span className="text-zinc-400">{blocks.length} bloc(s)</span>
-                </div>
-            )}
         </div>
     );
 }
