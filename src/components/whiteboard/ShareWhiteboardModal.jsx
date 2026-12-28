@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { X, Users, Mail, Trash2, Shield, CheckCircle2, Lock, UserPlus, LogOut, Eye, Edit3 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { getRecentCollaboratorEmails } from '../../utils/projectHelpers';
-import { getWhiteboardShares, isValidEmail, normalizeEmail } from '../../utils/whiteboardEngine';
+import { getWhiteboardShares, isValidEmail, normalizeEmail, sendWhiteboardCollabSignal } from '../../utils/whiteboardEngine';
 import { insertNotifications } from '../../utils/notificationRouting';
 
 export default function ShareWhiteboardModal({
@@ -87,17 +87,34 @@ export default function ShareWhiteboardModal({
                 const insertedRow = created?.[0] || payload;
                 onSharesChanged?.('add', insertedRow);
 
-                await insertNotifications(supabase, [{
+                const notifMsg = `${currentUserEmail || 'Un collaborateur'} vous a invité (${payload.role === 'viewer' ? 'Lecteur' : 'Éditeur'}) sur "${board.title}".`;
+                const { error: notifErr } = await insertNotifications(supabase, [{
                     user_email: cleanEmail,
                     title: 'Invitation Tableau Blanc',
-                    message: `${currentUserEmail || 'Un collaborateur'} vous a invité (${payload.role === 'viewer' ? 'Lecteur' : 'Éditeur'}) sur "${board.title}".`,
+                    message: notifMsg,
                     type: 'whiteboard_share',
                     is_read: false,
                     link: `?module=whiteboard&id=${board.id}`,
                 }]);
 
+                await sendWhiteboardCollabSignal(supabase, {
+                    type: 'invited',
+                    boardId: board.id,
+                    boardTitle: board.title || 'Tableau Blanc',
+                    targetEmail: cleanEmail,
+                    senderEmail: currentUserEmail,
+                    role: payload.role,
+                    share: insertedRow,
+                    message: notifMsg,
+                    link: `?module=whiteboard&id=${board.id}`,
+                });
+
                 setEmail('');
-                setSuccess(`${cleanEmail} ajouté (${payload.role === 'viewer' ? 'Lecteur' : 'Éditeur'}).`);
+                if (notifErr) {
+                    setSuccess(`${cleanEmail} ajouté (${payload.role === 'viewer' ? 'Lecteur' : 'Éditeur'}), alerte directe envoyée (vérifiez RLS notifications : ${notifErr.message}).`);
+                } else {
+                    setSuccess(`${cleanEmail} ajouté (${payload.role === 'viewer' ? 'Lecteur' : 'Éditeur'}).`);
+                }
             }
         } catch (err) {
             console.error('Erreur invitation whiteboard:', err);
@@ -122,6 +139,12 @@ export default function ShareWhiteboardModal({
             const updated = { ...share, role: nextRole };
             onSharesChanged?.('update', updated);
             onBroadcastControl?.({ boardId: board.id, type: 'role_changed', userEmail: share.user_email, role: nextRole });
+            sendWhiteboardCollabSignal(supabase, {
+                type: 'role_changed',
+                boardId: board.id,
+                targetEmail: share.user_email,
+                role: nextRole,
+            });
         } catch (err) {
             setError(err.message || 'Impossible de modifier le rôle.');
         } finally {
@@ -143,6 +166,11 @@ export default function ShareWhiteboardModal({
 
             onSharesChanged?.('remove', share);
             onBroadcastControl?.({ boardId: board.id, type: 'revoked', userEmail: share.user_email });
+            sendWhiteboardCollabSignal(supabase, {
+                type: 'revoked',
+                boardId: board.id,
+                targetEmail: share.user_email,
+            });
             setSuccess(`Accès retiré pour ${share.user_email}.`);
         } catch (err) {
             setError(err.message || 'Impossible de retirer cet accès.');

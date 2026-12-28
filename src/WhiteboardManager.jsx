@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     PenTool, Plus, Search, Users, Trash2, Edit3, Check, X, LogOut,
     Copy, RefreshCw, AlertTriangle, Grid, CircleDot, Square, ArrowRight,
-    Layers, Eye, Upload, BookmarkPlus
+    Layers, Eye, Upload, BookmarkPlus, Shield
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import {
@@ -13,6 +13,7 @@ import {
     getWhiteboardShares,
     normalizeEmail,
     normalizeWhiteboardData,
+    sendWhiteboardCollabSignal,
 } from './utils/whiteboardEngine';
 import ShareWhiteboardModal from './components/whiteboard/ShareWhiteboardModal';
 import WhiteboardCanvas from './components/whiteboard/WhiteboardCanvas';
@@ -44,6 +45,7 @@ RETURNS boolean
 LANGUAGE sql
 SECURITY DEFINER
 STABLE
+SET search_path = public
 AS $$
   SELECT EXISTS (
     SELECT 1
@@ -53,13 +55,23 @@ AS $$
       AND (NOT require_editor OR coalesce(lower(ws.role), 'editor') <> 'viewer')
   );
 $$;
+GRANT EXECUTE ON FUNCTION public.has_whiteboard_share_access(text, boolean) TO authenticated;
 
 ALTER TABLE public.whiteboards ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.whiteboard_shares ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.whiteboards REPLICA IDENTITY FULL;
+ALTER TABLE public.whiteboard_shares REPLICA IDENTITY FULL;
 
 DROP POLICY IF EXISTS "whiteboards_select" ON public.whiteboards;
 CREATE POLICY "whiteboards_select" ON public.whiteboards FOR SELECT
-  USING (user_id = auth.uid() OR public.has_whiteboard_share_access(id, false));
+  USING (
+    user_id = auth.uid()
+    OR EXISTS (
+      SELECT 1 FROM public.whiteboard_shares ws
+      WHERE ws.board_id = whiteboards.id
+        AND lower(trim(ws.user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+    )
+  );
 
 DROP POLICY IF EXISTS "whiteboards_insert" ON public.whiteboards;
 CREATE POLICY "whiteboards_insert" ON public.whiteboards FOR INSERT
@@ -67,7 +79,15 @@ CREATE POLICY "whiteboards_insert" ON public.whiteboards FOR INSERT
 
 DROP POLICY IF EXISTS "whiteboards_update" ON public.whiteboards;
 CREATE POLICY "whiteboards_update" ON public.whiteboards FOR UPDATE
-  USING (user_id = auth.uid() OR public.has_whiteboard_share_access(id, true));
+  USING (
+    user_id = auth.uid()
+    OR EXISTS (
+      SELECT 1 FROM public.whiteboard_shares ws
+      WHERE ws.board_id = whiteboards.id
+        AND lower(trim(ws.user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+        AND coalesce(lower(ws.role), 'editor') <> 'viewer'
+    )
+  );
 
 DROP POLICY IF EXISTS "whiteboards_delete" ON public.whiteboards;
 CREATE POLICY "whiteboards_delete" ON public.whiteboards FOR DELETE
@@ -78,7 +98,6 @@ CREATE POLICY "whiteboard_shares_select" ON public.whiteboard_shares FOR SELECT
   USING (
     owner_id = auth.uid()
     OR lower(trim(user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-    OR public.has_whiteboard_share_access(board_id, false)
   );
 
 DROP POLICY IF EXISTS "whiteboard_shares_insert" ON public.whiteboard_shares;
@@ -104,6 +123,12 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'whiteboard_shares') THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.whiteboard_shares;
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'notifications') THEN
+    ALTER TABLE public.notifications REPLICA IDENTITY FULL;
+    IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'notifications') THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+    END IF;
+  END IF;
 END $$;`;
 
 export default function WhiteboardManager({ currentUser, data, updateData }) {
@@ -111,6 +136,8 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
     const [schemaMissing, setSchemaMissing] = useState(false);
+    const [showSqlPanel, setShowSqlPanel] = useState(false);
+    const [dbErrorMsg, setDbErrorMsg] = useState('');
     const [copiedSql, setCopiedSql] = useState(false);
     const [isDraggingJson, setIsDraggingJson] = useState(false);
     const [hubToast, setHubToast] = useState('');
@@ -195,18 +222,34 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                 supabase.from('whiteboards').select('*').order('updated_at', { ascending: false }),
                 supabase.from('whiteboard_shares').select('*').order('created_at', { ascending: true }),
             ]);
-            const missingErr = [bRes.error, sRes.error].find(
-                (err) => err && (err.code === '42P01' || err.code === 'PGRST205' || String(err.message || '').toLowerCase().includes('whiteboards'))
-            );
+            const missingErr = [bRes.error, sRes.error].find((err) => {
+                if (!err) return false;
+                const msg = String(err.message || '').toLowerCase();
+                return (
+                    err.code === '42P01' ||
+                    err.code === 'PGRST205' ||
+                    (msg.includes('could not find') && (msg.includes('whiteboards') || msg.includes('whiteboard_shares')))
+                );
+            });
+            const otherErr = [bRes.error, sRes.error].find((err) => err && err !== missingErr);
+
             if (missingErr) {
                 setSchemaMissing(true);
+                setDbErrorMsg('');
+            } else if (otherErr) {
+                setSchemaMissing(false);
+                setDbErrorMsg(otherErr.message || 'Erreur de permissions RLS Supabase');
+                if (bRes.data) setBoards(bRes.data);
+                if (sRes.data) setShares(sRes.data);
             } else {
                 setSchemaMissing(false);
+                setDbErrorMsg('');
                 if (bRes.data) setBoards(bRes.data);
                 if (sRes.data) setShares(sRes.data);
             }
         } catch (err) {
             console.error('Erreur chargement Tableaux Blancs:', err);
+            setDbErrorMsg(err?.message || 'Erreur réseau Supabase');
         } finally {
             setLoading(false);
         }
@@ -233,10 +276,55 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
             })
             .subscribe();
 
+        const handleCollabEvent = (evt) => {
+            const payload = evt?.detail;
+            if (!payload) return;
+            const target = normalizeEmail(payload.targetEmail);
+            const myEmail = normalizeEmail(currentUser?.email || data?.profile?.email);
+
+            if (payload.type === 'deleted' && payload.boardId) {
+                setBoards((prev) => prev.filter((b) => String(b.id) !== String(payload.boardId)));
+                setShares((prev) => prev.filter((s) => String(s.board_id) !== String(payload.boardId)));
+                setActiveBoardId((cur) => (String(cur) === String(payload.boardId) ? null : cur));
+                setSharingBoardId((cur) => (String(cur) === String(payload.boardId) ? null : cur));
+                return;
+            }
+            if (payload.type === 'revoked' && target && target === myEmail) {
+                setShares((prev) => prev.filter(
+                    (s) => !(String(s.board_id) === String(payload.boardId) && normalizeEmail(s.user_email) === myEmail)
+                ));
+                setBoards((prev) => prev.filter((b) => String(b.id) !== String(payload.boardId)));
+                setActiveBoardId((cur) => (String(cur) === String(payload.boardId) ? null : cur));
+                setSharingBoardId((cur) => (String(cur) === String(payload.boardId) ? null : cur));
+                return;
+            }
+            if (payload.type === 'role_changed' && target && target === myEmail) {
+                setShares((prev) => prev.map((s) =>
+                    String(s.board_id) === String(payload.boardId) && normalizeEmail(s.user_email) === myEmail
+                        ? { ...s, role: payload.role }
+                        : s
+                ));
+                return;
+            }
+            if (payload.type === 'invited' && target && target === myEmail) {
+                if (payload.share) {
+                    setShares((prev) => prev.some((s) => String(s.id) === String(payload.share.id)) ? prev : [...prev, payload.share]);
+                }
+                fetchWhiteboards();
+                return;
+            }
+            if (payload.type === 'revoked' || payload.type === 'role_changed') {
+                fetchWhiteboards();
+            }
+        };
+
+        window.addEventListener('alife:whiteboard_collab', handleCollabEvent);
+
         return () => {
             supabase.removeChannel(dbChannel);
+            window.removeEventListener('alife:whiteboard_collab', handleCollabEvent);
         };
-    }, []);
+    }, [currentUser?.email, data?.profile?.email]);
 
     // Canal broadcast de contrôle (expulsion immédiate, suppression, changement de rôle)
     const ctrlTargetId = activeBoardId || sharingBoardId;
@@ -485,6 +573,7 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
 
             setPendingAction(null);
             sendControlBroadcast({ boardId: board.id, type: 'deleted' });
+            sendWhiteboardCollabSignal(supabase, { type: 'deleted', boardId: board.id });
             setShares((prev) => prev.filter((s) => String(s.board_id) !== String(board.id)));
             setBoards((prev) => prev.filter((b) => String(b.id) !== String(board.id)));
             if (String(activeBoardId) === String(board.id)) setActiveBoardId(null);
@@ -529,6 +618,7 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
             }
 
             setPendingAction(null);
+            sendWhiteboardCollabSignal(supabase, { type: 'revoked', boardId, targetEmail: currentEmail });
             setShares((prev) => prev.filter(
                 (s) => !(String(s.board_id) === String(boardId) && normalizeEmail(s.user_email) === currentEmail)
             ));
@@ -672,6 +762,18 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                         </div>
                         <button
                             type="button"
+                            onClick={() => setShowSqlPanel((v) => !v)}
+                            className={`p-2 rounded-xl border transition-colors ${
+                                showSqlPanel || dbErrorMsg
+                                    ? 'bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400'
+                                    : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                            }`}
+                            title="Script SQL & permissions collaboratives Supabase"
+                        >
+                            <Shield size={15} />
+                        </button>
+                        <button
+                            type="button"
                             onClick={fetchWhiteboards}
                             className="p-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
                             title="Actualiser"
@@ -688,18 +790,24 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                     </div>
                 </div>
 
-                {/* MIGRATION SQL SI TABLES PAS ENCORE CRÉÉES */}
-                {schemaMissing && (
+                {/* MIGRATION / RÉPARATION SQL COLLABORATIVE */}
+                {(schemaMissing || showSqlPanel || dbErrorMsg) && (
                     <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 space-y-3">
                         <div className="flex items-start justify-between gap-3">
                             <div className="flex items-start gap-3">
                                 <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
                                 <div>
                                     <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
-                                        Initialisation requise dans Supabase (1 seule fois)
+                                        {schemaMissing
+                                            ? 'Initialisation requise dans Supabase (1 seule fois)'
+                                            : dbErrorMsg
+                                                ? 'Erreur permissions / RLS collaboratif Supabase'
+                                                : 'Script SQL Collaboratif & Temps Réel Supabase'}
                                     </h3>
                                     <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
-                                        Les tables <code>whiteboards</code> et <code>whiteboard_shares</code> ne sont pas encore créées. Copiez ce script SQL dans votre SQL Editor Supabase puis cliquez sur Vérifier.
+                                        {dbErrorMsg
+                                            ? `Détail : ${dbErrorMsg}. Exécutez ce script SQL idempotent dans Supabase SQL Editor puis cliquez sur Vérifier.`
+                                            : 'Copiez et exécutez ce script SQL dans votre Supabase SQL Editor pour activer les tables, politiques d’accès invités (RLS) et la diffusion temps réel.'}
                                     </p>
                                 </div>
                             </div>

@@ -483,16 +483,19 @@ export async function insertNotifications(supabaseClient, rows) {
 
     if (normalizedRows.length === 0) return { data: null, error: null };
 
-    const { data, error } = await supabaseClient.from('notifications').insert(normalizedRows).select();
-    if (!error) return { data, error: null };
+    // Ne pas chaîner .select() ici : avec RLS strict sur `notifications`,
+    // l'expéditeur a le droit d'INSERT pour un destinataire mais pas forcément
+    // de SELECT sur la ligne d'un autre utilisateur.
+    const { error } = await supabaseClient.from('notifications').insert(normalizedRows);
+    if (!error) return { data: normalizedRows, error: null };
 
     // Compatibilité si une instance Supabase n'a pas encore la colonne `link` ou `is_read`
     const errMsg = String(error.message || '').toLowerCase();
     if (error.code === '42703' || error.code === 'PGRST204' || errMsg.includes('column') || errMsg.includes('link')) {
         const fallbackRows = normalizedRows.map(({ link: _omit, ...rest }) => rest);
-        const retry = await supabaseClient.from('notifications').insert(fallbackRows).select();
+        const retry = await supabaseClient.from('notifications').insert(fallbackRows);
         if (retry.error) console.error('Erreur insertion notification (fallback):', retry.error);
-        return retry;
+        return { data: retry.error ? null : fallbackRows, error: retry.error || null };
     }
 
     console.error('Erreur insertion notification:', error);

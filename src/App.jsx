@@ -35,7 +35,7 @@ import PlanningManager from './PlanningManager';
 import HabitTracker from './HabitTracker'; 
 import ChatManager from './ChatManager'; 
 import WhiteboardManager from './WhiteboardManager';
-import { Loader2, Lock } from 'lucide-react';
+import { Loader2, Lock, Bell, X } from 'lucide-react';
 
 const hasInvitedEmail = (invitedStr, targetEmail) => {
   if (!invitedStr || !targetEmail) return false;
@@ -161,6 +161,7 @@ export default function App() {
    const [isLocked, setIsLocked] = useState(false);
  const [loadError, setLoadError] = useState(null);
  const [notifMessage, setNotifMessage] = useState(null);
+ const [liveNotifToast, setLiveNotifToast] = useState(null);
  const isLoaded = useRef(false);
  const budgetChannelRef = useRef(null);
  const journalChannelRef = useRef(null);
@@ -355,6 +356,7 @@ export default function App() {
                });
 
                if (wasAdded && !incoming.is_read && notifsEnabled) {
+                   setLiveNotifToast(incoming);
                    try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
                    if ('Notification' in window && Notification.permission === 'granted') {
                        const resolved = resolveNotificationTarget(incoming);
@@ -419,12 +421,55 @@ export default function App() {
            }
        })
        .subscribe();
+
+       const whiteboardCollabChannel = supabase.channel('whiteboard-collab-sync')
+           .on('broadcast', { event: 'collab' }, ({ payload }) => {
+               if (!payload) return;
+               window.dispatchEvent(new CustomEvent('alife:whiteboard_collab', { detail: payload }));
+               if (payload.type !== 'invited') return;
+               const target = (payload.targetEmail || '').trim().toLowerCase();
+               if (!cleanEmail || target !== cleanEmail) return;
+               const notifsEnabled = dataRef.current?.settings?.notifications_enabled !== false;
+               const synthetic = {
+                   id: `wb_inv_${payload.boardId}_${Date.now()}`,
+                   user_email: cleanEmail,
+                   title: 'Invitation Tableau Blanc',
+                   message: payload.message || `${payload.senderEmail || 'Un collaborateur'} vous a invité sur "${payload.boardTitle || 'Tableau Blanc'}".`,
+                   type: 'whiteboard_share',
+                   link: payload.link || `?module=whiteboard&id=${payload.boardId}`,
+                   is_read: false,
+                   created_at: new Date().toISOString(),
+               };
+               setData(prev => {
+                   const cur = prev.notifications || [];
+                   const recentlyAdded = cur.some(n =>
+                       n.type === 'whiteboard_share' &&
+                       n.link === synthetic.link &&
+                       Math.abs(Date.now() - new Date(n.created_at || 0).getTime()) < 10000
+                   );
+                   if (recentlyAdded) return prev;
+                   return { ...prev, notifications: [synthetic, ...cur] };
+               });
+               if (notifsEnabled) {
+                   setLiveNotifToast(synthetic);
+                   try { audioRef.current.currentTime = 0; audioRef.current.play().catch(() => {}); } catch(e) {}
+               }
+           })
+           .subscribe();
+
        // Cleanup subscriptions
        return () => {
            supabase.removeChannel(channel);
            supabase.removeChannel(presenceChannel);
+           supabase.removeChannel(whiteboardCollabChannel);
        };
  }, [session?.user?.id, session?.user?.email]);
+
+ useEffect(() => {
+   if (!liveNotifToast) return;
+   const t = setTimeout(() => setLiveNotifToast(null), 8000);
+   return () => clearTimeout(t);
+ }, [liveNotifToast]);
 
  // --- GREFFE : ÉCOUTEUR TEMPS RÉEL CALENDRIER (SÉCURITÉ & DISPARITION INSTANTANÉE) ---
  useEffect(() => {
@@ -1993,6 +2038,31 @@ export default function App() {
    <div className="flex h-screen overflow-hidden bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 font-sans transition-colors duration-200">
      
      <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2 pointer-events-none">
+       {liveNotifToast && (
+           <div className="pointer-events-auto max-w-sm rounded-xl border border-zinc-700 dark:border-zinc-700 bg-zinc-950 text-white shadow-2xl px-3.5 py-2.5 flex items-start gap-2.5">
+               <Bell size={15} className="text-emerald-400 shrink-0 mt-0.5" />
+               <button
+                   type="button"
+                   onClick={() => {
+                       const item = liveNotifToast;
+                       setLiveNotifToast(null);
+                       handleNavigateFromNotification(item);
+                       if (item.id && !String(item.id).startsWith('wb_inv_')) handleMarkRead(item.id);
+                   }}
+                   className="text-left flex-1 min-w-0 hover:opacity-90"
+               >
+                   <p className="text-xs font-bold truncate">{liveNotifToast.title || 'Nouvelle notification'}</p>
+                   <p className="text-[11px] text-zinc-300 line-clamp-2 mt-0.5">{liveNotifToast.message}</p>
+               </button>
+               <button
+                   type="button"
+                   onClick={() => setLiveNotifToast(null)}
+                   className="p-1 rounded text-zinc-400 hover:text-white shrink-0"
+               >
+                   <X size={13} />
+               </button>
+           </div>
+       )}
        {(isSaving || unsavedChanges) && <div className={`w-2.5 h-2.5 rounded-full transition-all duration-300 ${isSaving ? 'bg-white animate-pulse' : 'bg-zinc-500'}`}></div>}
        {notifMessage && notifMessage.includes('Erreur') && (
            <div className="px-3 py-1.5 rounded-lg border shadow-xl text-xs font-medium animate-in slide-in-from-bottom-2 fade-in bg-zinc-950 border-red-900/70 text-red-400">

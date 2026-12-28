@@ -145,6 +145,48 @@ export const filterAccessibleWhiteboards = ({ boards = [], shares = [], currentU
     );
 };
 
+export const sendWhiteboardCollabSignal = async (supabaseClient, payload) => {
+    if (!supabaseClient || !payload) return;
+    const topic = 'realtime:whiteboard-collab-sync';
+    try {
+        const existing = (supabaseClient.getChannels?.() || []).find(
+            (c) => c?.topic === topic && c?.state === 'joined'
+        );
+        if (existing) {
+            await existing.send({
+                type: 'broadcast',
+                event: 'collab',
+                payload,
+            });
+            return;
+        }
+        const tempChannel = supabaseClient.channel('whiteboard-collab-sync');
+        await new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                resolve();
+            };
+            const timer = setTimeout(finish, 1500);
+            tempChannel.subscribe((status) => {
+                if (status === 'SUBSCRIBED') {
+                    clearTimeout(timer);
+                    tempChannel
+                        .send({ type: 'broadcast', event: 'collab', payload })
+                        .finally(finish);
+                } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                    clearTimeout(timer);
+                    finish();
+                }
+            });
+        });
+        await supabaseClient.removeChannel(tempChannel);
+    } catch {
+        // Best effort realtime broadcast
+    }
+};
+
 // --- SNAP & GEOMETRY ---
 
 export const GRID_SIZE = 20;

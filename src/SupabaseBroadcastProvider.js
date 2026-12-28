@@ -4,10 +4,11 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 export class SupabaseBroadcastProvider {
   constructor(doc, supabase, channelName) {
     this.doc = doc;
+    this.supabase = supabase;
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.channel = supabase.channel(channelName, {
       config: {
-        broadcast: { ack: false },
+        broadcast: { ack: false, self: false },
         presence: { key: channelName },
       },
     });
@@ -104,6 +105,10 @@ export class SupabaseBroadcastProvider {
   destroy() {
     this.doc.off('update', this.onUpdate);
     this.awareness.off('update', this.onAwarenessUpdate);
-    this.channel.unsubscribe();
+    if (this.supabase?.removeChannel) {
+      this.supabase.removeChannel(this.channel);
+    } else {
+      this.channel.unsubscribe();
+    }
   }
 }
