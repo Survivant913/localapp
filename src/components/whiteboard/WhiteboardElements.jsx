@@ -1,8 +1,8 @@
 import {
-    Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon,
+    Lock, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon,
     CheckCircle2, RotateCcw, AlertTriangle, HelpCircle, Zap, Ban, Maximize2
 } from 'lucide-react';
-import { getElementVoteStats, getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath, VOTEABLE_WHITEBOARD_TYPES } from '../../utils/whiteboardEngine';
+import { getWhiteboardColor, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
 import WhiteboardTableBlock from './WhiteboardTableBlock';
 import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtraBlocks';
 import WhiteboardKanbanBlock from './WhiteboardKanbanBlock';
@@ -82,7 +82,6 @@ export default function WhiteboardElementCard({
     isSelected,
     isEditing,
     canEdit,
-    canVote,
     showAnchors,
     highlightedAnchor,
     currentUserEmail,
@@ -96,10 +95,6 @@ export default function WhiteboardElementCard({
     onUpdateElement,
     onDeleteElement,
     onFinishEdit,
-    onToggleVote,
-    onAdjustVote,
-    voteSession,
-    voteRank,
     isCommentOpen,
     onToggleCommentOpen,
     onCloseComment,
@@ -114,62 +109,8 @@ export default function WhiteboardElementCard({
     mindmapCollapsedCount,
 }) {
     const color = getWhiteboardColor(el.color);
-    const normEmail = normalizeEmail(currentUserEmail);
-    const allowVote = canVote !== undefined ? Boolean(canVote) : canEdit;
 
     const stopPropagation = (e) => e.stopPropagation();
-
-    const voteStats = getElementVoteStats(el, normEmail, voteSession);
-
-    const renderVoteChip = (compact = false) => {
-        const showAlways = el.type === 'sticky' || Boolean(voteSession?.active) || voteStats.total > 0;
-        if (!showAlways && !allowVote) return null;
-        return (
-            <div className={`flex items-center gap-1 ${compact ? '' : ''} ${!showAlways ? 'opacity-0 group-hover:opacity-100 transition-opacity' : ''}`}>
-                {!voteStats.isHidden && voteRank && voteRank <= 3 && (
-                    <span className="px-1.5 py-0.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-black text-[9px] font-mono font-bold shadow-sm">
-                        #{voteRank}
-                    </span>
-                )}
-                <div className="inline-flex items-center rounded border border-black/15 dark:border-white/15 bg-white/80 dark:bg-zinc-900/85 overflow-hidden text-[10px] font-mono">
-                    {voteStats.myVotes > 0 && allowVote && (
-                        <button
-                            type="button"
-                            onPointerDown={stopPropagation}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                if (onAdjustVote) onAdjustVote(el.id, -1);
-                                else onToggleVote?.(el.id);
-                            }}
-                            className="px-1.5 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-bold border-r border-black/10 dark:border-white/10"
-                            title="Retirer mon vote"
-                        >
-                            −
-                        </button>
-                    )}
-                    <button
-                        type="button"
-                        onPointerDown={stopPropagation}
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            if (onAdjustVote) onAdjustVote(el.id, 1);
-                            else onToggleVote?.(el.id);
-                        }}
-                        disabled={!allowVote}
-                        className={`px-1.5 py-0.5 flex items-center gap-1 transition-colors ${
-                            voteStats.myVotes > 0
-                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
-                                : 'text-zinc-700 dark:text-zinc-300 hover:bg-black/10 dark:hover:bg-white/10'
-                        }`}
-                        title={voteSession?.active ? 'Ajouter un vote' : 'Voter pour cette idée'}
-                    >
-                        <ThumbsUp size={10} />
-                        <span>{voteStats.isHidden ? (voteStats.myVotes > 0 ? voteStats.myVotes : '••') : voteStats.visibleTotal}</span>
-                    </button>
-                </div>
-            </div>
-        );
-    };
 
     const renderContent = () => {
         if (el.type === 'frame') {
@@ -239,7 +180,6 @@ export default function WhiteboardElementCard({
                         <span className="text-zinc-600 dark:text-zinc-400 truncate">
                             {el.authorEmail ? el.authorEmail.split('@')[0] : 'Post-it'}
                         </span>
-                        {renderVoteChip(true)}
                     </div>
                 </div>
             );
@@ -553,12 +493,6 @@ export default function WhiteboardElementCard({
                         </div>
                     )}
 
-                    {(Boolean(voteSession?.active) || voteStats.total > 0) && !isEditing && (
-                        <div className="absolute -top-3 right-2 z-40">
-                            {renderVoteChip(true)}
-                        </div>
-                    )}
-
                     {/* Bouton Replier / Déplier la branche */}
                     {(mindmapHasChildren || mindmapCollapsedCount > 0) && (
                         <button
@@ -837,19 +771,6 @@ export default function WhiteboardElementCard({
             )}
 
             {renderContent()}
-
-            {/* Badge Vote universel sur tous les blocs de contenu (hors sticky & mindmap qui ont leur emplacement dédié) */}
-            {VOTEABLE_WHITEBOARD_TYPES.has(el.type) && el.type !== 'sticky' && el.type !== 'mindmap_node' && !isEditing && (Boolean(voteSession?.active) || voteStats.total > 0 || allowVote) && (
-                <div
-                    className={`absolute -bottom-3 right-2 z-40 transition-opacity ${
-                        Boolean(voteSession?.active) || voteStats.total > 0
-                            ? 'opacity-100'
-                            : (isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')
-                    }`}
-                >
-                    {renderVoteChip(true)}
-                </div>
-            )}
 
             {/* Poignées de redimensionnement (coins uniquement sur Mindmap ou petits blocs) */}
             {isSelected && canEdit && !el.locked && !isEditing && el.type !== 'comment' && (

@@ -268,8 +268,6 @@ export const makeDefaultElement = (type, partial = {}) => {
             height: Math.max(110, Number(partial.height ?? 180)),
             text: String(partial.text ?? ''),
             color,
-            votes: Array.isArray(partial.votes) ? partial.votes : [],
-            voteCounts: partial.voteCounts && typeof partial.voteCounts === 'object' ? { ...partial.voteCounts } : undefined,
             authorEmail: String(partial.authorEmail || ''),
             locked: Boolean(partial.locked),
             zIndex,
@@ -396,8 +394,6 @@ export const makeDefaultElement = (type, partial = {}) => {
             parentId: partial.parentId || null,
             isRoot: Boolean(partial.isRoot ?? !partial.parentId),
             collapsed: Boolean(partial.collapsed),
-            votes: Array.isArray(partial.votes) ? partial.votes : [],
-            voteCounts: partial.voteCounts && typeof partial.voteCounts === 'object' ? { ...partial.voteCounts } : undefined,
             color: partial.color || 'violet',
             locked: Boolean(partial.locked),
             zIndex,
@@ -473,8 +469,6 @@ export const makeDefaultElement = (type, partial = {}) => {
             status: String(partial.status ?? 'Idée'),
             progress,
             description: String(partial.description ?? ''),
-            votes: Array.isArray(partial.votes) ? partial.votes : [],
-            voteCounts: partial.voteCounts && typeof partial.voteCounts === 'object' ? { ...partial.voteCounts } : undefined,
             color: partial.color || 'blue',
             locked: Boolean(partial.locked),
             zIndex,
@@ -2123,7 +2117,7 @@ export const computeSnapshotDiff = (snapshotElements = [], currentElements = [])
     };
 };
 
-// --- PRÉSENTATION (CADRES), VOTES COLLABORATIFS & MODÈLES RÉUTILISABLES ---
+// --- PRÉSENTATION (CADRES) & MODÈLES RÉUTILISABLES ---
 
 export const sortFramesForPresentation = (elements = []) => {
     return (elements || [])
@@ -2134,69 +2128,6 @@ export const sortFramesForPresentation = (elements = []) => {
             if (bandA !== bandB) return bandA - bandB;
             return Number(a.x || 0) - Number(b.x || 0);
         });
-};
-
-export const getElementVoteStats = (el, currentEmail = '', voteSession = null) => {
-    if (!el) return { total: 0, myVotes: 0, visibleTotal: 0, isHidden: false };
-    const cleanMe = normalizeEmail(currentEmail);
-    const counts = {};
-
-    if (el.voteCounts && typeof el.voteCounts === 'object') {
-        for (const [email, raw] of Object.entries(el.voteCounts)) {
-            const norm = normalizeEmail(email);
-            const n = Math.max(0, Math.floor(Number(raw) || 0));
-            if (norm && n > 0) counts[norm] = (counts[norm] || 0) + n;
-        }
-    } else if (Array.isArray(el.votes)) {
-        for (const v of el.votes) {
-            const norm = normalizeEmail(v);
-            if (norm) counts[norm] = (counts[norm] || 0) + 1;
-        }
-    }
-
-    const total = Object.values(counts).reduce((acc, n) => acc + n, 0);
-    const myVotes = cleanMe ? (counts[cleanMe] || 0) : 0;
-    const isHidden = Boolean(voteSession?.active && voteSession?.secret && !voteSession?.revealed);
-    return {
-        total,
-        myVotes,
-        visibleTotal: isHidden ? myVotes : total,
-        isHidden,
-    };
-};
-
-export const getUserTotalVotesCast = (elements = [], currentEmail = '') => {
-    const cleanMe = normalizeEmail(currentEmail);
-    if (!cleanMe) return 0;
-    let sum = 0;
-    for (const el of elements || []) {
-        if (!el) continue;
-        sum += getElementVoteStats(el, cleanMe, null).myVotes;
-    }
-    return sum;
-};
-
-export const VOTEABLE_WHITEBOARD_TYPES = new Set([
-    'sticky', 'text', 'doc', 'card', 'code', 'shape', 'mindmap_node',
-    'kanban', 'table', 'matrix', 'timeline', 'checklist', 'portal', 'image', 'link',
-]);
-
-export const computeTopVotedElements = (elements = [], limit = 3) => {
-    const scored = [];
-    for (const el of elements || []) {
-        if (!el || !VOTEABLE_WHITEBOARD_TYPES.has(el.type)) continue;
-        const { total } = getElementVoteStats(el, '', null);
-        if (total > 0) {
-            scored.push({
-                id: el.id,
-                total,
-                title: String(el.title || el.text || 'Élément').trim().slice(0, 48),
-                type: el.type,
-            });
-        }
-    }
-    scored.sort((a, b) => b.total - a.total || a.title.localeCompare(b.title));
-    return scored.slice(0, Math.max(1, limit)).map((item, idx) => ({ ...item, rank: idx + 1 }));
 };
 
 export const stripHtmlToText = (html = '') =>

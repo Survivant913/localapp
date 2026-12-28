@@ -10,7 +10,7 @@ import {
     Image as ImageIcon, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
-    ThumbsUp, BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
+    BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
     FileText, Package, PackagePlus
 } from 'lucide-react';
@@ -25,7 +25,6 @@ import {
     computeGatherViewport,
     computeMindmapChildPlacement,
     computeSnapshotDiff,
-    computeTopVotedElements,
     createBoardSnapshotEntry,
     createElementId,
     distributeElements,
@@ -36,7 +35,6 @@ import {
     getElementBoundingBox,
     getMindmapVisibilityState,
     getPortalYMapNames,
-    getUserTotalVotesCast,
     getWhiteboardColor,
     GRID_SIZE,
     hydrateYDocFromBoard,
@@ -49,10 +47,9 @@ import {
     pruneLaserPoints,
     readElementsFromYDoc,
     rectsIntersect,
-        snapToGrid,
+    snapToGrid,
     sortFramesForPresentation,
     STAMP_PRESETS,
-    VOTEABLE_WHITEBOARD_TYPES,
     WHITEBOARD_COLORS,
 } from '../../utils/whiteboardEngine';
 import WhiteboardElementCard from './WhiteboardElements';
@@ -136,12 +133,10 @@ export default function WhiteboardCanvas({
 }) {
     const isOwner = role === 'owner';
     const roleCanEdit = role === 'owner' || role === 'editor';
-    const [workshopLock, setWorkshopLock] = useState({ locked: false, by: '', allowVotes: true });
+    const [workshopLock, setWorkshopLock] = useState({ locked: false, by: '' });
     const isWorkshopLockedForMe = Boolean(workshopLock?.locked && !isOwner);
     const canEdit = roleCanEdit && !isWorkshopLockedForMe;
-    const canVote = roleCanEdit && (!isWorkshopLockedForMe || workshopLock?.allowVotes !== false);
     const userEmail = normalizeEmail(currentUser?.email);
-    const voterKey = userEmail || (currentUser?.id ? normalizeEmail(String(currentUser.id)) : 'local');
     const displayName = (userEmail ? userEmail.split('@')[0] : 'Moi') || 'Moi';
     const myColor = useMemo(() => getCursorColorForUser(userEmail || currentUser?.id || 'me'), [userEmail, currentUser?.id]);
 
@@ -190,7 +185,6 @@ export default function WhiteboardCanvas({
     const [showFramesMenu, setShowFramesMenu] = useState(false);
     const [showExportMenu, setShowExportMenu] = useState(false);
     const [showTimerMenu, setShowTimerMenu] = useState(false);
-    const [showVotesMenu, setShowVotesMenu] = useState(false);
     const [showHistoryMenu, setShowHistoryMenu] = useState(false);
     const [presentingIndex, setPresentingIndex] = useState(null);
     const [templateNotice, setTemplateNotice] = useState('');
@@ -217,8 +211,6 @@ export default function WhiteboardCanvas({
     const [snapshotNameDraft, setSnapshotNameDraft] = useState('');
     const [confirmRestoreId, setConfirmRestoreId] = useState(null);
 
-    // Session de vote collaborative partagée via yMeta
-    const [voteSession, setVoteSession] = useState({ active: false, maxVotes: 3, secret: false, revealed: true });
     // Chrono collaboratif partagé via yMeta
     const [timerMeta, setTimerMeta] = useState({ durationSec: 300, remainingSec: 300, running: false, endTs: null });
     const [timerTickSec, setTimerTickSec] = useState(300);
@@ -308,12 +300,6 @@ export default function WhiteboardCanvas({
         [elements]
     );
     const presentationFrames = useMemo(() => sortFramesForPresentation(elements), [elements]);
-    const topVotedList = useMemo(() => computeTopVotedElements(elements, 3), [elements]);
-    const voteRankMap = useMemo(
-        () => Object.fromEntries(topVotedList.map((item) => [String(item.id), item.rank])),
-        [topVotedList]
-    );
-    const myTotalVotesCast = useMemo(() => getUserTotalVotesCast(elements, voterKey), [elements, voterKey]);
 
     const jumpToElement = useCallback((el) => {
         setFollowClientId(null);
@@ -343,7 +329,6 @@ export default function WhiteboardCanvas({
         setShowFramesMenu(false);
         setShowExportMenu(false);
         setShowTimerMenu(false);
-        setShowVotesMenu(false);
         jumpToElement(presentationFrames[safeIdx]);
     }, [presentationFrames, jumpToElement]);
 
@@ -518,9 +503,6 @@ export default function WhiteboardCanvas({
 
         const nextTimer = rootMeta.get('timer');
         if (nextTimer && typeof nextTimer === 'object') setTimerMeta(nextTimer);
-
-        const nextVoteMeta = rootMeta.get('voteSession');
-        if (nextVoteMeta && typeof nextVoteMeta === 'object') setVoteSession(nextVoteMeta);
 
         const nextLock = rootMeta.get('workshopLock');
         if (nextLock && typeof nextLock === 'object') setWorkshopLock(nextLock);
@@ -1047,7 +1029,6 @@ export default function WhiteboardCanvas({
         const nextLock = {
             locked: !workshopLock?.locked,
             by: userEmail,
-            allowVotes: true,
         };
         setWorkshopLock(nextLock);
         const yMeta = ydocRef.current.getMap('meta');
@@ -1124,94 +1105,6 @@ export default function WhiteboardCanvas({
         const yEls = ydocRef.current.getMap(elementsKey);
         ydocRef.current.transact(() => fn(yEls), 'local');
     };
-
-    const updateVoteSession = (nextVoteMeta) => {
-        if (!canEdit || !ydocRef.current) return;
-        setVoteSession(nextVoteMeta);
-        const yMeta = ydocRef.current.getMap('meta');
-        ydocRef.current.transact(() => {
-            yMeta.set('voteSession', nextVoteMeta);
-        }, 'local');
-    };
-
-    const resetAllVotes = () => {
-        if (!canEdit) return;
-        transactElements((yElements) => {
-            yElements.forEach((val, key) => {
-                if (!val) return;
-                if ((Array.isArray(val.votes) && val.votes.length > 0) || (val.voteCounts && Object.keys(val.voteCounts).length > 0)) {
-                    yElements.set(key, { ...val, votes: [], voteCounts: {} });
-                }
-            });
-        });
-    };
-
-    const adjustVoteOnElement = useCallback((id, delta = 1) => {
-        if (!canVote || !voterKey || !ydocRef.current) return;
-        const { elementsKey } = getPortalYMapNames(activePortalIdRef.current);
-        const yElements = ydocRef.current.getMap(elementsKey);
-        let hitLimit = false;
-        const maxAllowed = Math.max(1, Number(voteSession?.maxVotes || 3));
-
-        ydocRef.current.transact(() => {
-            const cur = yElements.get(String(id));
-            if (!cur || !VOTEABLE_WHITEBOARD_TYPES.has(cur.type)) return;
-
-            const normalizeCounts = (item) => {
-                const map = {};
-                if (item.voteCounts && typeof item.voteCounts === 'object') {
-                    for (const [k, v] of Object.entries(item.voteCounts)) {
-                        const nk = normalizeEmail(k);
-                        const num = Math.max(0, Math.floor(Number(v) || 0));
-                        if (nk && num > 0) map[nk] = (map[nk] || 0) + num;
-                    }
-                } else if (Array.isArray(item.votes)) {
-                    for (const v of item.votes) {
-                        const nk = normalizeEmail(v);
-                        if (nk) map[nk] = (map[nk] || 0) + 1;
-                    }
-                }
-                return map;
-            };
-
-            const nextCounts = normalizeCounts(cur);
-            const curMine = nextCounts[voterKey] || 0;
-
-            if (voteSession?.active) {
-                if (delta > 0) {
-                    let castTotal = 0;
-                    yElements.forEach((item) => {
-                        if (!item) return;
-                        castTotal += normalizeCounts(item)[voterKey] || 0;
-                    });
-                    if (castTotal >= maxAllowed) {
-                        hitLimit = true;
-                        return;
-                    }
-                    nextCounts[voterKey] = curMine + 1;
-                } else if (curMine > 0) {
-                    if (curMine === 1) delete nextCounts[voterKey];
-                    else nextCounts[voterKey] = curMine - 1;
-                }
-            } else {
-                if (delta < 0 || curMine > 0) {
-                    delete nextCounts[voterKey];
-                } else {
-                    nextCounts[voterKey] = 1;
-                }
-            }
-
-            const flatVotes = [];
-            for (const [em, n] of Object.entries(nextCounts)) {
-                for (let i = 0; i < n; i++) flatVotes.push(em);
-            }
-            yElements.set(String(id), { ...cur, voteCounts: nextCounts, votes: flatVotes });
-        }, 'local');
-
-        if (hitLimit) {
-            setTemplateNotice(`Limite de ${maxAllowed} vote(s) atteinte · retirez un vote (−) ou augmentez le Max`);
-        }
-    }, [canVote, voterKey, voteSession]);
 
     const changeBgStyle = (nextBg) => {
         if (!canEdit || !ydocRef.current) return;
@@ -1755,7 +1648,6 @@ export default function WhiteboardCanvas({
         setShowExportMenu(false);
         setShowTimerMenu(false);
         setShowFramesMenu(false);
-        setShowVotesMenu(false);
         setShowHistoryMenu(false);
         setShowSnippetsMenu(false);
         setOpenCommentId(null);
@@ -2714,7 +2606,7 @@ export default function WhiteboardCanvas({
                     )}
                 </div>
 
-                {/* Centre / Droite : Zones + Présentation + Votes + Versions + Atelier + Chrono + Export + Collaborateurs + Partage */}
+                {/* Centre / Droite : Zones + Présentation + Versions + Atelier + Chrono + Export + Collaborateurs + Partage */}
                 <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
                     {frames.length > 0 && (
                         <div className="relative flex items-center gap-1.5">
@@ -2724,7 +2616,6 @@ export default function WhiteboardCanvas({
                                     setShowFramesMenu((v) => !v);
                                     setShowExportMenu(false);
                                     setShowTimerMenu(false);
-                                    setShowVotesMenu(false);
                                     setShowHistoryMenu(false);
                                 }}
                                 className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
@@ -2761,162 +2652,6 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {/* SESSION DE VOTE COLLABORATIVE */}
-                    <div className="relative">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setShowVotesMenu((v) => !v);
-                                setShowExportMenu(false);
-                                setShowFramesMenu(false);
-                                setShowTimerMenu(false);
-                                setShowHistoryMenu(false);
-                            }}
-                            className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
-                                voteSession?.active
-                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
-                                    : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
-                            }`}
-                            title="Session de vote & priorisation"
-                        >
-                            <ThumbsUp size={13} />
-                            <span>
-                                {voteSession?.active
-                                    ? `Votes (${myTotalVotesCast}/${voteSession.maxVotes || 3})`
-                                    : 'Votes'}
-                            </span>
-                        </button>
-                        {showVotesMenu && (
-                            <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 z-50 space-y-3 text-xs font-mono">
-                                <div className="flex items-center justify-between">
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Priorisation</span>
-                                    {voteSession?.active && (
-                                        <span className="text-[10px] font-bold text-zinc-900 dark:text-white">
-                                            Restant : {Math.max(0, (voteSession.maxVotes || 3) - myTotalVotesCast)}
-                                        </span>
-                                    )}
-                                </div>
-
-                                {canEdit && (
-                                    <div className="space-y-2">
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                const starting = !voteSession?.active;
-                                                updateVoteSession({
-                                                    ...voteSession,
-                                                    active: starting,
-                                                    revealed: starting ? !voteSession?.secret : true,
-                                                });
-                                                if (starting) {
-                                                    setTemplateNotice(`Session de vote ouverte (${voteSession?.maxVotes || 3} votes/pers.) : cliquez 👍 sur les blocs`);
-                                                }
-                                            }}
-                                            className={`w-full py-1.5 rounded-lg font-bold transition-colors ${
-                                                voteSession?.active
-                                                    ? 'bg-rose-600 text-white hover:bg-rose-500'
-                                                    : 'bg-zinc-900 dark:bg-white text-white dark:text-black hover:opacity-90'
-                                            }`}
-                                        >
-                                            {voteSession?.active ? 'Terminer la session' : 'Lancer une session'}
-                                        </button>
-
-                                        <p className="text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
-                                            {voteSession?.active
-                                                ? 'Cliquez sur 👍 en bas des blocs pour voter (+1) ou − pour retirer.'
-                                                : 'Hors session : 1 like 👍 rapide par bloc. En session : quota configurable & mode secret.'}
-                                        </p>
-
-                                        <div className="flex items-center justify-between gap-1 text-[10px]">
-                                            <span className="text-zinc-500">Max / personne :</span>
-                                            <div className="flex items-center gap-1">
-                                                {[1, 3, 5, 10].map((n) => (
-                                                    <button
-                                                        key={n}
-                                                        type="button"
-                                                        onClick={() => updateVoteSession({ ...voteSession, maxVotes: n })}
-                                                        className={`px-1.5 py-0.5 rounded border font-bold ${
-                                                            (voteSession?.maxVotes || 3) === n
-                                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
-                                                                : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
-                                                        }`}
-                                                    >
-                                                        {n}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-
-                                        <div className="flex items-center gap-1.5">
-                                            <button
-                                                type="button"
-                                                onClick={() => updateVoteSession({
-                                                    ...voteSession,
-                                                    secret: !voteSession?.secret,
-                                                    revealed: Boolean(voteSession?.secret),
-                                                })}
-                                                className={`flex-1 py-1 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 ${
-                                                    voteSession?.secret
-                                                        ? 'border-zinc-900 dark:border-white bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-white'
-                                                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-500'
-                                                }`}
-                                            >
-                                                {voteSession?.secret ? <EyeOff size={11} /> : <Eye size={11} />}
-                                                {voteSession?.secret ? 'Secret actif' : 'Votes visibles'}
-                                            </button>
-
-                                            {voteSession?.secret && !voteSession?.revealed && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => updateVoteSession({ ...voteSession, revealed: true })}
-                                                    className="px-2 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-bold hover:bg-blue-500"
-                                                >
-                                                    Révéler
-                                                </button>
-                                            )}
-                                        </div>
-
-                                        <button
-                                            type="button"
-                                            onClick={resetAllVotes}
-                                            className="w-full py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[10px] text-zinc-500 hover:text-rose-500 hover:border-rose-500/40"
-                                        >
-                                            Réinitialiser tous les votes
-                                        </button>
-                                    </div>
-                                )}
-
-                                {(!voteSession?.active || !voteSession?.secret || voteSession?.revealed) && topVotedList.length > 0 && (
-                                    <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1">
-                                        <div className="text-[10px] font-bold uppercase text-zinc-500">Top votes</div>
-                                        {topVotedList.map((item) => (
-                                            <button
-                                                key={item.id}
-                                                type="button"
-                                                onClick={() => {
-                                                    const target = elementsById.get(item.id);
-                                                    if (target) {
-                                                        jumpToElement(target);
-                                                        setShowVotesMenu(false);
-                                                    }
-                                                }}
-                                                className="w-full text-left px-2 py-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 text-[11px]"
-                                            >
-                                                <span className="truncate text-zinc-800 dark:text-zinc-200">
-                                                    <strong className="mr-1.5">#{item.rank}</strong>
-                                                    {item.title}
-                                                </span>
-                                                <span className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-[10px] font-bold shrink-0">
-                                                    {item.total}
-                                                </span>
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        )}
-                    </div>
-
                     {/* CHRONO ATELIER TEMPS RÉEL */}
                     <div className="relative">
                         <button
@@ -2925,7 +2660,6 @@ export default function WhiteboardCanvas({
                                 setShowTimerMenu((v) => !v);
                                 setShowExportMenu(false);
                                 setShowFramesMenu(false);
-                                setShowVotesMenu(false);
                             }}
                             className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
                                 timerMeta.running && timerTickSec === 0
@@ -3013,7 +2747,6 @@ export default function WhiteboardCanvas({
                                 setShowExportMenu(false);
                                 setShowFramesMenu(false);
                                 setShowTimerMenu(false);
-                                setShowVotesMenu(false);
                                 setConfirmRestoreId(null);
                             }}
                             className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
@@ -3137,7 +2870,7 @@ export default function WhiteboardCanvas({
                                     ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
                                     : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
                             }`}
-                            title={workshopLock?.locked ? 'Déverrouiller la toile pour les invités' : 'Figer la toile pour les invités (curseurs et votes restent actifs)'}
+                            title={workshopLock?.locked ? 'Déverrouiller la toile pour les invités' : 'Figer la toile pour les invités (curseurs restent actifs)'}
                         >
                             {workshopLock?.locked ? <Lock size={13} /> : <Unlock size={13} />}
                             <span className="hidden xl:inline">{workshopLock?.locked ? 'Atelier verrouillé' : 'Verrouiller'}</span>
@@ -3152,7 +2885,6 @@ export default function WhiteboardCanvas({
                                 setShowExportMenu((v) => !v);
                                 setShowTimerMenu(false);
                                 setShowFramesMenu(false);
-                                setShowVotesMenu(false);
                                 setShowHistoryMenu(false);
                             }}
                             className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
@@ -3276,7 +3008,7 @@ export default function WhiteboardCanvas({
                     {followClientId
                         ? 'Mode suivi actif · cliquez ou déplacez la toile pour arrêter'
                         : isWorkshopLockedForMe
-                            ? 'Atelier verrouillé par l’hôte · curseurs et votes actifs'
+                            ? 'Atelier verrouillé par l’hôte · lecture et curseurs actifs'
                             : workshopLock?.locked && isOwner
                                 ? 'Atelier verrouillé pour les invités · vous gardez le contrôle'
                                 : 'Accès Lecteur seul · vous pouvez naviguer et consulter les modifications en direct'}
@@ -3611,10 +3343,9 @@ export default function WhiteboardCanvas({
                                 isSelected={isSelected}
                                 isEditing={editingId === el.id}
                                 canEdit={canEdit}
-                                canVote={canVote}
                                 showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && el.type !== 'comment' && isSelected)}
                                 highlightedAnchor={hoverAnchorHint?.elementId === el.id ? hoverAnchorHint.anchor : null}
-                                currentUserEmail={voterKey}
+                                currentUserEmail={userEmail}
                                 remoteEditor={remoteEditor}
                                 mindmapHasChildren={hasKids}
                                 mindmapCollapsedCount={collapsedCount}
@@ -3630,9 +3361,6 @@ export default function WhiteboardCanvas({
                                 onUpdateElement={updateElement}
                                 onDeleteElement={(id) => deleteSelection([id])}
                                 onFinishEdit={() => setEditingId(null)}
-                                onAdjustVote={adjustVoteOnElement}
-                                voteSession={voteSession}
-                                voteRank={(!voteSession?.active || !voteSession?.secret || voteSession?.revealed) ? voteRankMap[String(el.id)] : null}
                                 isCommentOpen={openCommentId === el.id}
                                 onToggleCommentOpen={(cid) => setOpenCommentId((cur) => (cur === cid ? null : cid))}
                                 onCloseComment={() => setOpenCommentId(null)}
