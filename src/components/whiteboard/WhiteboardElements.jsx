@@ -2,7 +2,7 @@ import {
     Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon,
     CheckCircle2, RotateCcw, AlertTriangle, HelpCircle, Zap, Ban, Maximize2
 } from 'lucide-react';
-import { getElementVoteStats, getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
+import { getElementVoteStats, getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath, VOTEABLE_WHITEBOARD_TYPES } from '../../utils/whiteboardEngine';
 import WhiteboardTableBlock from './WhiteboardTableBlock';
 import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtraBlocks';
 import WhiteboardKanbanBlock from './WhiteboardKanbanBlock';
@@ -396,20 +396,13 @@ export default function WhiteboardElementCard({
 
         if (el.type === 'card' || el.type === 'code') {
             return (
-                <div className="w-full h-full relative">
-                    <WhiteboardCardBlock
-                        el={el}
-                        canEdit={canEdit}
-                        onUpdateElement={onUpdateElement}
-                        onDeleteElement={onDeleteElement}
-                        onSelectElement={() => onSelectCapture?.(el)}
-                    />
-                    {(Boolean(voteSession?.active) || voteStats.total > 0) && (
-                        <div className="absolute -top-3 right-2 z-30">
-                            {renderVoteChip(true)}
-                        </div>
-                    )}
-                </div>
+                <WhiteboardCardBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                />
             );
         }
 
@@ -844,6 +837,19 @@ export default function WhiteboardElementCard({
             )}
 
             {renderContent()}
+
+            {/* Badge Vote universel sur tous les blocs de contenu (hors sticky & mindmap qui ont leur emplacement dédié) */}
+            {VOTEABLE_WHITEBOARD_TYPES.has(el.type) && el.type !== 'sticky' && el.type !== 'mindmap_node' && !isEditing && (Boolean(voteSession?.active) || voteStats.total > 0 || allowVote) && (
+                <div
+                    className={`absolute -bottom-3 right-2 z-40 transition-opacity ${
+                        Boolean(voteSession?.active) || voteStats.total > 0
+                            ? 'opacity-100'
+                            : (isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')
+                    }`}
+                >
+                    {renderVoteChip(true)}
+                </div>
+            )}
 
             {/* Poignées de redimensionnement (coins uniquement sur Mindmap ou petits blocs) */}
             {isSelected && canEdit && !el.locked && !isEditing && el.type !== 'comment' && (

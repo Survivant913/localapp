@@ -2176,10 +2176,15 @@ export const getUserTotalVotesCast = (elements = [], currentEmail = '') => {
     return sum;
 };
 
+export const VOTEABLE_WHITEBOARD_TYPES = new Set([
+    'sticky', 'text', 'doc', 'card', 'code', 'shape', 'mindmap_node',
+    'kanban', 'table', 'matrix', 'timeline', 'checklist', 'portal', 'image', 'link',
+]);
+
 export const computeTopVotedElements = (elements = [], limit = 3) => {
     const scored = [];
     for (const el of elements || []) {
-        if (!el || !['sticky', 'card', 'mindmap_node'].includes(el.type)) continue;
+        if (!el || !VOTEABLE_WHITEBOARD_TYPES.has(el.type)) continue;
         const { total } = getElementVoteStats(el, '', null);
         if (total > 0) {
             scored.push({

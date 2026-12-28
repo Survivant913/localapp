@@ -49,9 +49,10 @@ import {
     pruneLaserPoints,
     readElementsFromYDoc,
     rectsIntersect,
-    snapToGrid,
+        snapToGrid,
     sortFramesForPresentation,
     STAMP_PRESETS,
+    VOTEABLE_WHITEBOARD_TYPES,
     WHITEBOARD_COLORS,
 } from '../../utils/whiteboardEngine';
 import WhiteboardElementCard from './WhiteboardElements';
@@ -140,6 +141,7 @@ export default function WhiteboardCanvas({
     const canEdit = roleCanEdit && !isWorkshopLockedForMe;
     const canVote = roleCanEdit && (!isWorkshopLockedForMe || workshopLock?.allowVotes !== false);
     const userEmail = normalizeEmail(currentUser?.email);
+    const voterKey = userEmail || (currentUser?.id ? normalizeEmail(String(currentUser.id)) : 'local');
     const displayName = (userEmail ? userEmail.split('@')[0] : 'Moi') || 'Moi';
     const myColor = useMemo(() => getCursorColorForUser(userEmail || currentUser?.id || 'me'), [userEmail, currentUser?.id]);
 
@@ -311,7 +313,7 @@ export default function WhiteboardCanvas({
         () => Object.fromEntries(topVotedList.map((item) => [String(item.id), item.rank])),
         [topVotedList]
     );
-    const myTotalVotesCast = useMemo(() => getUserTotalVotesCast(elements, userEmail), [elements, userEmail]);
+    const myTotalVotesCast = useMemo(() => getUserTotalVotesCast(elements, voterKey), [elements, voterKey]);
 
     const jumpToElement = useCallback((el) => {
         setFollowClientId(null);
@@ -1145,12 +1147,15 @@ export default function WhiteboardCanvas({
     };
 
     const adjustVoteOnElement = useCallback((id, delta = 1) => {
-        if (!canVote || !userEmail || !ydocRef.current) return;
+        if (!canVote || !voterKey || !ydocRef.current) return;
         const { elementsKey } = getPortalYMapNames(activePortalIdRef.current);
         const yElements = ydocRef.current.getMap(elementsKey);
+        let hitLimit = false;
+        const maxAllowed = Math.max(1, Number(voteSession?.maxVotes || 3));
+
         ydocRef.current.transact(() => {
             const cur = yElements.get(String(id));
-            if (!cur || !['sticky', 'card', 'mindmap_node'].includes(cur.type)) return;
+            if (!cur || !VOTEABLE_WHITEBOARD_TYPES.has(cur.type)) return;
 
             const normalizeCounts = (item) => {
                 const map = {};
@@ -1170,27 +1175,29 @@ export default function WhiteboardCanvas({
             };
 
             const nextCounts = normalizeCounts(cur);
-            const curMine = nextCounts[userEmail] || 0;
+            const curMine = nextCounts[voterKey] || 0;
 
             if (voteSession?.active) {
                 if (delta > 0) {
                     let castTotal = 0;
                     yElements.forEach((item) => {
                         if (!item) return;
-                        castTotal += normalizeCounts(item)[userEmail] || 0;
+                        castTotal += normalizeCounts(item)[voterKey] || 0;
                     });
-                    const maxAllowed = Math.max(1, Number(voteSession.maxVotes || 3));
-                    if (castTotal >= maxAllowed) return;
-                    nextCounts[userEmail] = curMine + 1;
+                    if (castTotal >= maxAllowed) {
+                        hitLimit = true;
+                        return;
+                    }
+                    nextCounts[voterKey] = curMine + 1;
                 } else if (curMine > 0) {
-                    if (curMine === 1) delete nextCounts[userEmail];
-                    else nextCounts[userEmail] = curMine - 1;
+                    if (curMine === 1) delete nextCounts[voterKey];
+                    else nextCounts[voterKey] = curMine - 1;
                 }
             } else {
                 if (delta < 0 || curMine > 0) {
-                    delete nextCounts[userEmail];
+                    delete nextCounts[voterKey];
                 } else {
-                    nextCounts[userEmail] = 1;
+                    nextCounts[voterKey] = 1;
                 }
             }
 
@@ -1200,7 +1207,11 @@ export default function WhiteboardCanvas({
             }
             yElements.set(String(id), { ...cur, voteCounts: nextCounts, votes: flatVotes });
         }, 'local');
-    }, [canVote, userEmail, voteSession]);
+
+        if (hitLimit) {
+            setTemplateNotice(`Limite de ${maxAllowed} vote(s) atteinte · retirez un vote (−) ou augmentez le Max`);
+        }
+    }, [canVote, voterKey, voteSession]);
 
     const changeBgStyle = (nextBg) => {
         if (!canEdit || !ydocRef.current) return;
@@ -2790,11 +2801,17 @@ export default function WhiteboardCanvas({
                                     <div className="space-y-2">
                                         <button
                                             type="button"
-                                            onClick={() => updateVoteSession({
-                                                ...voteSession,
-                                                active: !voteSession?.active,
-                                                revealed: !voteSession?.active ? !voteSession?.secret : true,
-                                            })}
+                                            onClick={() => {
+                                                const starting = !voteSession?.active;
+                                                updateVoteSession({
+                                                    ...voteSession,
+                                                    active: starting,
+                                                    revealed: starting ? !voteSession?.secret : true,
+                                                });
+                                                if (starting) {
+                                                    setTemplateNotice(`Session de vote ouverte (${voteSession?.maxVotes || 3} votes/pers.) : cliquez 👍 sur les blocs`);
+                                                }
+                                            }}
                                             className={`w-full py-1.5 rounded-lg font-bold transition-colors ${
                                                 voteSession?.active
                                                     ? 'bg-rose-600 text-white hover:bg-rose-500'
@@ -2803,6 +2820,12 @@ export default function WhiteboardCanvas({
                                         >
                                             {voteSession?.active ? 'Terminer la session' : 'Lancer une session'}
                                         </button>
+
+                                        <p className="text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
+                                            {voteSession?.active
+                                                ? 'Cliquez sur 👍 en bas des blocs pour voter (+1) ou − pour retirer.'
+                                                : 'Hors session : 1 like 👍 rapide par bloc. En session : quota configurable & mode secret.'}
+                                        </p>
 
                                         <div className="flex items-center justify-between gap-1 text-[10px]">
                                             <span className="text-zinc-500">Max / personne :</span>
@@ -3591,7 +3614,7 @@ export default function WhiteboardCanvas({
                                 canVote={canVote}
                                 showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && el.type !== 'comment' && isSelected)}
                                 highlightedAnchor={hoverAnchorHint?.elementId === el.id ? hoverAnchorHint.anchor : null}
-                                currentUserEmail={userEmail}
+                                currentUserEmail={voterKey}
                                 remoteEditor={remoteEditor}
                                 mindmapHasChildren={hasKids}
                                 mindmapCollapsedCount={collapsedCount}
