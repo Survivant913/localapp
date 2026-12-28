@@ -6,23 +6,39 @@ export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
+    setErrorMsg('');
 
-    const rawIdentifier = email.trim();
-    const loginEmail = rawIdentifier.includes('@') ? rawIdentifier : `${rawIdentifier}@gmail.com`;
-    
-    const { error } = await supabase.auth.signInWithPassword({ 
-        email: loginEmail, 
-        password 
-    });
+    try {
+      const rawIdentifier = email.trim();
+      const loginEmail = rawIdentifier.includes('@') ? rawIdentifier : `${rawIdentifier}@gmail.com`;
 
-    if (error) {
-        alert("Erreur : " + error.message);
+      const { error } = await supabase.auth.signInWithPassword({
+        email: loginEmail,
+        password
+      });
+
+      if (error) {
+        const msg = String(error.message || '');
+        if (/failed to fetch|network|load failed|503|502|504/i.test(msg)) {
+          setErrorMsg('Serveur Supabase momentanément inaccessible (micro-coupure réseau ou serveur). Vos données sont en sécurité — réessayez dans quelques secondes.');
+        } else {
+          setErrorMsg(msg || 'Connexion impossible.');
+        }
+      }
+    } catch (err) {
+      const msg = String(err?.message || '');
+      setErrorMsg(
+        /failed to fetch|network|load failed/i.test(msg)
+          ? 'Serveur Supabase momentanément inaccessible (micro-coupure réseau ou serveur). Vos données sont en sécurité — réessayez dans quelques secondes.'
+          : (msg || 'Erreur de connexion inattendue.')
+      );
     }
-    
+
     setLoading(false);
   };
 
@@ -43,6 +59,12 @@ export default function Login() {
             </div>
 
             <form onSubmit={handleLogin} className="space-y-4">
+                {errorMsg && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 leading-relaxed">
+                        {errorMsg}
+                    </div>
+                )}
+
                 {/* Input Email */}
                 <div className="group relative">
                     <div className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 group-focus-within:text-white transition-colors">

@@ -159,6 +159,7 @@ export default function App() {
    }, [activeFloatingChats]);
 
    const [isLocked, setIsLocked] = useState(false);
+ const [loadError, setLoadError] = useState(null);
  const [notifMessage, setNotifMessage] = useState(null);
  const isLoaded = useRef(false);
  const budgetChannelRef = useRef(null);
@@ -1209,10 +1210,17 @@ export default function App() {
    setLoading(true);
 
    try {
-     const { data: { user: currentUser } } = await supabase.auth.getUser();
+     setLoadError(null);
+     const { data: { user: currentUser }, error: authUserErr } = await supabase.auth.getUser();
      const userEmail = currentUser?.email;
 
-     if (!userEmail) { isLoaded.current = false; setLoading(false); return; }
+     if (authUserErr || !userEmail) {
+       isLoaded.current = false;
+       loadSuccess.current = false;
+       setLoadError(authUserErr?.message || 'Session non vérifiée auprès de Supabase.');
+       setLoading(false);
+       return;
+     }
 
      // DATE AUJOURD'HUI FORMAT YYYY-MM-DD POUR LOGS
      const todayObj = new Date();
@@ -1259,6 +1267,19 @@ export default function App() {
           supabase.from('venture_shares').select('*'),
           supabase.from('notifications').select('*').ilike('user_email', userEmail).order('created_at', { ascending: false })
         ]);
+
+     const criticalFailure = results.find((res, idx) => {
+       if (!res?.error) return false;
+       const code = String(res.error.code || '');
+       const msg = String(res.error.message || '').toLowerCase();
+       if (idx === 0 && code === 'PGRST116') return false;
+       if (idx < 21) return true;
+       return Number(res.status) >= 500 || msg.includes('failed to fetch') || msg.includes('network');
+     });
+
+     if (criticalFailure) {
+       throw new Error(criticalFailure.error?.message || 'Serveur Supabase temporairement indisponible');
+     }
 
      const [
        { data: profile }, { data: todos }, { data: notes }, { data: projects },
@@ -1479,10 +1500,16 @@ export default function App() {
      };
 
      setData(newData);
+     setLoadError(null);
      loadSuccess.current = true; 
      if (newData.settings?.pin) setIsLocked(true);
 
-   } catch (error) { console.error("Erreur chargement:", error); } finally { setLoading(false); }
+   } catch (error) {
+     console.error("Erreur chargement:", error);
+     isLoaded.current = false;
+     loadSuccess.current = false;
+     setLoadError(error?.message || 'Serveur Supabase temporairement indisponible.');
+   } finally { setLoading(false); }
  };
 
  const resyncProjectsState = async () => {
@@ -1899,6 +1926,43 @@ export default function App() {
 
  if (loading) return <div className="h-screen flex items-center justify-center bg-[#09090b] text-white"><Loader2 className="animate-spin w-8 h-8 text-white"/></div>;
  if (!session) return <Login />;
+ if (loadError && !loadSuccess.current) {
+   return (
+     <div className="min-h-screen w-full bg-[#09090b] flex items-center justify-center p-4 text-zinc-200">
+       <div className="max-w-md w-full bg-[#111113] border border-zinc-800 rounded-2xl p-7 text-center space-y-4 shadow-2xl">
+         <h2 className="text-lg font-bold text-white">Connexion serveur interrompue</h2>
+         <p className="text-xs text-zinc-400 leading-relaxed">
+           Aucune donnée n’a été perdue. Supabase n’a pas répondu correctement au chargement (micro-coupure réseau ou erreur serveur temporaire).
+         </p>
+         <p className="text-[11px] font-mono text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2 break-words">
+           {loadError}
+         </p>
+         <div className="flex flex-col gap-2">
+           <button
+             type="button"
+             onClick={() => initDataLoad(session.user.id)}
+             className="w-full py-2.5 rounded-xl bg-white text-[#09090b] text-xs font-mono font-bold hover:bg-zinc-200 transition-colors"
+           >
+             Réessayer le chargement
+           </button>
+           <button
+             type="button"
+             onClick={async () => {
+               await supabase.auth.signOut().catch(() => {});
+               isLoaded.current = false;
+               loadSuccess.current = false;
+               setLoadError(null);
+               setSession(null);
+             }}
+             className="w-full py-2 rounded-xl border border-zinc-800 text-zinc-400 hover:text-white text-xs font-mono transition-colors"
+           >
+             Revenir à l’écran de connexion
+           </button>
+         </div>
+       </div>
+     </div>
+   );
+ }
 
  // --- RENDU CONTENT : TOUTES LES VUES RÉTABLIES (AUCUNE LIGNE EN MOINS) ---
  const renderContent = () => {
