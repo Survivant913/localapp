@@ -376,7 +376,12 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                         .note-content p { margin: 0 0 8px; }
                         .note-content ul, .note-content ol { padding-left: 20px; margin: 6px 0; }
                         .note-content blockquote { border-left: 3px solid #cbd5e1; padding-left: 10px; color: #475569; margin: 8px 0; }
-                        .note-content img { max-width: 100%; height: auto; border-radius: 8px; margin: 10px 0; display: block; }
+                        .note-content::after { content: ''; display: table; clear: both; }
+                        .note-content ul[data-type="taskList"] { list-style: none; padding-left: 0; }
+                        .note-content li[data-type="taskItem"]::before { content: '☐ '; }
+                        .note-content li[data-type="taskItem"][data-checked="true"]::before { content: '☑ '; color: #10b981; }
+                        .note-content div[data-callout] { border-left: 4px solid #3b82f6; background: #f8fafc; padding: 10px 14px; border-radius: 6px; margin: 10px 0; }
+                        .note-content img { max-width: 100%; height: auto; border-radius: 8px; }
 
                         /* CANVAS */
                         .canvas-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }

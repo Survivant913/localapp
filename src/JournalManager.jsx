@@ -52,7 +52,10 @@ const htmlToMarkdown = (html, title) => {
         .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
         .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, '\n> $1\n')
         .replace(/<hr\s*\/?>/gi, '\n---\n')
+        .replace(/<li[^>]*data-type="taskItem"[^>]*data-checked="true"[^>]*>([\s\S]*?)<\/li>/gi, '- [x] $1\n')
+        .replace(/<li[^>]*data-type="taskItem"[^>]*>([\s\S]*?)<\/li>/gi, '- [ ] $1\n')
         .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '- $1\n')
+        .replace(/<div[^>]*data-callout[^>]*>([\s\S]*?)<\/div>/gi, '\n> $1\n')
         .replace(/<\/?(ul|ol)[^>]*>/gi, '\n')
         .replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, '**$1**')
         .replace(/<b[^>]*>([\s\S]*?)<\/b>/gi, '**$1**')
@@ -1048,10 +1051,17 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     .content pre code { background: transparent; color: #f4f4f5; }
                     .content blockquote { border-left: 3px solid #18181b; padding: 6px 14px; margin: 14px 0; background: #fafafa; color: #3f3f46; }
                     .content ul { list-style-type: disc; padding-left: 22px; }
+                    .content ul[data-type="taskList"] { list-style: none; padding-left: 0; }
+                    .content li[data-type="taskItem"] { list-style: none; position: relative; padding-left: 20px; }
+                    .content li[data-type="taskItem"]::before { content: '☐'; position: absolute; left: 0; font-size: 11pt; }
+                    .content li[data-type="taskItem"][data-checked="true"]::before { content: '☑'; color: #10b981; }
+                    .content li[data-type="taskItem"][data-checked="true"] { text-decoration: line-through; color: #71717a; }
+                    .content div[data-callout] { border-left: 4px solid #3b82f6; background: #f8fafc; padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+                    .content::after { content: ''; display: table; clear: both; }
                     .content ol { list-style-type: decimal; padding-left: 22px; }
-                    .content hr { border: none; border-top: 1px solid #d4d4d8; margin: 18px 0; }
+                    .content hr { border: none; border-top: 1px solid #d4d4d8; margin: 18px 0; clear: both; }
                     .content a { color: #2563eb; text-decoration: underline; }
-                    .content img { max-width: 100%; height: auto; border-radius: 8px; margin: 12px 0; display: block; }
+                    .content img { max-width: 100%; height: auto; border-radius: 8px; }
                     p, li, blockquote, pre { page-break-inside: avoid; }
                     h1, h2, h3 { page-break-after: avoid; }
                 </style>
