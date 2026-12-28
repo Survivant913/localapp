@@ -259,10 +259,6 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
         };
     }, []);
 
-    useEffect(() => {
-        if (!activePage && isZenMode) setIsZenMode(false);
-    }, [activePage, isZenMode]);
-
     // Raccourci clavier Ctrl+S et Échap
     useEffect(() => {
         const onKeyDown = (e) => {
@@ -1090,6 +1086,10 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
     const favoritePages = useMemo(() => accessiblePages.filter(p => isPageFavorite(p.id)), [accessiblePages, data?.journal_favorites]);
 
     const activePage = accessiblePages.find(p => p.id === activePageId) || null;
+
+    useEffect(() => {
+        if (!activePage && isZenMode) setIsZenMode(false);
+    }, [activePage, isZenMode]);
 
     // Éjection immédiate si perte d'accès / déplacement vers un dossier privé, et suivi de déplacement interne
     useEffect(() => {

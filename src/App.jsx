@@ -196,6 +196,10 @@ export default function App() {
  useEffect(() => { dataRef.current = data; }, [data]);
  const currentViewRef = useRef(currentView);
  useEffect(() => { currentViewRef.current = currentView; }, [currentView]);
+ useEffect(() => {
+   if (currentView !== 'workspace') setIsWorkspaceFocus(false);
+   if (currentView !== 'whiteboard') setIsWhiteboardFocus(false);
+ }, [currentView]);
  const navigateFromNotifRef = useRef(null);
 
  const [unsavedChanges, setUnsavedChanges] = useState(false);
@@ -2038,12 +2042,7 @@ export default function App() {
  };
 
  const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection' || currentView === 'whiteboard';
- const hideAppChrome = (isWorkspaceFocus && currentView === 'workspace') || (isWhiteboardFocus && currentView === 'whiteboard');
-
- useEffect(() => {
-   if (currentView !== 'workspace') setIsWorkspaceFocus(false);
-   if (currentView !== 'whiteboard') setIsWhiteboardFocus(false);
- }, [currentView]); 
+ const hideAppChrome = (isWorkspaceFocus && currentView === 'workspace') || (isWhiteboardFocus && currentView === 'whiteboard'); 
 
  return (
    <div className="flex h-screen overflow-hidden bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 font-sans transition-colors duration-200">
