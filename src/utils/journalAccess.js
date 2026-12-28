@@ -121,3 +121,56 @@ export function hasJournalAccess(item, foldersList = [], sharesList = [], ownerI
 
     return false;
 }
+
+/**
+ * Trie les pages d'un dossier Carnet selon le mode choisi :
+ * - 'custom' : ordre manuel croissant (created_at, puis id)
+ * - 'updated' : dernières modifiées d'abord
+ * - 'alpha' : alphabétique A–Z
+ */
+export function sortJournalPages(pages = [], mode = 'custom') {
+    const list = Array.isArray(pages) ? [...pages] : [];
+    return list.sort((a, b) => {
+        if (mode === 'alpha') {
+            return String(a?.title || '').localeCompare(String(b?.title || ''), 'fr');
+        }
+        if (mode === 'updated') {
+            return new Date(b?.updated_at || b?.created_at || 0) - new Date(a?.updated_at || a?.created_at || 0);
+        }
+        const diff = new Date(a?.created_at || 0) - new Date(b?.created_at || 0);
+        if (diff !== 0) return diff;
+        return Number(a?.id || 0) - Number(b?.id || 0);
+    });
+}
+
+/**
+ * Réordonne une page vers le haut ou le bas via des horodatages created_at strictement croissants
+ * et toujours antérieurs à nowMs pour que toute future page créée apparaisse en fin de liste.
+ */
+export function reorderPagesByDirection(orderedPages = [], index = 0, direction = 'up', nowMs = Date.now()) {
+    const list = Array.isArray(orderedPages) ? orderedPages : [];
+    const swapIdx = direction === 'up' ? index - 1 : direction === 'down' ? index + 1 : -1;
+    if (index < 0 || index >= list.length || swapIdx < 0 || swapIdx >= list.length) {
+        return { reordered: list, changedPages: [] };
+    }
+
+    const swapped = [...list];
+    const [moved] = swapped.splice(index, 1);
+    swapped.splice(swapIdx, 0, moved);
+
+    const timestamps = swapped
+        .map((p) => new Date(p?.created_at || nowMs).getTime())
+        .filter((ts) => Number.isFinite(ts));
+    const minTs = timestamps.length > 0 ? Math.min(...timestamps) : nowMs - (swapped.length + 1) * 1000;
+    const safeBaseMs = Math.min(minTs, nowMs - (swapped.length + 1) * 1000);
+
+    const reordered = swapped.map((p, idx) => ({
+        ...p,
+        created_at: new Date(safeBaseMs + idx * 1000).toISOString(),
+    }));
+
+    const origCreatedById = new Map(list.map((p) => [String(p?.id), p?.created_at]));
+    const changedPages = reordered.filter((p) => origCreatedById.get(String(p?.id)) !== p.created_at);
+
+    return { reordered, changedPages };
+}

@@ -376,6 +376,7 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                         .note-content p { margin: 0 0 8px; }
                         .note-content ul, .note-content ol { padding-left: 20px; margin: 6px 0; }
                         .note-content blockquote { border-left: 3px solid #cbd5e1; padding-left: 10px; color: #475569; margin: 8px 0; }
+                        .note-content img { max-width: 100%; height: auto; border-radius: 8px; margin: 10px 0; display: block; }
 
                         /* CANVAS */
                         .canvas-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }

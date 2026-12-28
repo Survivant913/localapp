@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import {
-    Book, Folder, FileText, ChevronRight, Plus,
+    Book, Folder, FileText, ChevronRight, ChevronUp, ChevronDown, Plus,
     Search, Trash2, Edit2, ArrowLeft, Star, Loader2,
     Calendar, PanelLeft, X, Home, Users, Copy, Download,
     FolderPlus, FolderInput, Clock, Check, AlertCircle, Save, Printer
@@ -16,6 +16,8 @@ import {
     getDescendantFolderLevelsBottomUp,
     getRootFolder,
     hasJournalAccess,
+    reorderPagesByDirection,
+    sortJournalPages,
 } from './utils/journalAccess';
 
 const stripHtml = (html) => {
@@ -59,6 +61,13 @@ const htmlToMarkdown = (html, title) => {
         .replace(/<s[^>]*>([\s\S]*?)<\/s>/gi, '~~$1~~')
         .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`')
         .replace(/<a[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
+        .replace(/<img\b[^>]*>/gi, (tag) => {
+            const srcM = tag.match(/\bsrc=["']([^"']*)["']/i);
+            const altM = tag.match(/\balt=["']([^"']*)["']/i);
+            const src = srcM ? srcM[1] : '';
+            const alt = altM ? altM[1] : '';
+            return src ? `\n![${alt}](${src})\n` : '';
+        })
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/<\/p>/gi, '\n\n')
         .replace(/<p[^>]*>/gi, '')
@@ -104,7 +113,7 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
     const [hubFilter, setHubFilter] = useState('all'); // 'all' | 'mine' | 'shared' | 'favorites' | 'recent'
     const [hubSearch, setHubSearch] = useState('');
     const [sidebarSearch, setSidebarSearch] = useState('');
-    const [pageSort, setPageSort] = useState('updated'); // 'updated' | 'alpha' | 'created'
+    const [pageSort, setPageSort] = useState('custom'); // 'custom' | 'updated' | 'alpha'
     const [isSidebarOpen, setIsSidebarOpen] = useState(true);
     const [isZenMode, setIsZenMode] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
@@ -1042,6 +1051,7 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     .content ol { list-style-type: decimal; padding-left: 22px; }
                     .content hr { border: none; border-top: 1px solid #d4d4d8; margin: 18px 0; }
                     .content a { color: #2563eb; text-decoration: underline; }
+                    .content img { max-width: 100%; height: auto; border-radius: 8px; margin: 12px 0; display: block; }
                     p, li, blockquote, pre { page-break-inside: avoid; }
                     h1, h2, h3 { page-break-after: avoid; }
                 </style>
@@ -1567,11 +1577,38 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
         ? accessiblePages.filter(p => `${p.title || ''} ${stripHtml(p.content)}`.toLowerCase().includes(sq))
         : pagesInCurrent;
 
-    const displayedPages = [...rawDisplayedPages].sort((a, b) => {
-        if (pageSort === 'alpha') return (a.title || '').localeCompare(b.title || '', 'fr');
-        if (pageSort === 'created') return new Date(a.created_at || 0) - new Date(b.created_at || 0);
-        return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
-    });
+    const displayedPages = sortJournalPages(rawDisplayedPages, pageSort);
+
+    const movePage = async (index, direction, e) => {
+        if (e) e.stopPropagation();
+        if (pageSort !== 'custom' || sq) return;
+        const { changedPages, reordered } = reorderPagesByDirection(displayedPages, index, direction);
+        if (changedPages.length === 0) return;
+
+        const createdById = new Map(reordered.map(p => [String(p.id), p.created_at]));
+        setAllPages(prev => prev.map(p => (createdById.has(String(p.id)) ? { ...p, created_at: createdById.get(String(p.id)) } : p)));
+        patchGlobalJournal(prev => ({
+            ...prev,
+            journal_pages: (prev.journal_pages || []).map(p =>
+                createdById.has(String(p.id)) ? { ...p, created_at: createdById.get(String(p.id)) } : p
+            ),
+        }));
+
+        try {
+            const results = await Promise.all(
+                changedPages.map(p =>
+                    supabase.from('journal_pages').update({ created_at: p.created_at }).eq('id', p.id)
+                )
+            );
+            if (results.some(r => r.error)) {
+                console.error('Erreur réorganisation pages Carnet:', results.find(r => r.error)?.error);
+                resyncJournal?.();
+            }
+        } catch (err) {
+            console.error('Erreur réorganisation pages Carnet:', err);
+            resyncJournal?.();
+        }
+    };
 
     const currentFolder = accessibleFolders.find(f => f.id === currentFolderId);
     const activeNotebook = accessibleFolders.find(f => f.id === activeNotebookId);
@@ -1720,9 +1757,9 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                             <span className="shrink-0">Docs ({displayedPages.length})</span>
                             <div className="flex items-center gap-0.5 bg-zinc-100 dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded p-0.5">
                                 {[
+                                    { id: 'custom', label: 'Ordre' },
                                     { id: 'updated', label: 'Récents' },
                                     { id: 'alpha', label: 'A–Z' },
-                                    { id: 'created', label: 'Date' },
                                 ].map(opt => (
                                     <button
                                         key={opt.id}
@@ -1738,7 +1775,7 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                     )}
 
                     {/* Documents */}
-                    {displayedPages.map(page => {
+                    {displayedPages.map((page, index) => {
                         const isSelected = activePageId === page.id;
                         return (
                             <div
@@ -1747,6 +1784,28 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
                                 className={`group flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer transition-colors border ${isSelected ? 'bg-zinc-100 dark:bg-[#141416] border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white' : 'border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/70 dark:hover:bg-zinc-900'}`}
                             >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    {pageSort === 'custom' && !sq && displayedPages.length > 1 && (
+                                        <div className="flex flex-col gap-0.5 opacity-30 group-hover:opacity-100 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => movePage(index, 'up', e)}
+                                                disabled={index === 0}
+                                                className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white disabled:opacity-20 p-0.5 leading-none"
+                                                title="Monter"
+                                            >
+                                                <ChevronUp size={11} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={(e) => movePage(index, 'down', e)}
+                                                disabled={index === displayedPages.length - 1}
+                                                className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white disabled:opacity-20 p-0.5 leading-none"
+                                                title="Descendre"
+                                            >
+                                                <ChevronDown size={11} />
+                                            </button>
+                                        </div>
+                                    )}
                                     <FileText size={14} className={`shrink-0 ${isSelected ? 'text-zinc-900 dark:text-white' : 'text-zinc-400'}`} />
                                     <div className="min-w-0 flex-1">
                                         <div className={`truncate text-xs ${isSelected ? 'font-bold' : 'font-medium'}`}>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
 import TiptapEditor from '../TiptapEditor';
+import { reorderPagesByDirection } from '../utils/journalAccess';
 import {
     Plus, Trash2, FileText, Menu, ChevronUp, ChevronDown,
     Search, Copy, Clock
@@ -145,24 +146,13 @@ export default function WorkspaceEditor({ venture, currentUserEmail }) {
 
     const movePage = async (index, direction, e) => {
         e.stopPropagation();
-        const swapIdx = direction === 'up' ? index - 1 : direction === 'down' ? index + 1 : -1;
-        if (swapIdx < 0 || swapIdx >= pages.length) return;
+        const { reordered, changedPages } = reorderPagesByDirection(pages, index, direction);
+        if (changedPages.length === 0) return;
 
-        const newPages = [...pages];
-        const [moved] = newPages.splice(index, 1);
-        newPages.splice(swapIdx, 0, moved);
-
-        const baseMs = Math.min(
-            ...newPages.map(p => new Date(p.created_at || Date.now()).getTime())
-        ) || Date.now();
-        const reordered = newPages.map((p, idx) => ({
-            ...p,
-            created_at: new Date(baseMs + idx * 1000).toISOString(),
-        }));
         setPages(reordered);
 
         await Promise.all(
-            reordered.map(p =>
+            changedPages.map(p =>
                 supabase.from('venture_pages').update({ created_at: p.created_at }).eq('id', p.id)
             )
         );
