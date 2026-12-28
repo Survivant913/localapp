@@ -3,6 +3,17 @@ import { isValidEmail, normalizeEmail } from './projectHelpers.js';
 
 export { isValidEmail, normalizeEmail };
 
+export const CANVAS_TINTS = [
+    { id: 'default', label: 'Défaut', swatch: '#d4d4d8', lightBg: '', darkBg: '' },
+    { id: 'warm', label: 'Papier chaud', swatch: '#f5efe6', lightBg: '#faf6ef', darkBg: '#13110e' },
+    { id: 'slate', label: 'Ardoise', swatch: '#dbeafe', lightBg: '#f1f5f9', darkBg: '#0b1018' },
+    { id: 'sage', label: 'Sauge', swatch: '#d1fae5', lightBg: '#f2f7f4', darkBg: '#0b1410' },
+    { id: 'violet', label: 'Brume', swatch: '#ede9fe', lightBg: '#f6f3fb', darkBg: '#110e19' },
+];
+
+export const getCanvasTintObj = (tintId = 'default') =>
+    CANVAS_TINTS.find((t) => t.id === tintId) || CANVAS_TINTS[0];
+
 export const WHITEBOARD_COLORS = [
     {
         id: 'zinc',
@@ -262,6 +273,7 @@ export const makeDefaultElement = (type, partial = {}) => {
             width: Math.max(240, Number(partial.width ?? 640)),
             height: Math.max(180, Number(partial.height ?? 420)),
             title: String(partial.title ?? 'Zone sans titre'),
+            magnetic: partial.magnetic !== false,
             color: partial.color || 'zinc',
             locked: Boolean(partial.locked),
             zIndex: partial.zIndex ?? 1,
@@ -931,6 +943,91 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'funnel') {
+        const steps = Array.isArray(partial.steps) && partial.steps.length > 0
+            ? partial.steps
+                .filter((s) => s && typeof s === 'object')
+                .map((s, idx) => ({
+                    id: String(s.id || createElementId('fst')),
+                    label: String(s.label ?? `Étape ${idx + 1}`),
+                    value: Math.max(0, Number(s.value) || 0),
+                    color: s.color && WHITEBOARD_COLOR_MAP[s.color]
+                        ? s.color
+                        : WHITEBOARD_COLORS[(idx + 2) % WHITEBOARD_COLORS.length].id,
+                }))
+            : [
+                { id: createElementId('fst'), label: 'Visiteurs', value: 5000, color: 'blue' },
+                { id: createElementId('fst'), label: 'Leads', value: 650, color: 'violet' },
+                { id: createElementId('fst'), label: 'Devis', value: 180, color: 'amber' },
+                { id: createElementId('fst'), label: 'Clients', value: 65, color: 'emerald' },
+            ];
+        return {
+            id,
+            type: 'funnel',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(320, Number(partial.width ?? 450)),
+            height: Math.max(230, Number(partial.height ?? 320)),
+            title: String(partial.title ?? 'Tunnel de Conversion'),
+            steps,
+            color: partial.color || 'violet',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'profitability') {
+        return {
+            id,
+            type: 'profitability',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(320, Number(partial.width ?? 400)),
+            height: Math.max(250, Number(partial.height ?? 320)),
+            title: String(partial.title ?? 'Simulateur Rentabilité'),
+            unitPrice: Number.isFinite(Number(partial.unitPrice)) ? Number(partial.unitPrice) : 90,
+            unitCost: Number.isFinite(Number(partial.unitCost)) ? Number(partial.unitCost) : 30,
+            fixedCosts: Number.isFinite(Number(partial.fixedCosts)) ? Number(partial.fixedCosts) : 2400,
+            units: Number.isFinite(Number(partial.units)) ? Math.max(0, Number(partial.units)) : 60,
+            currency: String(partial.currency ?? '€').slice(0, 6) || '€',
+            linkedTableId: partial.linkedTableId ? String(partial.linkedTableId) : null,
+            linkedColId: partial.linkedColId ? String(partial.linkedColId) : null,
+            color: partial.color || 'emerald',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'moodboard') {
+        const items = Array.isArray(partial.items)
+            ? partial.items
+                .filter((it) => it && it.src)
+                .map((it) => ({
+                    id: String(it.id || createElementId('mb')),
+                    src: String(it.src),
+                    caption: String(it.caption ?? ''),
+                }))
+            : [];
+        const swatches = Array.isArray(partial.swatches) && partial.swatches.length > 0
+            ? partial.swatches.map((s) => String(s)).filter((s) => /^#[0-9a-f]{6}$/i.test(s)).slice(0, 10)
+            : ['#18181b', '#3b82f6', '#10b981', '#f59e0b'];
+        return {
+            id,
+            type: 'moodboard',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(320, Number(partial.width ?? 480)),
+            height: Math.max(240, Number(partial.height ?? 360)),
+            title: String(partial.title ?? 'Moodboard'),
+            columns: Number(partial.columns) === 3 ? 3 : 2,
+            items,
+            swatches,
+            color: partial.color || 'rose',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -1084,6 +1181,7 @@ export const normalizeWhiteboardData = (raw) => {
         if (src.meta.timer && typeof src.meta.timer === 'object') meta.timer = src.meta.timer;
         if (src.meta.workshopLock && typeof src.meta.workshopLock === 'object') meta.workshopLock = src.meta.workshopLock;
         if (Array.isArray(src.meta.snapshots)) meta.snapshots = src.meta.snapshots;
+        if (typeof src.meta.bgTint === 'string' && CANVAS_TINTS.some((t) => t.id === src.meta.bgTint)) meta.bgTint = src.meta.bgTint;
     }
     return {
         version: 1,
@@ -1128,6 +1226,7 @@ export const hydrateYDocFromBoard = (ydoc, board) => {
             if (norm.meta.timer && !yMeta.get('timer')) yMeta.set('timer', norm.meta.timer);
             if (norm.meta.workshopLock && !yMeta.get('workshopLock')) yMeta.set('workshopLock', norm.meta.workshopLock);
             if (Array.isArray(norm.meta.snapshots) && !yMeta.get('snapshots')) yMeta.set('snapshots', norm.meta.snapshots);
+            if (norm.meta.bgTint && !yMeta.get('bgTint')) yMeta.set('bgTint', norm.meta.bgTint);
         }
         if (yElements.size === 0 && norm.elements.length > 0) {
             for (const el of norm.elements) {
@@ -1162,6 +1261,8 @@ export const exportBoardSnapshotFromYDoc = (ydoc, options = {}) => {
     if (lockMeta && typeof lockMeta === 'object') metaOut.workshopLock = lockMeta;
     const snapsMeta = yMeta.get('snapshots');
     if (Array.isArray(snapsMeta) && snapsMeta.length > 0) metaOut.snapshots = snapsMeta;
+    const tintMeta = yMeta.get('bgTint');
+    if (typeof tintMeta === 'string' && tintMeta !== 'default' && CANVAS_TINTS.some((t) => t.id === tintMeta)) metaOut.bgTint = tintMeta;
 
     const portals = {};
     if (ydoc?.share && typeof ydoc.share.forEach === 'function') {
@@ -1336,6 +1437,21 @@ export const collectElementSearchParts = (el, allElements = []) => {
                 if (it?.time) parts.push(it.time);
                 if (it?.title) parts.push(it.title);
             }
+        }
+    }
+    if (el.type === 'funnel' && Array.isArray(el.steps)) {
+        for (const st of el.steps) {
+            if (st?.label) parts.push(st.label);
+        }
+    }
+    if (el.type === 'moodboard') {
+        if (Array.isArray(el.items)) {
+            for (const it of el.items) {
+                if (it?.caption) parts.push(it.caption);
+            }
+        }
+        if (Array.isArray(el.swatches)) {
+            parts.push(...el.swatches);
         }
     }
     return parts;
@@ -2759,6 +2875,55 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
             continue;
         }
 
+        if (el.type === 'funnel') {
+            const metrics = computeFunnelMetrics(el);
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Tunnel').slice(0, 36))} (${metrics.overallRate}%)</text>`);
+            const stepH = Math.max(24, Math.floor((h - 52) / Math.max(1, metrics.steps.length)));
+            metrics.steps.slice(0, 7).forEach((st, idx) => {
+                const sc = getWhiteboardColor(st.color);
+                const maxBw = Math.max(80, w - 36);
+                const bw = Math.max(26, (maxBw * st.pctFromFirst) / 100);
+                const bx = x + 18 + (maxBw - bw) / 2;
+                const by = y + 40 + idx * stepH;
+                chunks.push(`<rect x="${bx.toFixed(1)}" y="${by}" width="${bw.toFixed(1)}" height="${Math.max(16, stepH - 6)}" rx="6" fill="${sc.swatch}" opacity="0.88"/>`);
+                chunks.push(`<text x="${x + w / 2}" y="${by + Math.max(12, Math.round((stepH - 6) * 0.65))}" text-anchor="middle" font-family="monospace" font-size="10" font-weight="bold" fill="#ffffff">${escapeXml(String(st.label).slice(0, 14))}: ${st.value}</text>`);
+            });
+            continue;
+        }
+
+        if (el.type === 'profitability') {
+            const pm = computeProfitabilityMetrics(el, elements);
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Rentabilité').slice(0, 38))}</text>`);
+            const netHex = pm.netProfit >= 0 ? '#10b981' : '#f43f5e';
+            chunks.push(`<text x="${x + 16}" y="${y + 62}" font-family="monospace" font-size="22" font-weight="800" fill="${netHex}">${pm.netProfit >= 0 ? '+' : ''}${pm.netProfit.toLocaleString('fr-FR')} ${escapeXml(pm.currency)}</text>`);
+            chunks.push(`<text x="${x + 16}" y="${y + 88}" font-family="monospace" font-size="11" fill="${inkHex}">Seuil: ${pm.viable ? `${pm.breakEvenUnits} u (${pm.breakEvenRevenue.toLocaleString('fr-FR')} ${escapeXml(pm.currency)})` : 'Marge ≤ 0'}</text>`);
+            chunks.push(`<text x="${x + 16}" y="${y + 110}" font-family="monospace" font-size="10" fill="${inkHex}" opacity="0.75">Marge unit.: ${pm.unitMargin} ${escapeXml(pm.currency)} (${pm.marginRatePct}%)</text>`);
+            continue;
+        }
+
+        if (el.type === 'moodboard') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Moodboard').slice(0, 36))}</text>`);
+            const swList = Array.isArray(el.swatches) ? el.swatches : [];
+            swList.slice(0, 6).forEach((hex, idx) => {
+                chunks.push(`<circle cx="${x + w - 20 - idx * 16}" cy="${y + 22}" r="5.5" fill="${escapeXml(hex)}" stroke="${cardBgHex}" stroke-width="1"/>`);
+            });
+            const imgs = Array.isArray(el.items) ? el.items.filter((i) => i?.src).slice(0, 6) : [];
+            const cols = Number(el.columns) === 3 ? 3 : 2;
+            const cellW = (w - 36) / cols;
+            const cellH = Math.max(54, Math.min(110, (h - 54) / Math.max(1, Math.ceil(imgs.length / cols))));
+            imgs.forEach((it, idx) => {
+                const col = idx % cols;
+                const row = Math.floor(idx / cols);
+                const ix = x + 14 + col * (cellW + 4);
+                const iy = y + 40 + row * (cellH + 4);
+                chunks.push(`<image href="${escapeXml(it.src)}" x="${ix}" y="${iy}" width="${Math.max(20, cellW)}" height="${Math.max(20, cellH)}" preserveAspectRatio="xMidYMid slice"/>`);
+            });
+            continue;
+        }
+
         if (el.type === 'matrix') {
             chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
             chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Matrice 2×2').slice(0, 42))}</text>`);
@@ -3373,4 +3538,126 @@ export const parseTimeSortMinutes = (timeStr = '') => {
     const mm = m[2] ? Number(m[2]) : 0;
     if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh > 24 || mm > 59) return 9999;
     return hh * 60 + mm;
+};
+
+// --- HELPERS CADRES MAGNÉTIQUES, TUNNEL DE CONVERSION & RENTABILITÉ ---
+
+export const getFrameContainedElementIds = (frameEl, elements = [], alreadyExcludedIds = new Set()) => {
+    if (!frameEl || frameEl.type !== 'frame' || frameEl.magnetic === false) return [];
+    const fx = Number(frameEl.x || 0);
+    const fy = Number(frameEl.y || 0);
+    const fw = Number(frameEl.width || 0);
+    const fh = Number(frameEl.height || 0);
+    const fx2 = fx + fw;
+    const fy2 = fy + fh;
+    const contained = [];
+
+    for (const item of elements || []) {
+        if (!item || item.id === frameEl.id || item.locked || item.type === 'connector') continue;
+        if (alreadyExcludedIds.has(item.id)) continue;
+        const ix = Number(item.x || 0);
+        const iy = Number(item.y || 0);
+        const iw = Number(item.width || 160);
+        const ih = Number(item.height || 100);
+
+        if (item.type === 'frame') {
+            const smallerAndInside =
+                iw * ih < fw * fh &&
+                ix >= fx &&
+                iy >= fy &&
+                ix + iw <= fx2 &&
+                iy + ih <= fy2;
+            if (smallerAndInside) contained.push(item.id);
+            continue;
+        }
+
+        const cx = ix + iw / 2;
+        const cy = iy + ih / 2;
+        if (cx >= fx && cx <= fx2 && cy >= fy && cy <= fy2) {
+            contained.push(item.id);
+        }
+    }
+    return contained;
+};
+
+export const computeFunnelMetrics = (el) => {
+    const rawSteps = Array.isArray(el?.steps) ? el.steps : [];
+    const firstVal = Math.max(0, Number(rawSteps[0]?.value) || 0);
+    const lastVal = rawSteps.length > 0 ? Math.max(0, Number(rawSteps[rawSteps.length - 1]?.value) || 0) : 0;
+
+    const steps = rawSteps.map((st, idx) => {
+        const val = Math.max(0, Number(st?.value) || 0);
+        const prevVal = idx > 0 ? Math.max(0, Number(rawSteps[idx - 1]?.value) || 0) : val;
+        const pctFromFirst = firstVal > 0 ? Math.round((val / firstVal) * 1000) / 10 : (idx === 0 && val > 0 ? 100 : 0);
+        const stepRate = idx === 0 ? 100 : (prevVal > 0 ? Math.round((val / prevVal) * 1000) / 10 : 0);
+        return {
+            id: st?.id || `fst_${idx}`,
+            label: String(st?.label ?? `Étape ${idx + 1}`),
+            value: val,
+            color: st?.color || 'blue',
+            pctFromFirst: Math.min(100, pctFromFirst),
+            stepRate,
+        };
+    });
+
+    const overallRate = firstVal > 0 ? Math.round((lastVal / firstVal) * 1000) / 10 : 0;
+    return { steps, firstVal, lastVal, overallRate };
+};
+
+export const computeProfitabilityMetrics = (el, allElements = []) => {
+    const unitPrice = Number(el?.unitPrice ?? 0) || 0;
+    const unitCost = Number(el?.unitCost ?? 0) || 0;
+    const units = Math.max(0, Number(el?.units ?? 0) || 0);
+    const currency = String(el?.currency || '€').slice(0, 6) || '€';
+
+    let fixedCosts = Math.max(0, Number(el?.fixedCosts ?? 0) || 0);
+    let isLinked = false;
+    let linkedTableTitle = '';
+
+    if (el?.linkedTableId && Array.isArray(allElements)) {
+        const table = allElements.find((t) => t && t.type === 'table' && String(t.id) === String(el.linkedTableId));
+        if (table) {
+            const totals = computeTableColumnTotals(table);
+            const targetColId = el.linkedColId && totals[el.linkedColId] ? el.linkedColId : Object.keys(totals)[0];
+            if (targetColId && totals[targetColId]) {
+                fixedCosts = Math.max(0, Math.round(totals[targetColId].sum * 100) / 100);
+                isLinked = true;
+                linkedTableTitle = table.title || 'Tableau';
+            }
+        }
+    }
+
+    const unitMargin = Math.round((unitPrice - unitCost) * 100) / 100;
+    const marginRatePct = unitPrice > 0 ? Math.round((unitMargin / unitPrice) * 1000) / 10 : 0;
+    const revenue = Math.round(unitPrice * units * 100) / 100;
+    const totalVariableCosts = Math.round(unitCost * units * 100) / 100;
+    const totalCosts = Math.round((fixedCosts + totalVariableCosts) * 100) / 100;
+    const netProfit = Math.round((revenue - totalCosts) * 100) / 100;
+
+    const viable = unitMargin > 0;
+    const breakEvenUnits = viable ? Math.ceil(fixedCosts / unitMargin) : null;
+    const breakEvenRevenue = viable ? Math.round(breakEvenUnits * unitPrice * 100) / 100 : null;
+    const progressToBreakEvenPct = viable && breakEvenUnits > 0
+        ? Math.min(100, Math.round((units / breakEvenUnits) * 100))
+        : (viable && fixedCosts === 0 ? 100 : 0);
+
+    return {
+        unitPrice,
+        unitCost,
+        fixedCosts,
+        units,
+        currency,
+        unitMargin,
+        marginRatePct,
+        revenue,
+        totalVariableCosts,
+        totalCosts,
+        netProfit,
+        viable,
+        breakEvenUnits,
+        breakEvenRevenue,
+        progressToBreakEvenPct,
+        isLinked,
+        linkedTableTitle,
+    };
 };

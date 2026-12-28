@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     PenTool, Plus, Search, Users, Trash2, Edit3, Check, X, LogOut,
-    Copy, RefreshCw, AlertTriangle, ArrowRight,
+    Copy, AlertTriangle, ArrowRight,
     Layers, Eye, Upload, BookmarkPlus
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
@@ -700,14 +700,6 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                                 className="pl-8 pr-3 py-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none focus:border-zinc-500 w-52"
                             />
                         </div>
-                        <button
-                            type="button"
-                            onClick={fetchWhiteboards}
-                            className="p-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
-                            title="Actualiser"
-                        >
-                            <RefreshCw size={15} />
-                        </button>
                         <label
                             className="px-3 py-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer flex items-center gap-1.5"
                             title="Importer un tableau exporté (.json)"

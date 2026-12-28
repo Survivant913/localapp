@@ -13,7 +13,7 @@ import {
     BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
     FileText, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
-    Shapes, Search, Sparkles, X, ChevronUp
+    Shapes, Search, Sparkles, X, ChevronUp, Filter, Calculator, Images
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -22,6 +22,7 @@ import {
     buildConnectorSvgPath,
     buildPdfFromJpegPages,
     buildWhiteboardExportSvg,
+    CANVAS_TINTS,
     cloneElementsGroupWithConnectors,
     computeGatherViewport,
     computeMindmapChildPlacement,
@@ -31,10 +32,12 @@ import {
     createElementId,
     distributeElements,
     exportBoardSnapshotFromYDoc,
+    getCanvasTintObj,
     getConnectorEndpoints,
     getCursorColorForUser,
     getElementAnchorPoint,
     getElementBoundingBox,
+    getFrameContainedElementIds,
     getMindmapVisibilityState,
     getPortalYMapNames,
     getWhiteboardColor,
@@ -67,6 +70,7 @@ import WhiteboardLayersPanel from './WhiteboardLayersPanel';
 const FOCUSABLE_TOOL_TYPES = new Set([
     'doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
     'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
+    'funnel', 'profitability', 'moodboard',
 ]);
 
 const TOOLS = [
@@ -84,7 +88,10 @@ const TOOLS = [
     { id: 'chart', label: 'Graphique Visuel', icon: BarChart3 },
     { id: 'scorecard', label: 'Comparatif Pondéré', icon: Scale },
     { id: 'kpi', label: 'Indicateur KPI', icon: Gauge },
+    { id: 'funnel', label: 'Tunnel de Conversion', icon: Filter },
+    { id: 'profitability', label: 'Simulateur Rentabilité', icon: Calculator },
     { id: 'planner_week', label: 'Planning Semaine', icon: CalendarDays },
+    { id: 'moodboard', label: 'Moodboard / Galerie', icon: Images },
     { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
     { id: 'matrix', label: 'Matrice 2×2 (Q)', icon: LayoutGrid, key: 'q' },
     { id: 'timeline', label: 'Frise Timeline (J)', icon: Milestone, key: 'j' },
@@ -108,6 +115,9 @@ const getMinSizeForElement = (el) => {
         case 'chart': return { minW: 300, minH: 220 };
         case 'scorecard': return { minW: 380, minH: 240 };
         case 'kpi': return { minW: 210, minH: 135 };
+        case 'funnel': return { minW: 320, minH: 230 };
+        case 'profitability': return { minW: 320, minH: 250 };
+        case 'moodboard': return { minW: 320, minH: 240 };
         case 'planner_week': return { minW: 460, minH: 250 };
         case 'kanban': return { minW: 360, minH: 240 };
         case 'matrix': return { minW: 440, minH: 340 };
@@ -188,6 +198,7 @@ export default function WhiteboardCanvas({
     const [tableElements, setTableElements] = useState([]);
     const [liveBoxes, setLiveBoxes] = useState(null);
     const [bgStyle, setBgStyle] = useState(board?.bg_style || board?.data?.bgStyle || 'dots');
+    const [bgTint, setBgTint] = useState(board?.data?.meta?.bgTint || 'default');
     const [isDarkTheme, setIsDarkTheme] = useState(() =>
         typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
     );
@@ -600,6 +611,8 @@ export default function WhiteboardCanvas({
 
         const nextBg = levelMeta.get('bgStyle');
         setBgStyle(nextBg || (curPortalId ? 'dots' : (boardBgFallbackRef.current || 'dots')));
+        const nextTint = levelMeta.get('bgTint') || rootMeta.get('bgTint') || 'default';
+        setBgTint(CANVAS_TINTS.some((t) => t.id === nextTint) ? nextTint : 'default');
 
         const nextTimer = rootMeta.get('timer');
         if (nextTimer && typeof nextTimer === 'object') {
@@ -1131,6 +1144,9 @@ export default function WhiteboardCanvas({
             chart: [430, 300],
             scorecard: [560, 330],
             kpi: [270, 172],
+            funnel: [450, 320],
+            profitability: [400, 320],
+            moodboard: [480, 360],
             planner_week: [760, 340],
             kanban: [680, 360],
             matrix: [640, 480],
@@ -1267,6 +1283,16 @@ export default function WhiteboardCanvas({
         }, 'local');
     };
 
+    const changeBgTint = (nextTint) => {
+        if (!canEdit || !ydocRef.current) return;
+        setBgTint(nextTint);
+        const { metaKey } = getPortalYMapNames(activePortalIdRef.current);
+        const yMeta = ydocRef.current.getMap(metaKey);
+        ydocRef.current.transact(() => {
+            yMeta.set('bgTint', nextTint);
+        }, 'local');
+    };
+
     const handleUndo = () => {
         if (canEdit && undoManagerRef.current?.canUndo()) {
             undoManagerRef.current.undo();
@@ -1327,7 +1353,7 @@ export default function WhiteboardCanvas({
                     reject(new Error('Canvas context unavailable'));
                     return;
                 }
-                ctx.fillStyle = isDark ? '#09090b' : '#f4f4f5';
+                ctx.fillStyle = isDark ? (getCanvasTintObj(bgTint).darkBg || '#09090b') : (getCanvasTintObj(bgTint).lightBg || '#f4f4f5');
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
                 ctx.scale(scale, scale);
                 ctx.drawImage(img, 0, 0);
@@ -1362,13 +1388,15 @@ export default function WhiteboardCanvas({
         }
     };
 
-    const handleExportPdfSlides = async () => {
+    const handleExportPdfSlides = async (singleTargetRect = null, customFileName = null) => {
         if (isExportingPdf) return;
         setShowExportMenu(false);
         setIsExportingPdf(true);
         try {
             const isDark = document.documentElement.classList.contains('dark');
-            const targets = presentationFrames.length > 0 ? presentationFrames : [null];
+            const targets = singleTargetRect
+                ? [singleTargetRect]
+                : (presentationFrames.length > 0 ? presentationFrames : [null]);
             const pages = [];
             for (const fr of targets) {
                 const svgStr = buildWhiteboardExportSvg(elements, isDark, fr);
@@ -1385,7 +1413,8 @@ export default function WhiteboardCanvas({
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `${(board?.title || 'atelier').replace(/[^a-z0-9_-]/gi, '_')}_slides.pdf`;
+                const suffix = customFileName ? `_${customFileName.replace(/[^a-z0-9_-]/gi, '_')}` : '_slides';
+                a.download = `${(board?.title || 'atelier').replace(/[^a-z0-9_-]/gi, '_')}${suffix}.pdf`;
                 a.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1500);
                 setTemplateNotice(`PDF exporté (${pages.length} page${pages.length > 1 ? 's' : ''})`);
@@ -1948,19 +1977,31 @@ export default function WhiteboardCanvas({
         });
         if (draggableIds.length === 0) return;
 
+        // Cadre magnétique : déplacer un cadre entraîne automatiquement son contenu non verrouillé
+        const combinedDragSet = new Set(draggableIds);
+        for (const id of draggableIds) {
+            const item = elementsById.get(id);
+            if (item && item.type === 'frame' && item.magnetic !== false) {
+                const childIds = getFrameContainedElementIds(item, elements, combinedDragSet);
+                childIds.forEach((cid) => combinedDragSet.add(cid));
+            }
+        }
+
         const startPositions = new Map();
         let minGX = Infinity;
         let minGY = Infinity;
         let maxGX = -Infinity;
         let maxGY = -Infinity;
-        draggableIds.forEach((id) => {
+        combinedDragSet.forEach((id) => {
             const item = elementsById.get(id);
             if (item) {
                 startPositions.set(id, { x: item.x, y: item.y });
-                minGX = Math.min(minGX, Number(item.x || 0));
-                minGY = Math.min(minGY, Number(item.y || 0));
-                maxGX = Math.max(maxGX, Number(item.x || 0) + Number(item.width || 160));
-                maxGY = Math.max(maxGY, Number(item.y || 0) + Number(item.height || 100));
+                if (draggableIds.includes(id) || item.type !== 'frame') {
+                    minGX = Math.min(minGX, Number(item.x || 0));
+                    minGY = Math.min(minGY, Number(item.y || 0));
+                    maxGX = Math.max(maxGX, Number(item.x || 0) + Number(item.width || 160));
+                    maxGY = Math.max(maxGY, Number(item.y || 0) + Number(item.height || 100));
+                }
             }
         });
         const neighborBoxes = elements
@@ -2475,6 +2516,36 @@ export default function WhiteboardCanvas({
                     height: h,
                     zIndex: Date.now(),
                 });
+            } else if (inter.tool === 'funnel') {
+                const w = isClickDrop ? 450 : Math.max(320, draggedW);
+                const h = isClickDrop ? 320 : Math.max(230, draggedH);
+                newEl = makeDefaultElement('funnel', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'profitability') {
+                const w = isClickDrop ? 400 : Math.max(320, draggedW);
+                const h = isClickDrop ? 320 : Math.max(250, draggedH);
+                newEl = makeDefaultElement('profitability', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'moodboard') {
+                const w = isClickDrop ? 480 : Math.max(320, draggedW);
+                const h = isClickDrop ? 360 : Math.max(240, draggedH);
+                newEl = makeDefaultElement('moodboard', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
             } else if (inter.tool === 'table') {
                 const w = isClickDrop ? 480 : Math.max(280, draggedW);
                 const h = isClickDrop ? 250 : Math.max(180, draggedH);
@@ -2688,14 +2759,18 @@ export default function WhiteboardCanvas({
         });
     };
 
-    // --- FOND GRILLE / POINTS ---
+    // --- FOND GRILLE / POINTS + TEINTE PERSONNALISÉE ---
     const bgCanvasStyle = useMemo(() => {
         const size = Math.max(12, GRID_SIZE * viewport.zoom);
         const ox = ((viewport.x % size) + size) % size;
         const oy = ((viewport.y % size) + size) % size;
+        const tintObj = getCanvasTintObj(bgTint);
+        const customBg = isDarkTheme ? tintObj.darkBg : tintObj.lightBg;
+        const baseColorStyle = customBg ? { backgroundColor: customBg } : {};
         if (bgStyle === 'dots') {
             const dotColor = isDarkTheme ? 'rgba(161, 161, 170, 0.35)' : 'rgba(63, 63, 70, 0.42)';
             return {
+                ...baseColorStyle,
                 backgroundImage: `radial-gradient(circle, ${dotColor} 1.35px, transparent 1.35px)`,
                 backgroundSize: `${size}px ${size}px`,
                 backgroundPosition: `${ox}px ${oy}px`,
@@ -2704,14 +2779,15 @@ export default function WhiteboardCanvas({
         if (bgStyle === 'grid') {
             const lineColor = isDarkTheme ? 'rgba(161, 161, 170, 0.14)' : 'rgba(63, 63, 70, 0.22)';
             return {
+                ...baseColorStyle,
                 backgroundImage:
                     `linear-gradient(to right, ${lineColor} 1px, transparent 1px), linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`,
                 backgroundSize: `${size}px ${size}px`,
                 backgroundPosition: `${ox}px ${oy}px`,
             };
         }
-        return {};
-    }, [bgStyle, isDarkTheme, viewport.x, viewport.y, viewport.zoom]);
+        return baseColorStyle;
+    }, [bgStyle, bgTint, isDarkTheme, viewport.x, viewport.y, viewport.zoom]);
 
     const renderElements = useMemo(() => {
         if (!liveBoxes) return elements;
@@ -3338,7 +3414,7 @@ export default function WhiteboardCanvas({
                                 <button
                                     type="button"
                                     disabled={isExportingPdf}
-                                    onClick={handleExportPdfSlides}
+                                    onClick={() => handleExportPdfSlides()}
                                     className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1.5 disabled:opacity-40"
                                 >
                                     <FileDown size={13} />
@@ -3651,11 +3727,32 @@ export default function WhiteboardCanvas({
                         <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             <button
                                 type="button"
+                                onClick={() => updateElement(primarySelected.id, { magnetic: primarySelected.magnetic === false })}
+                                className={`px-2 py-0.5 rounded border font-bold flex items-center gap-1 transition-colors ${
+                                    primarySelected.magnetic !== false
+                                        ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/40'
+                                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                }`}
+                                title={primarySelected.magnetic !== false ? 'Contenu lié : déplacer ce cadre entraîne les éléments dedans' : 'Cadre libre : déplacer uniquement le cadre'}
+                            >
+                                <Magnet size={11} /> {primarySelected.magnetic !== false ? 'Lié' : 'Cadre seul'}
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => handleExportPng(primarySelected, primarySelected.title || 'zone')}
                                 className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold flex items-center gap-1"
                                 title="Exporter uniquement le contenu de cette zone en PNG"
                             >
-                                <Download size={11} /> PNG Zone
+                                <Download size={11} /> PNG
+                            </button>
+                            <button
+                                type="button"
+                                disabled={isExportingPdf}
+                                onClick={() => handleExportPdfSlides(primarySelected, primarySelected.title || 'zone')}
+                                className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold flex items-center gap-1 disabled:opacity-40"
+                                title="Exporter uniquement cette zone en PDF"
+                            >
+                                <FileDown size={11} /> PDF
                             </button>
                         </div>
                     )}
@@ -3827,7 +3924,7 @@ export default function WhiteboardCanvas({
                         const isSelected = selectedIdSet.has(el.id);
                         const hasKids = el.type === 'mindmap_node' && (mindmapVisibility.childrenByParent.get(el.id)?.length || 0) > 0;
                         const collapsedCount = el.type === 'mindmap_node' ? (mindmapVisibility.collapsedCounts.get(el.id) || 0) : 0;
-                        const needsTables = el.type === 'chart' || el.type === 'kpi';
+                        const needsTables = el.type === 'chart' || el.type === 'kpi' || el.type === 'profitability';
                         return (
                             <WhiteboardElementCard
                                 key={el.id}
@@ -4270,6 +4367,34 @@ export default function WhiteboardCanvas({
                                     </button>
                                 );
                             })()}
+                            {(() => {
+                                const targetEl = elementsById.get(contextMenu.targetId);
+                                if (!targetEl || targetEl.type !== 'frame') return null;
+                                return (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                handleExportPng(targetEl, targetEl.title || 'zone');
+                                                setContextMenu(null);
+                                            }}
+                                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                                        >
+                                            <Download size={13} /> Exporter Zone PNG
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                handleExportPdfSlides(targetEl, targetEl.title || 'zone');
+                                                setContextMenu(null);
+                                            }}
+                                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                                        >
+                                            <FileDown size={13} /> Exporter Zone PDF
+                                        </button>
+                                    </>
+                                );
+                            })()}
                             {onSaveSnippet && (
                                 <button
                                     type="button"
@@ -4393,8 +4518,17 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => { quickCreateAt('kpi', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Gauge size={13} /> Indicateur KPI
                                     </button>
+                                    <button type="button" onClick={() => { quickCreateAt('funnel', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Filter size={13} /> Tunnel Conversion
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('profitability', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Calculator size={13} /> Rentabilité / Seuil
+                                    </button>
                                     <button type="button" onClick={() => { quickCreateAt('planner_week', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <CalendarDays size={13} /> Planning Semaine
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('moodboard', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Images size={13} /> Moodboard / Galerie
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('kanban', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Columns3 size={13} /> Tableau Kanban
@@ -4768,6 +4902,23 @@ export default function WhiteboardCanvas({
                     >
                         {bgStyle === 'grid' ? <Grid size={15} /> : bgStyle === 'dots' ? <CircleDot size={15} /> : <Square size={15} />}
                     </button>
+
+                    <div className="flex items-center gap-1 pl-1 border-l border-zinc-200 dark:border-zinc-800 shrink-0" title="Teinte du fond de toile">
+                        {CANVAS_TINTS.map((t) => (
+                            <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => changeBgTint(t.id)}
+                                title={`Fond : ${t.label}`}
+                                className={`w-3.5 h-3.5 rounded-full border transition-transform hover:scale-125 ${
+                                    bgTint === t.id
+                                        ? 'ring-2 ring-zinc-900 dark:ring-white scale-110 border-black/30'
+                                        : 'border-zinc-300 dark:border-zinc-700'
+                                }`}
+                                style={{ backgroundColor: isDarkTheme ? (t.darkBg || '#09090b') : (t.lightBg || '#ffffff') }}
+                            />
+                        ))}
+                    </div>
                 </div>
             )}
 

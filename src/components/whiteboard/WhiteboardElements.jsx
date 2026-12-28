@@ -16,10 +16,14 @@ import WhiteboardChartBlock from './WhiteboardChartBlock';
 import WhiteboardScorecardBlock from './WhiteboardScorecardBlock';
 import WhiteboardKpiBlock from './WhiteboardKpiBlock';
 import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
+import WhiteboardFunnelBlock from './WhiteboardFunnelBlock';
+import WhiteboardProfitBlock from './WhiteboardProfitBlock';
+import WhiteboardMoodboardBlock from './WhiteboardMoodboardBlock';
 
 const FOCUSABLE_TYPES = new Set([
     'doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
     'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
+    'funnel', 'profitability', 'moodboard',
 ]);
 
 const STAMP_ICON_MAP = {
@@ -617,6 +621,43 @@ function WhiteboardElementCard({
         if (el.type === 'planner_week') {
             return (
                 <WhiteboardWeekPlannerBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={handleSelectChild}
+                />
+            );
+        }
+
+        if (el.type === 'funnel') {
+            return (
+                <WhiteboardFunnelBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={handleSelectChild}
+                />
+            );
+        }
+
+        if (el.type === 'profitability') {
+            return (
+                <WhiteboardProfitBlock
+                    el={el}
+                    canEdit={canEdit}
+                    allElements={allElements}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={handleSelectChild}
+                />
+            );
+        }
+
+        if (el.type === 'moodboard') {
+            return (
+                <WhiteboardMoodboardBlock
                     el={el}
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}

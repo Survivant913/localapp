@@ -11,6 +11,9 @@ import WhiteboardChartBlock from './WhiteboardChartBlock';
 import WhiteboardScorecardBlock from './WhiteboardScorecardBlock';
 import WhiteboardKpiBlock from './WhiteboardKpiBlock';
 import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
+import WhiteboardFunnelBlock from './WhiteboardFunnelBlock';
+import WhiteboardProfitBlock from './WhiteboardProfitBlock';
+import WhiteboardMoodboardBlock from './WhiteboardMoodboardBlock';
 
 const FOCUS_LABELS = {
     doc: 'Carte Document',
@@ -19,6 +22,9 @@ const FOCUS_LABELS = {
     scorecard: 'Comparatif Pondéré',
     kpi: 'Indicateur KPI',
     planner_week: 'Planning Semaine',
+    funnel: 'Tunnel de Conversion',
+    profitability: 'Simulateur Rentabilité',
+    moodboard: 'Moodboard',
     kanban: 'Tableau Kanban',
     matrix: 'Matrice 2×2',
     timeline: 'Frise Chronologique',
@@ -162,6 +168,37 @@ export default function WhiteboardFocusModal({
         if (el.type === 'planner_week') {
             return (
                 <WhiteboardWeekPlannerBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'funnel') {
+            return (
+                <WhiteboardFunnelBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'profitability') {
+            return (
+                <WhiteboardProfitBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    allElements={allElements}
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'moodboard') {
+            return (
+                <WhiteboardMoodboardBlock
                     el={el}
                     canEdit={canEdit}
                     isFocusMode
