@@ -74,6 +74,15 @@ export const WHITEBOARD_COLORS = [
 
 export const WHITEBOARD_COLOR_MAP = Object.fromEntries(WHITEBOARD_COLORS.map(c => [c.id, c]));
 
+export const STAMP_PRESETS = [
+    { id: 'VALIDÉ', label: 'VALIDÉ', color: 'emerald' },
+    { id: 'À REVOIR', label: 'À REVOIR', color: 'amber' },
+    { id: 'URGENT', label: 'URGENT', color: 'rose' },
+    { id: 'QUESTION', label: 'QUESTION', color: 'violet' },
+    { id: 'IDÉE CLÉ', label: 'IDÉE CLÉ', color: 'blue' },
+    { id: 'BLOQUÉ', label: 'BLOQUÉ', color: 'zinc' },
+];
+
 export const CURSOR_PALETTE = [
     '#3b82f6', '#10b981', '#f59e0b', '#f43f5e', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16',
 ];
@@ -179,6 +188,7 @@ export const makeDefaultElement = (type, partial = {}) => {
             text: String(partial.text ?? ''),
             color,
             votes: Array.isArray(partial.votes) ? partial.votes : [],
+            voteCounts: partial.voteCounts && typeof partial.voteCounts === 'object' ? { ...partial.voteCounts } : undefined,
             authorEmail: String(partial.authorEmail || ''),
             locked: Boolean(partial.locked),
             zIndex,
@@ -305,6 +315,8 @@ export const makeDefaultElement = (type, partial = {}) => {
             parentId: partial.parentId || null,
             isRoot: Boolean(partial.isRoot ?? !partial.parentId),
             collapsed: Boolean(partial.collapsed),
+            votes: Array.isArray(partial.votes) ? partial.votes : [],
+            voteCounts: partial.voteCounts && typeof partial.voteCounts === 'object' ? { ...partial.voteCounts } : undefined,
             color: partial.color || 'violet',
             locked: Boolean(partial.locked),
             zIndex,
@@ -380,7 +392,58 @@ export const makeDefaultElement = (type, partial = {}) => {
             status: String(partial.status ?? 'Idée'),
             progress,
             description: String(partial.description ?? ''),
+            votes: Array.isArray(partial.votes) ? partial.votes : [],
+            voteCounts: partial.voteCounts && typeof partial.voteCounts === 'object' ? { ...partial.voteCounts } : undefined,
             color: partial.color || 'blue',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'kanban') {
+        const defaultCols = [
+            { id: createElementId('kcol'), title: 'Idées' },
+            { id: createElementId('kcol'), title: 'En cours' },
+            { id: createElementId('kcol'), title: 'Validé' },
+        ];
+        const columns = Array.isArray(partial.columns) && partial.columns.length > 0 ? partial.columns : defaultCols;
+        const firstColId = columns[0].id;
+        const secondColId = columns[1]?.id || firstColId;
+        const cards = Array.isArray(partial.cards)
+            ? partial.cards
+            : [
+                { id: createElementId('kcard'), columnId: firstColId, title: 'Première piste', tag: 'Prioritaire', note: '' },
+                { id: createElementId('kcard'), columnId: secondColId, title: 'Analyse en cours', tag: 'Normal', note: '' },
+            ];
+        return {
+            id,
+            type: 'kanban',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(360, Number(partial.width ?? 680)),
+            height: Math.max(240, Number(partial.height ?? 360)),
+            title: String(partial.title ?? 'Tableau Kanban'),
+            columns,
+            cards,
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'stamp') {
+        const kind = String(partial.stampKind || partial.label || 'VALIDÉ');
+        const preset = STAMP_PRESETS.find((s) => s.id === kind || s.label === kind);
+        return {
+            id,
+            type: 'stamp',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(110, Number(partial.width ?? 156)),
+            height: Math.max(40, Number(partial.height ?? 48)),
+            stampKind: kind,
+            label: String(partial.label || kind),
+            color: partial.color || preset?.color || 'emerald',
             locked: Boolean(partial.locked),
             zIndex,
         };
@@ -590,7 +653,22 @@ export const extractSearchableWhiteboardText = (board) => {
         if (el.url) parts.push(el.url);
         if (el.status) parts.push(el.status);
         if (el.description) parts.push(el.description);
+        if (el.stampKind) parts.push(el.stampKind);
         if (el.code) parts.push(el.code);
+        if (el.type === 'kanban') {
+            if (Array.isArray(el.columns)) {
+                for (const col of el.columns) {
+                    if (col?.title) parts.push(col.title);
+                }
+            }
+            if (Array.isArray(el.cards)) {
+                for (const card of el.cards) {
+                    if (card?.title) parts.push(card.title);
+                    if (card?.tag) parts.push(card.tag);
+                    if (card?.note) parts.push(card.note);
+                }
+            }
+        }
         if (el.type === 'checklist' && Array.isArray(el.items)) {
             for (const it of el.items) {
                 if (it?.text) parts.push(it.text);
@@ -1102,6 +1180,12 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
             continue;
         }
 
+        if (el.type === 'stamp') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="999" fill="${c.fill}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + w / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(el.label || el.stampKind || 'VALIDÉ')}</text>`);
+            continue;
+        }
+
         const boxFill = el.type === 'sticky' ? (dark ? '#27272a' : '#fef3c7') : cardBgHex;
         chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${boxFill}" stroke="${c.swatch}" stroke-width="2"/>`);
         const header = el.title || el.text || el.url || '';
@@ -1109,9 +1193,11 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
             ? (el.items || []).slice(0, 5).map((i) => `${i.done ? '[x]' : '[ ]'} ${i.text}`).join(' | ')
             : (el.type === 'table'
                 ? `${(el.columns || []).length} col · ${(el.rows || []).length} lignes`
-                : (el.type === 'card'
-                    ? `${el.status || 'Idée'} · ${Number(el.progress || 0)}%${el.description ? ' — ' + el.description : ''}`
-                    : (el.title && el.text ? el.text : (el.description || el.code || el.note || ''))));
+                : (el.type === 'kanban'
+                    ? `${(el.columns || []).length} colonnes · ${(el.cards || []).length} cartes`
+                    : (el.type === 'card'
+                        ? `${el.status || 'Idée'} · ${Number(el.progress || 0)}%${el.description ? ' — ' + el.description : ''}`
+                        : (el.title && el.text ? el.text : (el.description || el.code || el.note || '')))));
         chunks.push(`<text x="${x + 14}" y="${y + 28}" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkHex}">${escapeXml(String(header).slice(0, 48))}</text>`);
         if (body) {
             chunks.push(`<text x="${x + 14}" y="${y + 50}" font-family="sans-serif" font-size="11" fill="${c.swatch}">${escapeXml(String(body).slice(0, 62))}</text>`);
@@ -1122,7 +1208,114 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
     return chunks.join('');
 };
 
-export const createStarterBoardData = (template = 'blank', bgStyle = 'dots') => {
+// --- PRÉSENTATION (CADRES), VOTES COLLABORATIFS & MODÈLES RÉUTILISABLES ---
+
+export const sortFramesForPresentation = (elements = []) => {
+    return (elements || [])
+        .filter((e) => e && e.type === 'frame')
+        .sort((a, b) => {
+            const bandA = Math.round(Number(a.y || 0) / 220);
+            const bandB = Math.round(Number(b.y || 0) / 220);
+            if (bandA !== bandB) return bandA - bandB;
+            return Number(a.x || 0) - Number(b.x || 0);
+        });
+};
+
+export const getElementVoteStats = (el, currentEmail = '', voteSession = null) => {
+    if (!el) return { total: 0, myVotes: 0, visibleTotal: 0, isHidden: false };
+    const cleanMe = normalizeEmail(currentEmail);
+    const counts = {};
+
+    if (el.voteCounts && typeof el.voteCounts === 'object') {
+        for (const [email, raw] of Object.entries(el.voteCounts)) {
+            const norm = normalizeEmail(email);
+            const n = Math.max(0, Math.floor(Number(raw) || 0));
+            if (norm && n > 0) counts[norm] = (counts[norm] || 0) + n;
+        }
+    } else if (Array.isArray(el.votes)) {
+        for (const v of el.votes) {
+            const norm = normalizeEmail(v);
+            if (norm) counts[norm] = (counts[norm] || 0) + 1;
+        }
+    }
+
+    const total = Object.values(counts).reduce((acc, n) => acc + n, 0);
+    const myVotes = cleanMe ? (counts[cleanMe] || 0) : 0;
+    const isHidden = Boolean(voteSession?.active && voteSession?.secret && !voteSession?.revealed);
+    return {
+        total,
+        myVotes,
+        visibleTotal: isHidden ? myVotes : total,
+        isHidden,
+    };
+};
+
+export const getUserTotalVotesCast = (elements = [], currentEmail = '') => {
+    const cleanMe = normalizeEmail(currentEmail);
+    if (!cleanMe) return 0;
+    let sum = 0;
+    for (const el of elements || []) {
+        if (!el) continue;
+        sum += getElementVoteStats(el, cleanMe, null).myVotes;
+    }
+    return sum;
+};
+
+export const computeTopVotedElements = (elements = [], limit = 3) => {
+    const scored = [];
+    for (const el of elements || []) {
+        if (!el || !['sticky', 'card', 'mindmap_node'].includes(el.type)) continue;
+        const { total } = getElementVoteStats(el, '', null);
+        if (total > 0) {
+            scored.push({
+                id: el.id,
+                total,
+                title: String(el.title || el.text || 'Élément').trim().slice(0, 48),
+                type: el.type,
+            });
+        }
+    }
+    scored.sort((a, b) => b.total - a.total || a.title.localeCompare(b.title));
+    return scored.slice(0, Math.max(1, limit)).map((item, idx) => ({ ...item, rank: idx + 1 }));
+};
+
+export const buildCustomTemplateFromBoard = ({ name = 'Modèle perso', elements = [], bgStyle = 'dots' }) => {
+    const cleanBg = ['dots', 'grid', 'plain'].includes(bgStyle) ? bgStyle : 'dots';
+    const cleanElements = (elements || [])
+        .filter((e) => e && e.id && e.type)
+        .map((e) => {
+            const copy = JSON.parse(JSON.stringify(e));
+            delete copy.votes;
+            delete copy.voteCounts;
+            return copy;
+        });
+    return {
+        id: `tpl_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        name: String(name || 'Modèle perso').trim().slice(0, 80) || 'Modèle perso',
+        bgStyle: cleanBg,
+        elements: cleanElements,
+        createdAt: new Date().toISOString(),
+    };
+};
+
+export const createStarterBoardData = (template = 'blank', bgStyle = 'dots', customTemplates = []) => {
+    const customTpl = Array.isArray(customTemplates)
+        ? customTemplates.find((t) => String(t?.id) === String(template))
+        : null;
+    if (customTpl && Array.isArray(customTpl.elements)) {
+        const cloned = cloneElementsGroupWithConnectors(
+            customTpl.elements,
+            new Map(customTpl.elements.map((e) => [String(e.id), e])),
+            { x: 0, y: 0 },
+            0
+        );
+        return {
+            version: 1,
+            bgStyle: ['dots', 'grid', 'plain'].includes(customTpl.bgStyle) ? customTpl.bgStyle : (['dots', 'grid', 'plain'].includes(bgStyle) ? bgStyle : 'dots'),
+            elements: cloned,
+        };
+    }
+
     const cleanBg = ['dots', 'grid', 'plain'].includes(bgStyle) ? bgStyle : 'dots';
     if (template === 'brainstorm') {
         const frameId = createElementId('frame');
@@ -1142,6 +1335,31 @@ export const createStarterBoardData = (template = 'blank', bgStyle = 'dots') => 
             ],
         };
     }
+    if (template === 'mindmap') {
+        const root = makeDefaultElement('mindmap_node', { id: createElementId('mm'), x: -112, y: -39, text: 'Sujet Central', isRoot: true, color: 'violet', zIndex: 10 });
+        const right = makeDefaultElement('mindmap_node', { id: createElementId('mm'), parentId: root.id, x: 224, y: -115, width: 208, height: 70, text: 'Axe 1 : Objectifs', isRoot: false, color: 'blue', zIndex: 11 });
+        const right2 = makeDefaultElement('mindmap_node', { id: createElementId('mm'), parentId: root.id, x: 224, y: 45, width: 208, height: 70, text: 'Axe 2 : Actions', isRoot: false, color: 'emerald', zIndex: 12 });
+        const left = makeDefaultElement('mindmap_node', { id: createElementId('mm'), parentId: root.id, x: -432, y: -35, width: 208, height: 70, text: 'Contraintes', isRoot: false, color: 'amber', zIndex: 13 });
+        return {
+            version: 1,
+            bgStyle: cleanBg,
+            elements: [
+                root, right, right2, left,
+                makeDefaultElement('connector', { fromId: root.id, fromAnchor: 'right', toId: right.id, toAnchor: 'left', color: 'blue', zIndex: 5 }),
+                makeDefaultElement('connector', { fromId: root.id, fromAnchor: 'right', toId: right2.id, toAnchor: 'left', color: 'emerald', zIndex: 5 }),
+                makeDefaultElement('connector', { fromId: root.id, fromAnchor: 'left', toId: left.id, toAnchor: 'right', color: 'amber', zIndex: 5 }),
+            ],
+        };
+    }
+    if (template === 'kanban') {
+        return {
+            version: 1,
+            bgStyle: cleanBg,
+            elements: [
+                makeDefaultElement('kanban', { x: -340, y: -180, width: 680, height: 380, title: 'Flux Kanban' }),
+            ],
+        };
+    }
     return {
         version: 1,
         bgStyle: cleanBg,
@@ -1149,8 +1367,8 @@ export const createStarterBoardData = (template = 'blank', bgStyle = 'dots') => 
     };
 };
 
-export const buildInitialWhiteboardState = (template = 'blank', bgStyle = 'dots') => {
-    const initialData = createStarterBoardData(template, bgStyle);
+export const buildInitialWhiteboardState = (template = 'blank', bgStyle = 'dots', customTemplates = []) => {
+    const initialData = createStarterBoardData(template, bgStyle, customTemplates);
     const tempDoc = new Y.Doc();
     try {
         hydrateYDocFromBoard(tempDoc, { data: initialData, bg_style: initialData.bgStyle });

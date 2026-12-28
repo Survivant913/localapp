@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     PenTool, Plus, Search, Users, Trash2, Edit3, Check, X, LogOut,
     Copy, RefreshCw, AlertTriangle, Grid, CircleDot, Square, ArrowRight,
-    Sparkles, Layers, Eye, Upload
+    Layers, Eye, Upload, BookmarkPlus
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import {
+    buildCustomTemplateFromBoard,
     buildInitialWhiteboardState,
     filterAccessibleWhiteboards,
     getWhiteboardRole,
@@ -105,12 +106,14 @@ BEGIN
   END IF;
 END $$;`;
 
-export default function WhiteboardManager({ currentUser, data }) {
+export default function WhiteboardManager({ currentUser, data, updateData }) {
     const [boards, setBoards] = useState([]);
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
     const [schemaMissing, setSchemaMissing] = useState(false);
     const [copiedSql, setCopiedSql] = useState(false);
+    const [isDraggingJson, setIsDraggingJson] = useState(false);
+    const [hubToast, setHubToast] = useState('');
 
     const [activeBoardId, setActiveBoardId] = useState(null);
     const [sharingBoardId, setSharingBoardId] = useState(null);
@@ -133,6 +136,58 @@ export default function WhiteboardManager({ currentUser, data }) {
 
     const currentUserId = currentUser?.id;
     const currentEmail = normalizeEmail(currentUser?.email || data?.profile?.email);
+
+    const templateStorageKey = currentUserId ? `alife_wb_templates_${currentUserId}` : 'alife_wb_templates_guest';
+    const [localTemplates, setLocalTemplates] = useState(() => {
+        try {
+            const raw = localStorage.getItem(templateStorageKey);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    });
+
+    const customTemplates = useMemo(() => {
+        const remote = data?.settings?.whiteboard_templates;
+        if (Array.isArray(remote) && remote.length > 0) return remote;
+        return localTemplates;
+    }, [data?.settings?.whiteboard_templates, localTemplates]);
+
+    useEffect(() => {
+        if (!hubToast) return;
+        const t = setTimeout(() => setHubToast(''), 3200);
+        return () => clearTimeout(t);
+    }, [hubToast]);
+
+    const persistCustomTemplates = (nextList) => {
+        setLocalTemplates(nextList);
+        try {
+            localStorage.setItem(templateStorageKey, JSON.stringify(nextList));
+        } catch (_) {}
+        if (updateData && data) {
+            updateData({
+                ...data,
+                settings: {
+                    ...(data.settings || {}),
+                    whiteboard_templates: nextList,
+                },
+            });
+        }
+    };
+
+    const saveCustomTemplate = ({ name, elements, bgStyle }) => {
+        const tpl = buildCustomTemplateFromBoard({ name, elements, bgStyle });
+        const nextList = [tpl, ...customTemplates.filter((t) => String(t.id) !== String(tpl.id))];
+        persistCustomTemplates(nextList);
+        setHubToast(`Modèle « ${tpl.name} » enregistré`);
+    };
+
+    const deleteCustomTemplate = (tplId) => {
+        const nextList = customTemplates.filter((t) => String(t.id) !== String(tplId));
+        persistCustomTemplates(nextList);
+        if (String(newTemplate) === String(tplId)) setNewTemplate('blank');
+    };
 
     const fetchWhiteboards = async () => {
         try {
@@ -298,7 +353,7 @@ export default function WhiteboardManager({ currentUser, data }) {
         if (!currentUserId || isCreating) return;
         setIsCreating(true);
         const title = newTitle.trim() || 'Tableau Blanc sans titre';
-        const initial = buildInitialWhiteboardState(newTemplate, newBgStyle);
+        const initial = buildInitialWhiteboardState(newTemplate, newBgStyle, customTemplates);
         const row = {
             id: `wb_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
             user_id: currentUserId,
@@ -361,9 +416,7 @@ export default function WhiteboardManager({ currentUser, data }) {
         await supabase.from('whiteboards').update({ title: clean, updated_at: new Date().toISOString() }).eq('id', boardId);
     };
 
-    const handleImportJsonFile = async (e) => {
-        const file = e.target.files?.[0];
-        e.target.value = '';
+    const importBoardFromJsonFile = async (file) => {
         if (!file || !currentUserId) return;
         try {
             const rawText = await file.text();
@@ -392,6 +445,12 @@ export default function WhiteboardManager({ currentUser, data }) {
         } catch (err) {
             alert(`Import JSON invalide : ${err.message}`);
         }
+    };
+
+    const handleImportJsonFile = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        await importBoardFromJsonFile(file);
     };
 
     const deleteBoard = async (board) => {
@@ -530,6 +589,7 @@ export default function WhiteboardManager({ currentUser, data }) {
                             String(b.id) === String(activeBoard.id) ? { ...b, ...updatedFields } : b
                         ));
                     }}
+                    onSaveAsTemplate={saveCustomTemplate}
                 />
                 {sharingBoard && (
                     <ShareWhiteboardModal
@@ -548,7 +608,35 @@ export default function WhiteboardManager({ currentUser, data }) {
     }
 
     return (
-        <div className="h-full w-full overflow-y-auto custom-scrollbar bg-zinc-50 dark:bg-[#09090b] p-6 md:p-8">
+        <div
+            onDragOver={(e) => {
+                if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
+                    e.preventDefault();
+                    setIsDraggingJson(true);
+                }
+            }}
+            onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) setIsDraggingJson(false);
+            }}
+            onDrop={async (e) => {
+                setIsDraggingJson(false);
+                const file = Array.from(e.dataTransfer?.files || []).find(
+                    (f) => f.name?.toLowerCase().endsWith('.json') || f.type === 'application/json'
+                );
+                if (file) {
+                    e.preventDefault();
+                    await importBoardFromJsonFile(file);
+                }
+            }}
+            className="h-full w-full overflow-y-auto custom-scrollbar bg-zinc-50 dark:bg-[#09090b] p-6 md:p-8 relative"
+        >
+            {isDraggingJson && (
+                <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center pointer-events-none">
+                    <div className="px-6 py-4 rounded-2xl border-2 border-dashed border-white bg-zinc-900 text-white text-sm font-mono font-bold shadow-2xl">
+                        Déposer le fichier .json pour créer le tableau
+                    </div>
+                </div>
+            )}
             <div className="max-w-6xl mx-auto space-y-6 pb-16">
                 {/* HEADER BRUT AVEC BADGE BETA */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
@@ -683,11 +771,20 @@ export default function WhiteboardManager({ currentUser, data }) {
                         <select
                             value={newTemplate}
                             onChange={(e) => setNewTemplate(e.target.value)}
-                            className="px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 outline-none"
+                            className="px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 outline-none max-w-[220px]"
                             title="Modèle de départ"
                         >
                             <option value="blank">Toile vierge</option>
-                            <option value="brainstorm">Kit démarrage (Cadre + Idées)</option>
+                            <option value="brainstorm">Kit Brainstorm (Cadre + Idées)</option>
+                            <option value="mindmap">Carte Mentale</option>
+                            <option value="kanban">Tableau Kanban</option>
+                            {customTemplates.length > 0 && (
+                                <optgroup label="Mes modèles">
+                                    {customTemplates.map((tpl) => (
+                                        <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
+                                    ))}
+                                </optgroup>
+                            )}
                         </select>
 
                         <button
@@ -699,6 +796,34 @@ export default function WhiteboardManager({ currentUser, data }) {
                         </button>
                     </div>
                 </form>
+
+                {customTemplates.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                        <span className="text-zinc-500 mr-1">Modèles perso :</span>
+                        {customTemplates.map((tpl) => (
+                            <span
+                                key={tpl.id}
+                                className={`inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg border transition-colors ${
+                                    String(newTemplate) === String(tpl.id)
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white font-bold'
+                                        : 'bg-white dark:bg-[#111113] text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'
+                                }`}
+                            >
+                                <button type="button" onClick={() => setNewTemplate(tpl.id)} className="hover:underline">
+                                    {tpl.name}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => deleteCustomTemplate(tpl.id)}
+                                    className="p-0.5 rounded opacity-60 hover:opacity-100 hover:text-rose-500"
+                                    title="Supprimer ce modèle"
+                                >
+                                    <X size={11} />
+                                </button>
+                            </span>
+                        ))}
+                    </div>
+                )}
 
                 {/* ONGLETS FILTRE PROPRIÉTAIRE / PARTAGÉS */}
                 <div className="flex items-center gap-2">
@@ -728,20 +853,10 @@ export default function WhiteboardManager({ currentUser, data }) {
                     ))}
                 </div>
 
-                {/* GRILLE DES TABLEAUX */}
+                {/* GRILLE DES TABLEAUX (vide si aucune carte) */}
                 {loading ? (
                     <div className="py-16 text-center text-xs font-mono text-zinc-500">Chargement des tableaux...</div>
-                ) : visibleBoards.length === 0 ? (
-                    <div className="py-16 px-6 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white/50 dark:bg-[#111113]/50 text-center space-y-2">
-                        <Sparkles size={26} className="mx-auto text-zinc-400" />
-                        <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
-                            {searchQuery ? 'Aucun tableau ne correspond à votre recherche.' : 'Aucun tableau blanc pour le moment'}
-                        </p>
-                        <p className="text-xs text-zinc-500">
-                            Créez votre première toile ci-dessus pour poser vos post-its, schémas, textes et connecteurs en direct.
-                        </p>
-                    </div>
-                ) : (
+                ) : visibleBoards.length === 0 ? null : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                         {visibleBoards.map((board) => {
                             const role = getWhiteboardRole({ board, currentUserId, currentEmail, shares });
@@ -845,6 +960,18 @@ export default function WhiteboardManager({ currentUser, data }) {
                                             >
                                                 <Copy size={14} />
                                             </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => saveCustomTemplate({
+                                                    name: board.title || 'Modèle perso',
+                                                    elements: norm.elements,
+                                                    bgStyle: norm.bgStyle,
+                                                })}
+                                                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                                                title="Enregistrer comme modèle réutilisable"
+                                            >
+                                                <BookmarkPlus size={14} />
+                                            </button>
                                             {isOwner ? (
                                                 <button
                                                     type="button"
@@ -890,6 +1017,12 @@ export default function WhiteboardManager({ currentUser, data }) {
                     </div>
                 )}
             </div>
+
+            {hubToast && (
+                <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-mono font-bold shadow-2xl border border-zinc-700 dark:border-zinc-300">
+                    {hubToast}
+                </div>
+            )}
 
             {pendingAction && (
                 <div

@@ -5,12 +5,12 @@ import {
     ArrowLeft, Users, MousePointer2, Hand, StickyNote, Type, Square,
     Circle, Diamond, GitBranch, Frame, Undo2, Redo2, ZoomIn, ZoomOut,
     Maximize2, Magnet, Grid, CircleDot, Trash2, Copy, Lock, Unlock,
-    ArrowUpToLine, ArrowDownToLine, Eye, ChevronDown, Check, Edit3,
-    PenTool, Highlighter, Eraser, Table2, Network, Image as ImageIcon,
-    AlignStartVertical, AlignCenterVertical, AlignEndVertical,
+    ArrowUpToLine, ArrowDownToLine, Eye, EyeOff, ChevronDown, ChevronLeft, ChevronRight,
+    Check, Edit3, PenTool, Highlighter, Eraser, Table2, Columns3, Network,
+    Image as ImageIcon, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-    AlignLeft, AlignCenter, AlignRight, ListChecks, Layers,
-    Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors
+    AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
+    ThumbsUp, BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -20,6 +20,7 @@ import {
     buildWhiteboardExportSvg,
     cloneElementsGroupWithConnectors,
     computeMindmapChildPlacement,
+    computeTopVotedElements,
     createElementId,
     distributeElements,
     exportBoardSnapshotFromYDoc,
@@ -28,6 +29,7 @@ import {
     getElementAnchorPoint,
     getElementBoundingBox,
     getMindmapVisibilityState,
+    getUserTotalVotesCast,
     getWhiteboardColor,
     GRID_SIZE,
     hydrateYDocFromBoard,
@@ -39,6 +41,8 @@ import {
     readElementsFromYDoc,
     rectsIntersect,
     snapToGrid,
+    sortFramesForPresentation,
+    STAMP_PRESETS,
     WHITEBOARD_COLORS,
 } from '../../utils/whiteboardEngine';
 import WhiteboardElementCard from './WhiteboardElements';
@@ -54,8 +58,10 @@ const TOOLS = [
     { id: 'sticky', label: 'Post-it (N)', icon: StickyNote, key: 'n' },
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
+    { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
     { id: 'checklist', label: 'Checklist (L)', icon: ListChecks, key: 'l' },
     { id: 'card', label: 'Carte Fiche / Étape (U)', icon: Layers, key: 'u' },
+    { id: 'stamp', label: 'Tampon rapide (S)', icon: Stamp, key: 's' },
     { id: 'mindmap_node', label: 'Mindmap / Branche (K)', icon: Network, key: 'k' },
     { id: 'shape_rounded', label: 'Rectangle (R)', icon: Square, key: 'r' },
     { id: 'shape_circle', label: 'Cercle (O)', icon: Circle, key: 'o' },
@@ -68,8 +74,10 @@ const getMinSizeForElement = (el) => {
     switch (el?.type) {
         case 'frame': return { minW: 240, minH: 160 };
         case 'table': return { minW: 280, minH: 180 };
+        case 'kanban': return { minW: 360, minH: 240 };
         case 'checklist': return { minW: 220, minH: 150 };
         case 'card': return { minW: 230, minH: 150 };
+        case 'stamp': return { minW: 110, minH: 40 };
         case 'mindmap_node': return { minW: 150, minH: 58 };
         case 'image': return { minW: 100, minH: 80 };
         case 'link': return { minW: 210, minH: 96 };
@@ -96,6 +104,7 @@ export default function WhiteboardCanvas({
     onRenameBoard,
     onOpenShare,
     onBoardSaved,
+    onSaveAsTemplate,
 }) {
     const canEdit = role === 'owner' || role === 'editor';
     const isOwner = role === 'owner';
@@ -118,8 +127,6 @@ export default function WhiteboardCanvas({
 
     const [elements, setElements] = useState([]);
     const [bgStyle, setBgStyle] = useState(board?.bg_style || board?.data?.bgStyle || 'dots');
-    const [connStatus, setConnStatus] = useState('connecting');
-    const [saveStatus, setSaveStatus] = useState('SYNCHRONISÉ');
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
 
@@ -129,6 +136,7 @@ export default function WhiteboardCanvas({
     const [snapEnabled, setSnapEnabled] = useState(false);
     const [selectedIds, setSelectedIds] = useState([]);
     const [editingId, setEditingId] = useState(null);
+    const [editingConnectorId, setEditingConnectorId] = useState(null);
     const [spacePressed, setSpacePressed] = useState(false);
 
     const [isRenamingTitle, setIsRenamingTitle] = useState(false);
@@ -136,7 +144,12 @@ export default function WhiteboardCanvas({
     const [showFramesMenu, setShowFramesMenu] = useState(false);
     const [showExportMenu, setShowExportMenu] = useState(false);
     const [showTimerMenu, setShowTimerMenu] = useState(false);
+    const [showVotesMenu, setShowVotesMenu] = useState(false);
+    const [presentingIndex, setPresentingIndex] = useState(null);
+    const [templateNotice, setTemplateNotice] = useState('');
 
+    // Session de vote collaborative partagée via yMeta
+    const [voteSession, setVoteSession] = useState({ active: false, maxVotes: 3, secret: false, revealed: true });
     // Chrono collaboratif partagé via yMeta
     const [timerMeta, setTimerMeta] = useState({ durationSec: 300, remainingSec: 300, running: false, endTs: null });
     const [timerTickSec, setTimerTickSec] = useState(300);
@@ -152,6 +165,7 @@ export default function WhiteboardCanvas({
     const [hoverAnchorHint, setHoverAnchorHint] = useState(null);
     const [drawColor, setDrawColor] = useState('zinc');
     const [penStrokeSize, setPenStrokeSize] = useState(3.5);
+    const [selectedStampKind, setSelectedStampKind] = useState('VALIDÉ');
     const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
     const [contextMenu, setContextMenu] = useState(null); // { screenX, screenY, worldX, worldY, targetId }
     const [deleteToast, setDeleteToast] = useState(null); // { count, at }
@@ -175,6 +189,57 @@ export default function WhiteboardCanvas({
         () => elements.filter((e) => e.type === 'frame').sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''))),
         [elements]
     );
+    const presentationFrames = useMemo(() => sortFramesForPresentation(elements), [elements]);
+    const topVotedList = useMemo(() => computeTopVotedElements(elements, 3), [elements]);
+    const voteRankMap = useMemo(
+        () => Object.fromEntries(topVotedList.map((item) => [String(item.id), item.rank])),
+        [topVotedList]
+    );
+    const myTotalVotesCast = useMemo(() => getUserTotalVotesCast(elements, userEmail), [elements, userEmail]);
+
+    const jumpToElement = useCallback((el) => {
+        setFollowClientId(null);
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect || !el) return;
+        const box = getElementBoundingBox(el, elementsById);
+        if (!box) return;
+        const nextZoom = clampZoom(Math.min(1.15, (rect.width - 140) / Math.max(240, box.width), (rect.height - 180) / Math.max(200, box.height)));
+        const cx = box.x + box.width / 2;
+        const cy = box.y + box.height / 2;
+        setViewport({
+            x: rect.width / 2 - cx * nextZoom,
+            y: rect.height / 2 - cy * nextZoom,
+            zoom: nextZoom,
+        });
+        setShowFramesMenu(false);
+    }, [elementsById]);
+
+    const goToPresentationSlide = useCallback((idx) => {
+        if (presentationFrames.length === 0) return;
+        const safeIdx = Math.max(0, Math.min(presentationFrames.length - 1, idx));
+        setPresentingIndex(safeIdx);
+        setSelectedIds([]);
+        setEditingId(null);
+        setEditingConnectorId(null);
+        setContextMenu(null);
+        setShowFramesMenu(false);
+        setShowExportMenu(false);
+        setShowTimerMenu(false);
+        setShowVotesMenu(false);
+        jumpToElement(presentationFrames[safeIdx]);
+    }, [presentationFrames, jumpToElement]);
+
+    useEffect(() => {
+        if (presentingIndex === null) return;
+        if (presentationFrames.length === 0) setPresentingIndex(null);
+        else if (presentingIndex >= presentationFrames.length) setPresentingIndex(presentationFrames.length - 1);
+    }, [presentingIndex, presentationFrames.length]);
+
+    useEffect(() => {
+        if (!templateNotice) return;
+        const t = setTimeout(() => setTemplateNotice(''), 3200);
+        return () => clearTimeout(t);
+    }, [templateNotice]);
 
     // Adapter l'outil si les permissions changent en direct
     useEffect(() => {
@@ -281,7 +346,6 @@ export default function WhiteboardCanvas({
         }
         if (!dirtyRef.current) return;
         dirtyRef.current = false;
-        setSaveStatus('SYNCHRO...');
 
         try {
             const snapshot = exportBoardSnapshotFromYDoc(ydocRef.current);
@@ -295,14 +359,11 @@ export default function WhiteboardCanvas({
                 .eq('id', board.id);
             if (error) {
                 console.error('Erreur sauvegarde whiteboard:', error);
-                setSaveStatus('ERREUR SYNC');
             } else {
-                setSaveStatus('SYNCHRONISÉ');
                 onBoardSaved?.(payload);
             }
         } catch (err) {
             console.error('Erreur flush whiteboard:', err);
-            setSaveStatus('ERREUR SYNC');
         }
     }, [canEdit, board.id, onBoardSaved]);
 
@@ -313,7 +374,6 @@ export default function WhiteboardCanvas({
     const scheduleSaveToDb = useCallback(() => {
         if (!canEdit) return;
         dirtyRef.current = true;
-        setSaveStatus('MODIF...');
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveTimerRef.current = setTimeout(() => {
             flushSaveRef.current();
@@ -342,6 +402,10 @@ export default function WhiteboardCanvas({
             if (nextTimer && typeof nextTimer === 'object') {
                 setTimerMeta(nextTimer);
             }
+            const nextVoteMeta = yMeta.get('voteSession');
+            if (nextVoteMeta && typeof nextVoteMeta === 'object') {
+                setVoteSession(nextVoteMeta);
+            }
         };
         syncFromYDoc();
 
@@ -368,12 +432,6 @@ export default function WhiteboardCanvas({
         };
         yElements.observe(onElementsObserve);
         yMeta.observe(onMetaObserve);
-
-        const handleStatus = (args) => {
-            const st = Array.isArray(args) ? args[0]?.status : args?.status;
-            if (st) setConnStatus(st);
-        };
-        provider.on('status', handleStatus);
 
         provider.awareness.setLocalStateField('user', {
             name: displayName,
@@ -703,8 +761,9 @@ export default function WhiteboardCanvas({
 
     const quickCreateAt = (type, worldPt, extra = {}) => {
         if (!canEdit) return;
-        const w = type === 'table' ? 480 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : 220;
-        const h = type === 'table' ? 250 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : 170;
+        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : 220;
+        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : 170;
+        const stampPreset = type === 'stamp' ? STAMP_PRESETS.find((s) => s.id === (extra.stampKind || selectedStampKind)) : null;
         const el = makeDefaultElement(type, {
             x: Math.round(worldPt.x - w / 2),
             y: Math.round(worldPt.y - h / 2),
@@ -712,6 +771,9 @@ export default function WhiteboardCanvas({
             height: h,
             authorEmail: userEmail,
             isRoot: type === 'mindmap_node' ? true : undefined,
+            stampKind: stampPreset?.id,
+            label: stampPreset?.label,
+            color: stampPreset?.color,
             zIndex: type === 'frame' ? 1 : Date.now(),
             ...extra,
         });
@@ -725,19 +787,83 @@ export default function WhiteboardCanvas({
         }
     };
 
-    const toggleVoteOnSticky = useCallback((id) => {
+    const updateVoteSession = (nextVoteMeta) => {
+        if (!canEdit || !ydocRef.current) return;
+        setVoteSession(nextVoteMeta);
+        const yMeta = ydocRef.current.getMap('meta');
+        ydocRef.current.transact(() => {
+            yMeta.set('voteSession', nextVoteMeta);
+        }, 'local');
+    };
+
+    const resetAllVotes = () => {
+        if (!canEdit) return;
+        transactElements((yElements) => {
+            yElements.forEach((val, key) => {
+                if (!val) return;
+                if ((Array.isArray(val.votes) && val.votes.length > 0) || (val.voteCounts && Object.keys(val.voteCounts).length > 0)) {
+                    yElements.set(key, { ...val, votes: [], voteCounts: {} });
+                }
+            });
+        });
+    };
+
+    const adjustVoteOnElement = useCallback((id, delta = 1) => {
         if (!canEdit || !userEmail) return;
         transactElements((yElements) => {
             const cur = yElements.get(String(id));
-            if (!cur || cur.type !== 'sticky') return;
-            const prevVotes = Array.isArray(cur.votes) ? cur.votes : [];
-            const exists = prevVotes.includes(userEmail);
-            const nextVotes = exists
-                ? prevVotes.filter((v) => v !== userEmail)
-                : [...prevVotes, userEmail];
-            yElements.set(String(id), { ...cur, votes: nextVotes });
+            if (!cur || !['sticky', 'card', 'mindmap_node'].includes(cur.type)) return;
+
+            const normalizeCounts = (item) => {
+                const map = {};
+                if (item.voteCounts && typeof item.voteCounts === 'object') {
+                    for (const [k, v] of Object.entries(item.voteCounts)) {
+                        const nk = normalizeEmail(k);
+                        const num = Math.max(0, Math.floor(Number(v) || 0));
+                        if (nk && num > 0) map[nk] = (map[nk] || 0) + num;
+                    }
+                } else if (Array.isArray(item.votes)) {
+                    for (const v of item.votes) {
+                        const nk = normalizeEmail(v);
+                        if (nk) map[nk] = (map[nk] || 0) + 1;
+                    }
+                }
+                return map;
+            };
+
+            const nextCounts = normalizeCounts(cur);
+            const curMine = nextCounts[userEmail] || 0;
+
+            if (voteSession?.active) {
+                if (delta > 0) {
+                    let castTotal = 0;
+                    yElements.forEach((item) => {
+                        if (!item) return;
+                        castTotal += normalizeCounts(item)[userEmail] || 0;
+                    });
+                    const maxAllowed = Math.max(1, Number(voteSession.maxVotes || 3));
+                    if (castTotal >= maxAllowed) return;
+                    nextCounts[userEmail] = curMine + 1;
+                } else if (curMine > 0) {
+                    if (curMine === 1) delete nextCounts[userEmail];
+                    else nextCounts[userEmail] = curMine - 1;
+                }
+            } else {
+                // Mode libre sans session : 1 clic ajoute/retire son vote (comme avant)
+                if (delta < 0 || curMine > 0) {
+                    delete nextCounts[userEmail];
+                } else {
+                    nextCounts[userEmail] = 1;
+                }
+            }
+
+            const flatVotes = [];
+            for (const [em, n] of Object.entries(nextCounts)) {
+                for (let i = 0; i < n; i++) flatVotes.push(em);
+            }
+            yElements.set(String(id), { ...cur, voteCounts: nextCounts, votes: flatVotes });
         });
-    }, [canEdit, userEmail, transactElements]);
+    }, [canEdit, userEmail, voteSession, transactElements]);
 
     const changeBgStyle = (nextBg) => {
         if (!canEdit || !ydocRef.current) return;
@@ -841,6 +967,23 @@ export default function WhiteboardCanvas({
             }
             if (isTyping(e.target)) return;
 
+            if (presentingIndex !== null) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setPresentingIndex(null);
+                    return;
+                }
+                if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+                    e.preventDefault();
+                    goToPresentationSlide(presentingIndex + 1);
+                    return;
+                }
+                if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+                    e.preventDefault();
+                    goToPresentationSlide(presentingIndex - 1);
+                    return;
+                }
+            }
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
                 e.preventDefault();
                 setSelectedIds(elements.filter((el) => !el.locked).map((el) => el.id));
@@ -973,7 +1116,7 @@ export default function WhiteboardCanvas({
             window.removeEventListener('keyup', onKeyUp);
             window.removeEventListener('paste', onPaste);
         };
-    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail]);
+    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail, presentingIndex, goToPresentationSlide, tool]);
 
     // --- ZOOM & PAN CAMÉRA ---
     const zoomByFactor = (factor, anchorClientX = null, anchorClientY = null) => {
@@ -1024,23 +1167,6 @@ export default function WhiteboardCanvas({
             y: rect.height / 2 - cy * nextZoom,
             zoom: nextZoom,
         });
-    };
-
-    const jumpToElement = (el) => {
-        setFollowClientId(null);
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (!rect || !el) return;
-        const box = getElementBoundingBox(el, elementsById);
-        if (!box) return;
-        const nextZoom = clampZoom(Math.min(1, (rect.width - 140) / Math.max(240, box.width), (rect.height - 180) / Math.max(200, box.height)));
-        const cx = box.x + box.width / 2;
-        const cy = box.y + box.height / 2;
-        setViewport({
-            x: rect.width / 2 - cx * nextZoom,
-            y: rect.height / 2 - cy * nextZoom,
-            zoom: nextZoom,
-        });
-        setShowFramesMenu(false);
     };
 
     const jumpToWorldCenter = (wx, wy) => {
@@ -1630,6 +1756,31 @@ export default function WhiteboardCanvas({
                     title: 'Checklist',
                     zIndex: Date.now(),
                 });
+            } else if (inter.tool === 'kanban') {
+                const w = isClickDrop ? 680 : Math.max(360, draggedW);
+                const h = isClickDrop ? 360 : Math.max(240, draggedH);
+                newEl = makeDefaultElement('kanban', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Tableau Kanban',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'stamp') {
+                const preset = STAMP_PRESETS.find((s) => s.id === selectedStampKind) || STAMP_PRESETS[0];
+                const w = 156;
+                const h = 48;
+                newEl = makeDefaultElement('stamp', {
+                    x: inter.startX - w / 2,
+                    y: inter.startY - h / 2,
+                    width: w,
+                    height: h,
+                    stampKind: preset.id,
+                    label: preset.label,
+                    color: preset.color,
+                    zIndex: Date.now(),
+                });
             } else if (inter.tool === 'card') {
                 const w = isClickDrop ? 310 : Math.max(230, draggedW);
                 const h = isClickDrop ? 200 : Math.max(150, draggedH);
@@ -1883,43 +2034,201 @@ export default function WhiteboardCanvas({
                         BETA
                     </span>
 
-                    <div className="hidden lg:flex items-center gap-1.5 pl-2 ml-1 border-l border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500">
-                        <span className={`w-2 h-2 rounded-full ${connStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
-                        <span>{canEdit ? saveStatus : 'LECTURE SEULE'}</span>
-                    </div>
+                    {!canEdit && (
+                        <div className="hidden lg:flex items-center pl-2 ml-1 border-l border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500">
+                            <span>LECTURE SEULE</span>
+                        </div>
+                    )}
                 </div>
 
-                {/* Centre / Droite : Zones + Chrono collaboratif + Export + Collaborateurs + Partage */}
+                {/* Centre / Droite : Zones + Présentation + Votes + Chrono + Export + Collaborateurs + Partage */}
                 <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
                     {frames.length > 0 && (
-                        <div className="relative">
+                        <div className="relative flex items-center gap-1.5">
                             <button
                                 type="button"
                                 onClick={() => {
                                     setShowFramesMenu((v) => !v);
                                     setShowExportMenu(false);
                                     setShowTimerMenu(false);
+                                    setShowVotesMenu(false);
                                 }}
                                 className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
                             >
                                 <Frame size={13} /> Zones ({frames.length}) <ChevronDown size={12} />
                             </button>
+                            <button
+                                type="button"
+                                onClick={() => (presentingIndex !== null ? setPresentingIndex(null) : goToPresentationSlide(0))}
+                                className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
+                                    presentingIndex !== null
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
+                                        : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                }`}
+                                title="Mode Présentation par Cadres"
+                            >
+                                <Presentation size={13} /> {presentingIndex !== null ? 'Quitter' : 'Présenter'}
+                            </button>
                             {showFramesMenu && (
-                                <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5">
-                                    {frames.map((fr) => (
+                                <div className="absolute left-0 top-full mt-1.5 w-52 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5">
+                                    {presentationFrames.map((fr, idx) => (
                                         <button
                                             key={fr.id}
                                             type="button"
                                             onClick={() => jumpToElement(fr)}
-                                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 truncate"
+                                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2"
                                         >
-                                            {fr.title || 'Zone sans titre'}
+                                            <span className="truncate">{fr.title || 'Zone sans titre'}</span>
+                                            <span className="text-[10px] text-zinc-400 shrink-0">#{idx + 1}</span>
                                         </button>
                                     ))}
                                 </div>
                             )}
                         </div>
                     )}
+
+                    {/* SESSION DE VOTE COLLABORATIVE */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowVotesMenu((v) => !v);
+                                setShowExportMenu(false);
+                                setShowFramesMenu(false);
+                                setShowTimerMenu(false);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
+                                voteSession?.active
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
+                                    : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
+                            }`}
+                            title="Session de vote & priorisation"
+                        >
+                            <ThumbsUp size={13} />
+                            <span>
+                                {voteSession?.active
+                                    ? `Votes (${myTotalVotesCast}/${voteSession.maxVotes || 3})`
+                                    : 'Votes'}
+                            </span>
+                        </button>
+                        {showVotesMenu && (
+                            <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 z-50 space-y-3 text-xs font-mono">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Priorisation</span>
+                                    {voteSession?.active && (
+                                        <span className="text-[10px] font-bold text-zinc-900 dark:text-white">
+                                            Restant : {Math.max(0, (voteSession.maxVotes || 3) - myTotalVotesCast)}
+                                        </span>
+                                    )}
+                                </div>
+
+                                {canEdit && (
+                                    <div className="space-y-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => updateVoteSession({
+                                                ...voteSession,
+                                                active: !voteSession?.active,
+                                                revealed: !voteSession?.active ? !voteSession?.secret : true,
+                                            })}
+                                            className={`w-full py-1.5 rounded-lg font-bold transition-colors ${
+                                                voteSession?.active
+                                                    ? 'bg-rose-600 text-white hover:bg-rose-500'
+                                                    : 'bg-zinc-900 dark:bg-white text-white dark:text-black hover:opacity-90'
+                                            }`}
+                                        >
+                                            {voteSession?.active ? 'Terminer la session' : 'Lancer une session'}
+                                        </button>
+
+                                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                                            <span className="text-zinc-500">Max / personne :</span>
+                                            <div className="flex items-center gap-1">
+                                                {[1, 3, 5, 10].map((n) => (
+                                                    <button
+                                                        key={n}
+                                                        type="button"
+                                                        onClick={() => updateVoteSession({ ...voteSession, maxVotes: n })}
+                                                        className={`px-1.5 py-0.5 rounded border font-bold ${
+                                                            (voteSession?.maxVotes || 3) === n
+                                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
+                                                                : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                                                        }`}
+                                                    >
+                                                        {n}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => updateVoteSession({
+                                                    ...voteSession,
+                                                    secret: !voteSession?.secret,
+                                                    revealed: Boolean(voteSession?.secret),
+                                                })}
+                                                className={`flex-1 py-1 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 ${
+                                                    voteSession?.secret
+                                                        ? 'border-zinc-900 dark:border-white bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-white'
+                                                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-500'
+                                                }`}
+                                            >
+                                                {voteSession?.secret ? <EyeOff size={11} /> : <Eye size={11} />}
+                                                {voteSession?.secret ? 'Secret actif' : 'Votes visibles'}
+                                            </button>
+
+                                            {voteSession?.secret && !voteSession?.revealed && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateVoteSession({ ...voteSession, revealed: true })}
+                                                    className="px-2 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-bold hover:bg-blue-500"
+                                                >
+                                                    Révéler
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            onClick={resetAllVotes}
+                                            className="w-full py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[10px] text-zinc-500 hover:text-rose-500 hover:border-rose-500/40"
+                                        >
+                                            Réinitialiser tous les votes
+                                        </button>
+                                    </div>
+                                )}
+
+                                {(!voteSession?.active || !voteSession?.secret || voteSession?.revealed) && topVotedList.length > 0 && (
+                                    <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1">
+                                        <div className="text-[10px] font-bold uppercase text-zinc-500">Top votes</div>
+                                        {topVotedList.map((item) => (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    const target = elementsById.get(item.id);
+                                                    if (target) {
+                                                        jumpToElement(target);
+                                                        setShowVotesMenu(false);
+                                                    }
+                                                }}
+                                                className="w-full text-left px-2 py-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 text-[11px]"
+                                            >
+                                                <span className="truncate text-zinc-800 dark:text-zinc-200">
+                                                    <strong className="mr-1.5">#{item.rank}</strong>
+                                                    {item.title}
+                                                </span>
+                                                <span className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-[10px] font-bold shrink-0">
+                                                    {item.total}
+                                                </span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
 
                     {/* CHRONO ATELIER TEMPS RÉEL */}
                     <div className="relative">
@@ -1929,6 +2238,7 @@ export default function WhiteboardCanvas({
                                 setShowTimerMenu((v) => !v);
                                 setShowExportMenu(false);
                                 setShowFramesMenu(false);
+                                setShowVotesMenu(false);
                             }}
                             className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
                                 timerMeta.running && timerTickSec === 0
@@ -2000,6 +2310,7 @@ export default function WhiteboardCanvas({
                                 setShowExportMenu((v) => !v);
                                 setShowTimerMenu(false);
                                 setShowFramesMenu(false);
+                                setShowVotesMenu(false);
                             }}
                             className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
                             title="Exporter ce tableau"
@@ -2007,7 +2318,7 @@ export default function WhiteboardCanvas({
                             <Download size={13} /> Exporter
                         </button>
                         {showExportMenu && (
-                            <div className="absolute right-0 mt-1.5 w-44 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5 text-xs font-mono">
+                            <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5 text-xs font-mono">
                                 <button type="button" onClick={handleExportPng} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                                     Image PNG (2x)
                                 </button>
@@ -2017,6 +2328,26 @@ export default function WhiteboardCanvas({
                                 <button type="button" onClick={handleExportJson} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                                     Sauvegarde JSON
                                 </button>
+                                {onSaveAsTemplate && (
+                                    <>
+                                        <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setShowExportMenu(false);
+                                                onSaveAsTemplate({
+                                                    name: board?.title || 'Modèle perso',
+                                                    elements,
+                                                    bgStyle,
+                                                });
+                                                setTemplateNotice(`Modèle « ${board?.title || 'Modèle perso'} » enregistré`);
+                                            }}
+                                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1.5 font-bold"
+                                        >
+                                            <BookmarkPlus size={13} /> Enregistrer comme modèle
+                                        </button>
+                                    </>
+                                )}
                             </div>
                         )}
                     </div>
@@ -2195,6 +2526,25 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
+                    {primarySelected?.type === 'stamp' && (
+                        <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
+                            {STAMP_PRESETS.map((st) => (
+                                <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={() => updateElement(primarySelected.id, { stampKind: st.id, label: st.label, color: st.color })}
+                                    className={`px-1.5 py-0.5 rounded font-bold ${
+                                        primarySelected.stampKind === st.id
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-black'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    {st.label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
                     {primarySelected?.type === 'connector' && (
                         <div className="flex items-center gap-1.5 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             {[
@@ -2337,7 +2687,9 @@ export default function WhiteboardCanvas({
                                 onUpdateElement={updateElement}
                                 onDeleteElement={(id) => deleteSelection([id])}
                                 onFinishEdit={() => setEditingId(null)}
-                                onToggleVote={toggleVoteOnSticky}
+                                onAdjustVote={adjustVoteOnElement}
+                                voteSession={voteSession}
+                                voteRank={(!voteSession?.active || !voteSession?.secret || voteSession?.revealed) ? voteRankMap[String(el.id)] : null}
                                 onAddMindmapChild={handleAddMindmapChild}
                                 onToggleMindmapCollapse={handleToggleMindmapCollapse}
                             />
@@ -2399,6 +2751,12 @@ export default function WhiteboardCanvas({
                                             setEditingId(null);
                                             setSelectedIds([conn.id]);
                                         }}
+                                        onDoubleClick={(e) => {
+                                            if (!canEdit || conn.locked) return;
+                                            e.stopPropagation();
+                                            setSelectedIds([conn.id]);
+                                            setEditingConnectorId(conn.id);
+                                        }}
                                         onContextMenu={(e) => handleCanvasContextMenu(e, conn)}
                                     />
                                     {isSel && (
@@ -2438,15 +2796,57 @@ export default function WhiteboardCanvas({
                                             />
                                         </>
                                     )}
-                                    {conn.label && (
-                                        <foreignObject x={labelPos.x - 90} y={labelPos.y - 16} width={180} height={32} className="pointer-events-none overflow-visible">
-                                            <div className="w-full h-full flex items-center justify-center">
-                                                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#141417] border border-zinc-300 dark:border-zinc-700 text-[11px] font-mono font-semibold text-zinc-800 dark:text-zinc-200 shadow-sm truncate max-w-[170px]">
+                                    {editingConnectorId === conn.id && canEdit && !conn.locked ? (
+                                        <foreignObject x={labelPos.x - 95} y={labelPos.y - 18} width={190} height={36} className="overflow-visible">
+                                            <div className="w-full h-full flex items-center justify-center" onPointerDown={(e) => e.stopPropagation()}>
+                                                <input
+                                                    type="text"
+                                                    autoFocus
+                                                    value={conn.label || ''}
+                                                    onChange={(e) => updateElement(conn.id, { label: e.target.value })}
+                                                    onBlur={() => setEditingConnectorId(null)}
+                                                    onKeyDown={(e) => {
+                                                        e.stopPropagation();
+                                                        if (e.key === 'Enter' || e.key === 'Escape') setEditingConnectorId(null);
+                                                    }}
+                                                    placeholder="Étiquette du lien..."
+                                                    className="w-40 px-2.5 py-1 rounded-lg bg-white dark:bg-[#141417] border-2 border-blue-500 text-[11px] font-mono font-semibold text-zinc-900 dark:text-white text-center shadow-lg outline-none"
+                                                />
+                                            </div>
+                                        </foreignObject>
+                                    ) : conn.label ? (
+                                        <foreignObject x={labelPos.x - 90} y={labelPos.y - 16} width={180} height={32} className="overflow-visible">
+                                            <div
+                                                className="w-full h-full flex items-center justify-center"
+                                                onDoubleClick={(e) => {
+                                                    if (!canEdit || conn.locked) return;
+                                                    e.stopPropagation();
+                                                    setSelectedIds([conn.id]);
+                                                    setEditingConnectorId(conn.id);
+                                                }}
+                                            >
+                                                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#141417] border border-zinc-300 dark:border-zinc-700 text-[11px] font-mono font-semibold text-zinc-800 dark:text-zinc-200 shadow-sm truncate max-w-[170px] cursor-text">
                                                     {conn.label}
                                                 </span>
                                             </div>
                                         </foreignObject>
-                                    )}
+                                    ) : (isSel && canEdit && !conn.locked) ? (
+                                        <foreignObject x={labelPos.x - 56} y={labelPos.y - 15} width={112} height={30} className="overflow-visible">
+                                            <div className="w-full h-full flex items-center justify-center">
+                                                <button
+                                                    type="button"
+                                                    onPointerDown={(e) => e.stopPropagation()}
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setEditingConnectorId(conn.id);
+                                                    }}
+                                                    className="px-2 py-0.5 rounded-full bg-white/95 dark:bg-[#141417]/95 border border-zinc-300 dark:border-zinc-700 text-[10px] font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white shadow-sm"
+                                                >
+                                                    + Étiquette
+                                                </button>
+                                            </div>
+                                        </foreignObject>
+                                    ) : null}
                                 </g>
                             );
                         })}
@@ -2650,11 +3050,17 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => { quickCreateAt('table', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Table2 size={13} /> Tableau
                                     </button>
+                                    <button type="button" onClick={() => { quickCreateAt('kanban', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Columns3 size={13} /> Tableau Kanban
+                                    </button>
                                     <button type="button" onClick={() => { quickCreateAt('checklist', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <ListChecks size={13} /> Checklist
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('card', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Layers size={13} /> Carte Fiche
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('stamp', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Stamp size={13} /> Tampon rapide
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('mindmap_node', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Network size={13} /> Nœud Mindmap
@@ -2729,8 +3135,78 @@ export default function WhiteboardCanvas({
                 </div>
             )}
 
+            {/* SOUS-BARRE TAMPONS RAPIDES LORSQU'ACTIF */}
+            {canEdit && tool === 'stamp' && presentingIndex === null && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl max-w-[92vw] overflow-x-auto"
+                >
+                    <span className="text-[10px] font-mono font-bold uppercase text-zinc-500 mr-1 shrink-0">Tampon</span>
+                    {STAMP_PRESETS.map((st) => {
+                        const c = getWhiteboardColor(st.color);
+                        const active = selectedStampKind === st.id;
+                        return (
+                            <button
+                                key={st.id}
+                                type="button"
+                                onClick={() => setSelectedStampKind(st.id)}
+                                style={active ? { borderColor: c.swatch, backgroundColor: c.fill } : undefined}
+                                className={`px-2 py-1 rounded-full border text-[10px] font-mono font-bold whitespace-nowrap transition-all shrink-0 ${
+                                    active
+                                        ? 'text-zinc-900 dark:text-white shadow-sm scale-105'
+                                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400'
+                                }`}
+                            >
+                                {st.label}
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+
+            {/* BARRE MODE PRÉSENTATION PAR CADRES */}
+            {presentingIndex !== null && presentationFrames[presentingIndex] && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 rounded-2xl px-3 py-2 shadow-2xl border border-zinc-700 dark:border-zinc-300 font-mono text-xs"
+                >
+                    <button
+                        type="button"
+                        disabled={presentingIndex <= 0}
+                        onClick={() => goToPresentationSlide(presentingIndex - 1)}
+                        className="p-1.5 rounded-lg hover:bg-white/10 dark:hover:bg-black/10 disabled:opacity-30"
+                        title="Diapositive précédente (←)"
+                    >
+                        <ChevronLeft size={16} />
+                    </button>
+                    <div className="px-2 flex items-center gap-2 max-w-[260px]">
+                        <span className="font-bold truncate">{presentationFrames[presentingIndex].title || 'Zone sans titre'}</span>
+                        <span className="text-[10px] opacity-70 shrink-0">
+                            {presentingIndex + 1}/{presentationFrames.length}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        disabled={presentingIndex >= presentationFrames.length - 1}
+                        onClick={() => goToPresentationSlide(presentingIndex + 1)}
+                        className="p-1.5 rounded-lg hover:bg-white/10 dark:hover:bg-black/10 disabled:opacity-30"
+                        title="Diapositive suivante (→)"
+                    >
+                        <ChevronRight size={16} />
+                    </button>
+                    <div className="w-px h-5 bg-white/20 dark:bg-black/20 mx-0.5" />
+                    <button
+                        type="button"
+                        onClick={() => setPresentingIndex(null)}
+                        className="px-2.5 py-1 rounded-lg bg-white/15 dark:bg-black/10 hover:bg-white/25 dark:hover:bg-black/20 font-bold text-[11px]"
+                    >
+                        Quitter
+                    </button>
+                </div>
+            )}
+
             {/* BARRE D'OUTILS FLOTTANTE BAS */}
-            {canEdit && (
+            {canEdit && presentingIndex === null && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-2xl p-1.5 shadow-2xl max-w-[95vw] overflow-x-auto"
@@ -2826,6 +3302,15 @@ export default function WhiteboardCanvas({
                 </div>
             )}
 
+            {templateNotice && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-mono font-bold shadow-2xl border border-zinc-700 dark:border-zinc-300"
+                >
+                    {templateNotice}
+                </div>
+            )}
+
             {/* CONTRÔLES ZOOM EN BAS À GAUCHE */}
             <div
                 onPointerDown={(e) => e.stopPropagation()}
@@ -2846,19 +3331,21 @@ export default function WhiteboardCanvas({
                 </button>
             </div>
 
-            <WhiteboardMinimap
-                elements={elements}
-                elementsById={elementsById}
-                viewport={viewport}
-                canvasSize={canvasSize}
-                remoteCursors={remotePeers.filter((p) => p.cursor).map((p) => ({
-                    clientId: p.clientId,
-                    x: p.cursor.x,
-                    y: p.cursor.y,
-                    color: p.color,
-                }))}
-                onJumpToWorld={jumpToWorldCenter}
-            />
+            {presentingIndex === null && (
+                <WhiteboardMinimap
+                    elements={elements}
+                    elementsById={elementsById}
+                    viewport={viewport}
+                    canvasSize={canvasSize}
+                    remoteCursors={remotePeers.filter((p) => p.cursor).map((p) => ({
+                        clientId: p.clientId,
+                        x: p.cursor.x,
+                        y: p.cursor.y,
+                        color: p.color,
+                    }))}
+                    onJumpToWorld={jumpToWorldCenter}
+                />
+            )}
 
             {isMediaModalOpen && (
                 <WhiteboardMediaModal

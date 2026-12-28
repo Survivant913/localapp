@@ -1,7 +1,20 @@
-import { Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon } from 'lucide-react';
-import { getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
+import {
+    Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon,
+    CheckCircle2, RotateCcw, AlertTriangle, HelpCircle, Zap, Ban
+} from 'lucide-react';
+import { getElementVoteStats, getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
 import WhiteboardTableBlock from './WhiteboardTableBlock';
 import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtraBlocks';
+import WhiteboardKanbanBlock from './WhiteboardKanbanBlock';
+
+const STAMP_ICON_MAP = {
+    'VALIDÉ': CheckCircle2,
+    'À REVOIR': RotateCcw,
+    'URGENT': AlertTriangle,
+    'QUESTION': HelpCircle,
+    'IDÉE CLÉ': Zap,
+    'BLOQUÉ': Ban,
+};
 
 const sanitizeHttpUrl = (raw) => {
     const str = String(raw || '').trim();
@@ -76,6 +89,9 @@ export default function WhiteboardElementCard({
     onDeleteElement,
     onFinishEdit,
     onToggleVote,
+    onAdjustVote,
+    voteSession,
+    voteRank,
     onAddMindmapChild,
     onToggleMindmapCollapse,
     mindmapHasChildren,
@@ -85,6 +101,58 @@ export default function WhiteboardElementCard({
     const normEmail = normalizeEmail(currentUserEmail);
 
     const stopPropagation = (e) => e.stopPropagation();
+
+    const voteStats = getElementVoteStats(el, normEmail, voteSession);
+
+    const renderVoteChip = (compact = false) => {
+        const showAlways = el.type === 'sticky' || Boolean(voteSession?.active) || voteStats.total > 0;
+        if (!showAlways && !canEdit) return null;
+        return (
+            <div className={`flex items-center gap-1 ${compact ? '' : ''} ${!showAlways ? 'opacity-0 group-hover:opacity-100 transition-opacity' : ''}`}>
+                {!voteStats.isHidden && voteRank && voteRank <= 3 && (
+                    <span className="px-1.5 py-0.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-black text-[9px] font-mono font-bold shadow-sm">
+                        #{voteRank}
+                    </span>
+                )}
+                <div className="inline-flex items-center rounded border border-black/15 dark:border-white/15 bg-white/80 dark:bg-zinc-900/85 overflow-hidden text-[10px] font-mono">
+                    {voteStats.myVotes > 0 && canEdit && (
+                        <button
+                            type="button"
+                            onPointerDown={stopPropagation}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                if (onAdjustVote) onAdjustVote(el.id, -1);
+                                else onToggleVote?.(el.id);
+                            }}
+                            className="px-1.5 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-bold border-r border-black/10 dark:border-white/10"
+                            title="Retirer mon vote"
+                        >
+                            −
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onPointerDown={stopPropagation}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            if (onAdjustVote) onAdjustVote(el.id, 1);
+                            else onToggleVote?.(el.id);
+                        }}
+                        disabled={!canEdit}
+                        className={`px-1.5 py-0.5 flex items-center gap-1 transition-colors ${
+                            voteStats.myVotes > 0
+                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
+                                : 'text-zinc-700 dark:text-zinc-300 hover:bg-black/10 dark:hover:bg-white/10'
+                        }`}
+                        title={voteSession?.active ? 'Ajouter un vote' : 'Voter pour cette idée'}
+                    >
+                        <ThumbsUp size={10} />
+                        <span>{voteStats.isHidden ? (voteStats.myVotes > 0 ? voteStats.myVotes : '••') : voteStats.visibleTotal}</span>
+                    </button>
+                </div>
+            </div>
+        );
+    };
 
     const renderContent = () => {
         if (el.type === 'frame') {
@@ -126,8 +194,6 @@ export default function WhiteboardElementCard({
         }
 
         if (el.type === 'sticky') {
-            const votes = Array.isArray(el.votes) ? el.votes : [];
-            const hasVoted = Boolean(normEmail && votes.includes(normEmail));
             return (
                 <div className={`w-full h-full rounded-xl border-2 ${color.stickyBg} ${color.stickyBorder} shadow-md flex flex-col justify-between p-3 select-none`}>
                     <div className="flex-1 min-h-0 flex flex-col">
@@ -156,24 +222,7 @@ export default function WhiteboardElementCard({
                         <span className="text-zinc-600 dark:text-zinc-400 truncate">
                             {el.authorEmail ? el.authorEmail.split('@')[0] : 'Post-it'}
                         </span>
-                        <button
-                            type="button"
-                            onPointerDown={stopPropagation}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                onToggleVote?.(el.id);
-                            }}
-                            disabled={!canEdit}
-                            className={`px-1.5 py-0.5 rounded flex items-center gap-1 border transition-colors ${
-                                hasVoted
-                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white font-bold'
-                                    : 'bg-black/5 dark:bg-white/5 text-zinc-700 dark:text-zinc-300 border-black/10 dark:border-white/10 hover:bg-black/10 dark:hover:bg-white/15'
-                            }`}
-                            title="Voter pour cette idée"
-                        >
-                            <ThumbsUp size={10} />
-                            <span>{votes.length}</span>
-                        </button>
+                        {renderVoteChip(true)}
                     </div>
                 </div>
             );
@@ -330,13 +379,63 @@ export default function WhiteboardElementCard({
 
         if (el.type === 'card' || el.type === 'code') {
             return (
-                <WhiteboardCardBlock
+                <div className="w-full h-full relative">
+                    <WhiteboardCardBlock
+                        el={el}
+                        canEdit={canEdit}
+                        onUpdateElement={onUpdateElement}
+                        onDeleteElement={onDeleteElement}
+                        onSelectElement={() => onSelectCapture?.(el)}
+                    />
+                    {(Boolean(voteSession?.active) || voteStats.total > 0) && (
+                        <div className="absolute -top-3 right-2 z-30">
+                            {renderVoteChip(true)}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        if (el.type === 'kanban') {
+            return (
+                <WhiteboardKanbanBlock
                     el={el}
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
                     onSelectElement={() => onSelectCapture?.(el)}
                 />
+            );
+        }
+
+        if (el.type === 'stamp') {
+            const StampIco = STAMP_ICON_MAP[el.stampKind] || CheckCircle2;
+            return (
+                <div
+                    className={`w-full h-full rounded-full border-2 px-3.5 py-1.5 flex items-center justify-center gap-2 shadow-md select-none ${color.cardBg}`}
+                    style={{ borderColor: color.stroke, backgroundColor: color.fill }}
+                >
+                    <StampIco size={15} style={{ color: color.swatch }} className="shrink-0" />
+                    {isEditing ? (
+                        <input
+                            type="text"
+                            autoFocus
+                            value={el.label ?? el.stampKind ?? ''}
+                            onChange={(e) => onUpdateElement(el.id, { label: e.target.value })}
+                            onBlur={onFinishEdit}
+                            onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === 'Enter' || e.key === 'Escape') onFinishEdit();
+                            }}
+                            onPointerDown={stopPropagation}
+                            className="bg-transparent outline-none text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white w-full text-center"
+                        />
+                    ) : (
+                        <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white truncate">
+                            {el.label || el.stampKind || 'VALIDÉ'}
+                        </span>
+                    )}
+                </div>
             );
         }
 
@@ -373,6 +472,12 @@ export default function WhiteboardElementCard({
                     ) : (
                         <div className={`text-center text-xs font-bold whitespace-pre-wrap break-words leading-snug ${isRoot ? 'text-sm' : ''}`}>
                             {el.text || 'Branche'}
+                        </div>
+                    )}
+
+                    {(Boolean(voteSession?.active) || voteStats.total > 0) && !isEditing && (
+                        <div className="absolute -top-3 right-2 z-40">
+                            {renderVoteChip(true)}
                         </div>
                     )}
 
