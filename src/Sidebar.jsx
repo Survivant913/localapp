@@ -110,30 +110,6 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                 </button>
             )}
 
-            {settings?.showHome !== false && (
-              <button
-                onClick={() => { setView('home'); if (isMobileOpen) toggleMobile(); }}
-                className={`
-                  w-full flex items-center gap-3 py-2.5 rounded-lg text-sm transition-all duration-150 group relative mb-2
-                  ${isCollapsed ? 'justify-center px-0' : 'px-3'}
-                  ${currentView === 'home'
-                    ? 'bg-white text-[#09090b] font-semibold'
-                    : 'text-zinc-400 font-medium hover:bg-zinc-900/80 hover:text-zinc-100'
-                  }
-                `}
-                title="Menu principal"
-              >
-                <Home size={18} className={`shrink-0 transition-colors ${currentView === 'home' ? 'text-[#09090b]' : 'text-zinc-500 group-hover:text-zinc-200'}`} />
-                {!isCollapsed && <span className="truncate">Menu principal</span>}
-                {isCollapsed && (
-                  <div className="absolute left-16 ml-2 bg-[#111113] text-white text-xs px-3 py-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 z-50 whitespace-nowrap border border-zinc-800 shadow-xl font-medium tracking-wide">
-                    Menu principal
-                    <div className="absolute top-1/2 -left-1 -mt-1 w-2 h-2 bg-[#111113] border-l border-b border-zinc-800 transform rotate-45"></div>
-                  </div>
-                )}
-              </button>
-            )}
-
           {menuItems.map(item => {
             const Icon = item.icon;
             const isActive = currentView === item.id;
@@ -200,7 +176,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
         </nav>
 
         {/* Footer & Logout */}
-        <div className="p-4 mt-auto border-t border-zinc-800/80 bg-[#09090b] relative z-10 flex flex-col gap-4">
+        <div className="p-4 mt-auto border-t border-zinc-800/80 bg-[#09090b] relative z-10 flex flex-col gap-3">
           <div className={`flex gap-2 w-full mt-auto ${isCollapsed ? 'flex-col items-center' : 'justify-between'}`}>
             <button 
               onClick={handleLogout}
@@ -250,6 +226,22 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                 </button>
             )}
           </div>
+
+          {settings?.showHome !== false && (
+            <button
+              type="button"
+              onClick={() => { setView('home'); if (isMobileOpen && toggleMobile) toggleMobile(); }}
+              className={`
+                group relative flex items-center justify-center gap-2 rounded-lg transition-all
+                text-zinc-400/85 hover:text-white bg-zinc-900/45 hover:bg-zinc-900 border border-zinc-800/70 hover:border-zinc-700
+                ${isCollapsed ? 'w-10 h-10 mx-auto p-0' : 'w-full py-2 px-3 text-xs font-medium'}
+              `}
+              title="Menu principal"
+            >
+              <Home size={15} className="shrink-0 text-zinc-500 group-hover:text-zinc-200 transition-colors" />
+              {!isCollapsed && <span>Menu principal</span>}
+            </button>
+          )}
 
           {!isCollapsed && (
             <div className="flex flex-col items-center justify-center pt-2 border-t border-zinc-800/60 space-y-2">
