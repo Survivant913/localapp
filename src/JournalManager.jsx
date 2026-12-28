@@ -259,6 +259,10 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
         };
     }, []);
 
+    useEffect(() => {
+        if (!activePage && isZenMode) setIsZenMode(false);
+    }, [activePage, isZenMode]);
+
     // Raccourci clavier Ctrl+S et Échap
     useEffect(() => {
         const onKeyDown = (e) => {
@@ -1625,7 +1629,7 @@ export default function JournalManager({ data, updateData, currentUserEmail, res
     const isNotebookOwner = activeNotebook && ownerId && activeNotebook.user_id === ownerId;
 
     return (
-        <div className="flex h-full w-full bg-zinc-50 dark:bg-[#09090b] overflow-hidden">
+        <div className={`flex h-full w-full bg-zinc-50 dark:bg-[#09090b] overflow-hidden ${isZenMode ? 'fixed inset-0 z-[100]' : ''}`}>
             {/* SIDEBAR EXPLORATEUR */}
             <div className={`${isSidebarOpen && !isZenMode ? 'w-80' : 'w-0'} bg-white dark:bg-[#09090b] border-r border-zinc-200 dark:border-zinc-800 transition-all duration-200 flex flex-col shrink-0 overflow-hidden`}>
                 <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50 dark:bg-[#09090b] space-y-3">

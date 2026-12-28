@@ -145,6 +145,7 @@ export default function App() {
  const [isSearchOpen, setIsSearchOpen] = useState(false);
  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
    const [isWorkspaceFocus, setIsWorkspaceFocus] = useState(false);
+   const [isWhiteboardFocus, setIsWhiteboardFocus] = useState(false);
    const [navigationId, setNavigationId] = useState(null);
    const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
    const [isContactsOpen, setIsContactsOpen] = useState(false);
@@ -1936,6 +1937,7 @@ export default function App() {
 
        if (target.module === 'contacts') {
            setIsWorkspaceFocus(false);
+           setIsWhiteboardFocus(false);
            setNavigationId(null);
            setIsContactsOpen(true);
            return;
@@ -1946,6 +1948,9 @@ export default function App() {
            setNavigationId(null);
        } else {
            setNavigationId(target.itemId ? String(target.itemId) : null);
+       }
+       if (target.view !== 'whiteboard') {
+           setIsWhiteboardFocus(false);
        }
 
        emitDeepLink(target);
@@ -2025,14 +2030,20 @@ export default function App() {
      case 'chat': return <ChatManager user={session.user} />; 
      case 'clients': return <ClientHub data={data} updateData={updateData} />;
      case 'workspace': return <Workspace data={data} updateData={updateData} workspaceFocus={isWorkspaceFocus} setWorkspaceFocus={setIsWorkspaceFocus} navigationId={navigationId} setNavigationId={setNavigationId} />;
-     case 'whiteboard': return <WhiteboardManager currentUser={session?.user} data={data} updateData={updateData} />;
+     case 'whiteboard': return <WhiteboardManager currentUser={session?.user} data={data} updateData={updateData} boardFocus={isWhiteboardFocus} setBoardFocus={setIsWhiteboardFocus} />;
      case 'settings': return <DataSettings data={data} loadExternalData={updateData} darkMode={data.settings?.theme === 'dark'} toggleTheme={toggleTheme} />;
      case 'planning': return <PlanningManager data={data} updateData={updateData} />;
      default: return <Dashboard data={data} updateData={updateData} setView={setView} />;
    }
  };
 
- const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection' || currentView === 'whiteboard'; 
+ const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection' || currentView === 'whiteboard';
+ const hideAppChrome = (isWorkspaceFocus && currentView === 'workspace') || (isWhiteboardFocus && currentView === 'whiteboard');
+
+ useEffect(() => {
+   if (currentView !== 'workspace') setIsWorkspaceFocus(false);
+   if (currentView !== 'whiteboard') setIsWhiteboardFocus(false);
+ }, [currentView]); 
 
  return (
    <div className="flex h-screen overflow-hidden bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 font-sans transition-colors duration-200">
@@ -2080,7 +2091,7 @@ export default function App() {
 
      {currentView === 'zen' && <ZenMode data={data} updateData={updateData} close={() => setView('dashboard')} />}
      
-     {!isWorkspaceFocus && (
+     {!hideAppChrome && (
         <>
             <Sidebar 
              currentView={currentView} 
@@ -2128,7 +2139,7 @@ export default function App() {
      )}
      
      <div className="flex-1 flex flex-col h-full w-full overflow-hidden relative">
-       {!isWorkspaceFocus && <header className="md:hidden bg-white dark:bg-[#09090b] border-b border-zinc-200 dark:border-zinc-800/80 p-4 flex justify-between items-center z-20">
+       {!hideAppChrome && <header className="md:hidden bg-white dark:bg-[#09090b] border-b border-zinc-200 dark:border-zinc-800/80 p-4 flex justify-between items-center z-20">
          <h1 className="font-semibold text-base tracking-tight text-zinc-900 dark:text-white">{data.customLabels?.appName || 'Freelance Cockpit'}</h1>
          <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-[#141416] border border-zinc-200 dark:border-zinc-800 rounded-lg">Menu</button>
        </header>}

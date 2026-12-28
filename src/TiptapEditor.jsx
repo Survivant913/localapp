@@ -27,7 +27,7 @@ import {
     Heading1, Heading2, Heading3, Pilcrow, Quote, Maximize2, Minimize2, Printer, Highlighter,
     AlignLeft, AlignCenter, AlignRight, AlignJustify, Minus, Link2, Unlink, Check, X,
     Image as ImageIcon, Upload, Trash2, CheckSquare, PanelLeft, ArrowUp, ArrowDown,
-    GripVertical, Baseline, Info, AlertTriangle, CheckCircle2, StickyNote
+    GripVertical, Baseline, Info, AlertTriangle, CheckCircle2, StickyNote, ChevronDown, SlidersHorizontal
 } from 'lucide-react';
 
 const colors = ['#958DF1', '#F98181', '#FBBC88', '#FAF594', '#70CFF8', '#94FADB', '#B9F18D'];
@@ -460,9 +460,30 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
     const [imageAlt, setImageAlt] = useState('');
     const [imageBusy, setImageBusy] = useState(false);
     const [imageErr, setImageErr] = useState('');
+    const [isFocusToolsOpen, setIsFocusToolsOpen] = useState(false);
     const titleRef = useRef(null);
     const hasSeededRef = useRef(false);
     const editorRef = useRef(null);
+
+    useEffect(() => {
+        setIsFocusToolsOpen(false);
+        setShowLinkInput(false);
+        setShowImagePanel(false);
+    }, [isZenMode]);
+
+    useEffect(() => {
+        if (!isZenMode) return undefined;
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape' && (isFocusToolsOpen || showLinkInput || showImagePanel)) {
+                e.preventDefault();
+                setIsFocusToolsOpen(false);
+                setShowLinkInput(false);
+                setShowImagePanel(false);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isZenMode, isFocusToolsOpen, showLinkInput, showImagePanel]);
 
     useEffect(() => {
         if (titleRef.current && document.activeElement !== titleRef.current) {
@@ -592,6 +613,8 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
 
     const ToolbarButton = ({ onClick, isActive, icon: Icon, title }) => (
         <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => { e.preventDefault(); onClick(); }}
             className={`p-2 rounded-lg transition-colors ${isActive ? 'bg-zinc-900 text-white dark:bg-white dark:text-[#09090b]' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-white'}`}
             title={title}
@@ -851,14 +874,352 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
                     )}
                 </div>
             )}
-            {isZenMode && (
-                <div className="absolute top-6 right-10 z-50 animate-in fade-in slide-in-from-top-4 duration-500">
-                    <button
-                        onClick={onToggleZenMode}
-                        className="flex items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 rounded-full text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-all shadow-lg border border-slate-200 dark:border-slate-700"
+            {isZenMode && editor && (
+                <div className="absolute top-5 right-6 z-50 flex flex-col items-end gap-2">
+                    <div
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="flex items-center gap-1 p-1 rounded-full bg-white/88 dark:bg-[#141417]/88 backdrop-blur-xl border border-zinc-200/80 dark:border-zinc-800 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.28)] animate-in fade-in slide-in-from-top-3 duration-300"
                     >
-                        <Minimize2 size={14} /> Quitter le mode Focus
-                    </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsFocusToolsOpen((v) => !v)}
+                            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                                isFocusToolsOpen || showLinkInput || showImagePanel
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] shadow-sm'
+                                    : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-zinc-800/90'
+                            }`}
+                            title={isFocusToolsOpen ? 'Masquer les outils de mise en forme' : 'Déplier les outils de mise en forme'}
+                        >
+                            <SlidersHorizontal size={13} />
+                            <span>Outils</span>
+                            <ChevronDown size={13} className={`transition-transform duration-200 ${isFocusToolsOpen ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        {onPrint && (
+                            <button
+                                type="button"
+                                onClick={() => onPrint(editor?.getHTML(), titleRef.current?.value)}
+                                className="p-2 rounded-full text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/90 dark:hover:bg-zinc-800/90 transition-colors"
+                                title="Imprimer / Exporter PDF"
+                            >
+                                <Printer size={14} />
+                            </button>
+                        )}
+
+                        <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+
+                        <button
+                            type="button"
+                            onClick={onToggleZenMode}
+                            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                            title="Quitter le mode Focus"
+                        >
+                            <Minimize2 size={13} />
+                            <span className="hidden sm:inline">Quitter Focus</span>
+                        </button>
+                    </div>
+
+                    {isFocusToolsOpen && (
+                        <div
+                            onMouseDown={(e) => {
+                                if (!e.target?.closest?.('input, label, select, textarea')) e.preventDefault();
+                            }}
+                            className="w-[348px] sm:w-[392px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-5.75rem)] overflow-y-auto custom-scrollbar rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-2xl border border-zinc-200/90 dark:border-zinc-800 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.4)] p-3.5 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200"
+                        >
+                            <div className="space-y-1.5">
+                                <div className="flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">
+                                    <span>Structure</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsFocusToolsOpen(false)}
+                                        className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                        title="Fermer le menu (Échap)"
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                </div>
+                                <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-zinc-100/80 dark:bg-[#09090b]/80 border border-zinc-200/70 dark:border-zinc-800/80">
+                                    {[
+                                        { label: 'Normal', active: editor.isActive('paragraph'), run: () => editor.chain().focus().setParagraph().run(), icon: Pilcrow },
+                                        { label: 'Titre 1', active: editor.isActive('heading', { level: 1 }), run: () => editor.chain().focus().toggleHeading({ level: 1 }).run(), icon: Heading1 },
+                                        { label: 'Titre 2', active: editor.isActive('heading', { level: 2 }), run: () => editor.chain().focus().toggleHeading({ level: 2 }).run(), icon: Heading2 },
+                                        { label: 'Titre 3', active: editor.isActive('heading', { level: 3 }), run: () => editor.chain().focus().toggleHeading({ level: 3 }).run(), icon: Heading3 },
+                                    ].map((item) => {
+                                        const IconComp = item.icon;
+                                        return (
+                                            <button
+                                                key={item.label}
+                                                type="button"
+                                                onClick={item.run}
+                                                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition-all ${
+                                                    item.active
+                                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] shadow-sm'
+                                                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                                                }`}
+                                            >
+                                                <IconComp size={13} />
+                                                <span className="truncate">{item.label}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">Mise en forme</span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleBold().run()} isActive={editor.isActive('bold')} icon={Bold} title="Gras (Ctrl+B)" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleItalic().run()} isActive={editor.isActive('italic')} icon={Italic} title="Italique (Ctrl+I)" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleUnderline().run()} isActive={editor.isActive('underline')} icon={Underline} title="Souligner (Ctrl+U)" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleStrike().run()} isActive={editor.isActive('strike')} icon={Strikethrough} title="Barré" />
+                                    <div className="w-px h-5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+                                    <div className="flex items-center">
+                                        <ToolbarButton
+                                            onClick={() => {
+                                                if (editor.isActive('textColor')) editor.chain().focus().unsetTextColor().run();
+                                                else editor.chain().focus().setTextColor('#3b82f6').run();
+                                            }}
+                                            isActive={editor.isActive('textColor')}
+                                            icon={Baseline}
+                                            title={editor.isActive('textColor') ? 'Retirer la couleur du texte' : 'Couleur du texte'}
+                                        />
+                                        <input
+                                            type="color"
+                                            onInput={(e) => editor.chain().focus().setTextColor(e.target.value).run()}
+                                            value={toHexColor(editor.getAttributes('textColor').color, '#3b82f6')}
+                                            className="w-5 h-5 ml-0.5 p-0 border border-zinc-200 dark:border-zinc-700 cursor-pointer rounded bg-transparent [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch]:rounded"
+                                            title="Choisir la couleur du texte"
+                                        />
+                                    </div>
+                                    <div className="flex items-center">
+                                        <ToolbarButton onClick={() => editor.chain().focus().toggleHighlight().run()} isActive={editor.isActive('highlight')} icon={Highlighter} title="Surligner" />
+                                        <input
+                                            type="color"
+                                            onInput={(e) => editor.chain().focus().setHighlight({ color: e.target.value }).run()}
+                                            value={toHexColor(editor.getAttributes('highlight').color, '#fef08a')}
+                                            className="w-5 h-5 ml-0.5 p-0 border border-zinc-200 dark:border-zinc-700 cursor-pointer rounded bg-transparent [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch]:rounded"
+                                            title="Couleur du surligneur"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">Paragraphe &amp; Blocs</span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                    <ToolbarButton onClick={() => editor.chain().focus().setTextAlign('left').run()} isActive={editor.isActive({ textAlign: 'left' })} icon={AlignLeft} title="Aligner à gauche" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().setTextAlign('center').run()} isActive={editor.isActive({ textAlign: 'center' })} icon={AlignCenter} title="Centrer" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().setTextAlign('right').run()} isActive={editor.isActive({ textAlign: 'right' })} icon={AlignRight} title="Aligner à droite" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().setTextAlign('justify').run()} isActive={editor.isActive({ textAlign: 'justify' })} icon={AlignJustify} title="Justifier" />
+                                    <div className="w-px h-5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleBulletList().run()} isActive={editor.isActive('bulletList')} icon={List} title="Liste à puces" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleOrderedList().run()} isActive={editor.isActive('orderedList')} icon={ListOrdered} title="Liste numérotée" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleTaskList().run()} isActive={editor.isActive('taskList')} icon={CheckSquare} title="Liste de tâches (cases à cocher)" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleBlockquote().run()} isActive={editor.isActive('blockquote')} icon={Quote} title="Citation" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().toggleCallout().run()} isActive={editor.isActive('callout')} icon={PanelLeft} title="Encadré mis en avant" />
+                                    <ToolbarButton onClick={() => editor.chain().focus().setHorizontalRule().run()} isActive={false} icon={Minus} title="Séparateur horizontal" />
+                                </div>
+                            </div>
+
+                            <div className="space-y-2 pt-1 border-t border-zinc-200/80 dark:border-zinc-800">
+                                <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">Liens &amp; Médias</span>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowImagePanel(false);
+                                            if (editor.isActive('link')) {
+                                                editor.chain().focus().unsetLink().run();
+                                                setShowLinkInput(false);
+                                            } else {
+                                                setLinkUrl(editor.getAttributes('link').href || '');
+                                                setShowLinkInput((v) => !v);
+                                            }
+                                        }}
+                                        className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                                            editor.isActive('link') || showLinkInput
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {editor.isActive('link') ? <Unlink size={14} /> : <Link2 size={14} />}
+                                        {editor.isActive('link') ? 'Retirer lien' : 'Ajouter un lien'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowLinkInput(false);
+                                            setImageErr('');
+                                            setShowImagePanel((v) => !v);
+                                        }}
+                                        className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                                            isImageSelected || showImagePanel
+                                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
+                                                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        <ImageIcon size={14} />
+                                        Insérer image
+                                    </button>
+                                </div>
+
+                                {showLinkInput && (
+                                    <form onSubmit={applyLink} className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex items-center gap-1.5">
+                                        <input
+                                            autoFocus
+                                            type="text"
+                                            value={linkUrl}
+                                            onChange={(e) => setLinkUrl(e.target.value)}
+                                            placeholder="https://exemple.com"
+                                            className="flex-1 min-w-0 px-2.5 py-1 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
+                                        />
+                                        <button type="submit" className="p-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]"><Check size={13} /></button>
+                                        <button type="button" onClick={() => setShowLinkInput(false)} className="p-1.5 text-zinc-400 hover:text-zinc-600"><X size={13} /></button>
+                                    </form>
+                                )}
+
+                                {showImagePanel && (
+                                    <form onSubmit={insertImageFromUrl} className="p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] space-y-2">
+                                        <div className="flex items-center gap-2">
+                                            <label className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold cursor-pointer hover:opacity-90 flex items-center justify-center gap-1.5">
+                                                <Upload size={13} />
+                                                {imageBusy ? 'Compression...' : 'Importer depuis le PC'}
+                                                <input
+                                                    type="file"
+                                                    accept="image/*"
+                                                    disabled={imageBusy}
+                                                    onChange={handleImageFileUpload}
+                                                    className="hidden"
+                                                />
+                                            </label>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <input
+                                                type="text"
+                                                value={imageUrl}
+                                                onChange={(e) => { setImageUrl(e.target.value); setImageErr(''); }}
+                                                placeholder="ou https://.../photo.jpg"
+                                                className="flex-1 min-w-0 px-2.5 py-1 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
+                                            />
+                                            <button type="submit" disabled={imageBusy} className="p-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] disabled:opacity-40" title="Insérer via lien"><Check size={13} /></button>
+                                            <button type="button" onClick={() => setShowImagePanel(false)} className="p-1.5 text-zinc-400 hover:text-zinc-600"><X size={13} /></button>
+                                        </div>
+                                        <input
+                                            type="text"
+                                            value={imageAlt}
+                                            onChange={(e) => setImageAlt(e.target.value)}
+                                            placeholder="Légende (optionnel)"
+                                            className="w-full px-2.5 py-1 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs outline-none focus:border-zinc-500 text-zinc-900 dark:text-white"
+                                        />
+                                        {imageErr && (
+                                            <span className="block text-[11px] font-mono text-rose-500">{imageErr}</span>
+                                        )}
+                                    </form>
+                                )}
+
+                                {isImageSelected && !showImagePanel && (
+                                    <div className="p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] space-y-2 text-[11px] font-mono">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-zinc-500 flex items-center gap-1.5"><ImageIcon size={12} /> Image ({selectedWidth})</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => editor.chain().focus().deleteSelection().run()}
+                                                className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 flex items-center gap-1 font-bold"
+                                            >
+                                                <Trash2 size={11} /> Suppr.
+                                            </button>
+                                        </div>
+                                        <div className="grid grid-cols-4 gap-1">
+                                            {['25%', '45%', '65%', '100%'].map((w) => (
+                                                <button
+                                                    key={w}
+                                                    type="button"
+                                                    onClick={() => editor.chain().focus().updateAttributes('image', { width: w }).run()}
+                                                    className={`py-1 rounded border transition-colors ${
+                                                        selectedWidth === w
+                                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white font-bold'
+                                                            : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                                                    }`}
+                                                >
+                                                    {w}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-1">
+                                            {[
+                                                { id: 'float-left', label: 'Gauche' },
+                                                { id: 'center', label: 'Centré' },
+                                                { id: 'float-right', label: 'Droite' },
+                                            ].map((opt) => (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    onClick={() => editor.chain().focus().updateAttributes('image', getNextImageAttrsForAlign(selectedWidth, opt.id)).run()}
+                                                    className={`py-1 rounded border transition-colors ${
+                                                        selectedAlign === opt.id
+                                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white font-bold'
+                                                            : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                                                    }`}
+                                                >
+                                                    {opt.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {!isFocusToolsOpen && isImageSelected && (
+                        <div
+                            onMouseDown={(e) => e.preventDefault()}
+                            className="flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white/92 dark:bg-[#141417]/92 backdrop-blur-xl border border-zinc-200/80 dark:border-zinc-800 shadow-xl text-[10px] font-mono animate-in fade-in slide-in-from-top-1 duration-150"
+                        >
+                            {['25%', '45%', '65%', '100%'].map((w) => (
+                                <button
+                                    key={w}
+                                    type="button"
+                                    onClick={() => editor.chain().focus().updateAttributes('image', { width: w }).run()}
+                                    className={`px-2 py-0.5 rounded-lg border transition-colors ${
+                                        selectedWidth === w
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white font-bold'
+                                            : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                                    }`}
+                                >
+                                    {w}
+                                </button>
+                            ))}
+                            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+                            {[
+                                { id: 'float-left', label: 'G' },
+                                { id: 'center', label: 'C' },
+                                { id: 'float-right', label: 'D' },
+                            ].map((opt) => (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => editor.chain().focus().updateAttributes('image', getNextImageAttrsForAlign(selectedWidth, opt.id)).run()}
+                                    className={`px-2 py-0.5 rounded-lg border transition-colors ${
+                                        selectedAlign === opt.id
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white font-bold'
+                                            : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                                    }`}
+                                    title={opt.id === 'float-left' ? 'Gauche + texte' : opt.id === 'center' ? 'Centré' : 'Droite + texte'}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                            <button
+                                type="button"
+                                onClick={() => editor.chain().focus().deleteSelection().run()}
+                                className="p-1 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
+                                title="Supprimer l'image"
+                            >
+                                <Trash2 size={11} />
+                            </button>
+                        </div>
+                    )}
                 </div>
             )}
 

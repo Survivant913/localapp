@@ -4,7 +4,7 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import {
     ArrowLeft, Users, MousePointer2, Hand, StickyNote, Type, Square,
     MoveUpRight, GitBranch, Frame, Undo2, Redo2, ZoomIn, ZoomOut,
-    Maximize2, Magnet, Grid, CircleDot, Trash2, Copy, Lock, Unlock,
+    Maximize, Maximize2, Minimize2, Magnet, Grid, CircleDot, Trash2, Copy, Lock, Unlock,
     ArrowUpToLine, ArrowDownToLine, Eye, EyeOff, ChevronDown, ChevronLeft, ChevronRight,
     Check, Edit3, PenTool, Highlighter, Eraser, Table2, Columns3, Network,
     Image as ImageIcon, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
@@ -13,7 +13,7 @@ import {
     BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
     FileText, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
-    Shapes, Search, Sparkles, X, ChevronUp, Filter, Calculator, Images
+    Shapes, Search, Sparkles, X, ChevronUp, Filter, Calculator, Images, SlidersHorizontal
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -153,6 +153,8 @@ export default function WhiteboardCanvas({
     role,
     currentUser,
     shares = [],
+    isBoardFocus = false,
+    onToggleBoardFocus,
     onBack,
     onRenameBoard,
     onOpenShare,
@@ -236,6 +238,17 @@ export default function WhiteboardCanvas({
     const [focusedElementId, setFocusedElementId] = useState(null);
     const [showSnippetsMenu, setShowSnippetsMenu] = useState(false);
     const [snippetNameDraft, setSnippetNameDraft] = useState('');
+    const [showFocusTools, setShowFocusTools] = useState(false);
+    const [showFocusMenu, setShowFocusMenu] = useState(false);
+    const [showFocusMinimap, setShowFocusMinimap] = useState(false);
+
+    useEffect(() => {
+        setShowFocusTools(false);
+        setShowFocusMenu(false);
+        setShowFocusMinimap(false);
+    }, [isBoardFocus]);
+
+    const showToolsChrome = !isBoardFocus || showFocusTools;
 
     // Portails imbriqués, Vue Split, Commentaires & Snapshots
     const [portalStack, setPortalStack] = useState([]); // [{ portalId, title }]
@@ -1530,6 +1543,10 @@ export default function WhiteboardCanvas({
             if (e.key === 'Escape') {
                 setContextMenu(null);
                 setFollowClientId(null);
+                if (showFocusMenu) {
+                    setShowFocusMenu(false);
+                    return;
+                }
                 if (openCommentId) {
                     setOpenCommentId(null);
                     return;
@@ -2993,7 +3010,8 @@ export default function WhiteboardCanvas({
     return (
         <div className="relative w-full h-full overflow-hidden bg-zinc-100 dark:bg-[#09090b] select-none">
             {/* BARRE SUPÉRIEURE COMPACTE */}
-            <div className="absolute top-3 left-3 right-3 z-40 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+            {!isBoardFocus && (
+                <div className="absolute top-3 left-3 right-3 z-40 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
                 {/* Gauche : Retour + Titre + Statut */}
                 <div className="flex items-center gap-2 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-2.5 py-1.5 shadow-lg pointer-events-auto max-w-full">
                     <button
@@ -3478,6 +3496,18 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
+                    {onToggleBoardFocus && (
+                        <button
+                            type="button"
+                            onClick={() => onToggleBoardFocus(true)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600 flex items-center gap-1.5 shadow-lg transition-colors"
+                            title="Mode Focus plein écran (cache la barre latérale et permet d'afficher/masquer les outils)"
+                        >
+                            <Maximize size={13} />
+                            <span className="hidden xl:inline">Focus</span>
+                        </button>
+                    )}
+
                     <button
                         type="button"
                         onClick={onOpenShare}
@@ -3487,6 +3517,174 @@ export default function WhiteboardCanvas({
                     </button>
                 </div>
             </div>
+            )}
+
+            {/* CAPSULE & MENU MODE FOCUS TOILE */}
+            {isBoardFocus && presentingIndex === null && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute top-4 right-5 z-50 flex flex-col items-end gap-2"
+                >
+                    <div className="flex items-center gap-1 p-1 rounded-full bg-white/88 dark:bg-[#141417]/88 backdrop-blur-xl border border-zinc-200/80 dark:border-zinc-800 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.28)] animate-in fade-in slide-in-from-top-3 duration-300">
+                        {canEdit && (
+                            <button
+                                type="button"
+                                onClick={() => setShowFocusTools((v) => !v)}
+                                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-mono font-bold transition-all ${
+                                    showFocusTools
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] shadow-sm'
+                                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-zinc-800/90'
+                                }`}
+                                title={showFocusTools ? 'Masquer la barre d’outils' : 'Afficher la barre d’outils'}
+                            >
+                                {showFocusTools ? <Eye size={13} /> : <EyeOff size={13} />}
+                                <span>Outils</span>
+                            </button>
+                        )}
+
+                        <button
+                            type="button"
+                            onClick={() => setShowFocusMenu((v) => !v)}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-bold transition-all ${
+                                showFocusMenu
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] shadow-sm'
+                                    : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-zinc-800/90'
+                            }`}
+                            title="Actions & affichage"
+                        >
+                            <SlidersHorizontal size={13} />
+                            <span className="hidden sm:inline">Menu</span>
+                            <ChevronDown size={13} className={`transition-transform duration-200 ${showFocusMenu ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+
+                        <button
+                            type="button"
+                            onClick={() => onToggleBoardFocus?.(false)}
+                            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                            title="Quitter le mode Focus (réaffiche la barre latérale)"
+                        >
+                            <Minimize2 size={13} />
+                            <span className="hidden sm:inline">Quitter Focus</span>
+                        </button>
+                    </div>
+
+                    {showFocusMenu && (
+                        <div className="w-60 rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-2xl border border-zinc-200/90 dark:border-zinc-800 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.4)] p-2 space-y-1 text-xs font-mono animate-in fade-in slide-in-from-top-2 duration-200">
+                            {canEdit && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setShowFocusTools((v) => !v);
+                                        setShowFocusMenu(false);
+                                    }}
+                                    className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 text-zinc-800 dark:text-zinc-100"
+                                >
+                                    <span className="flex items-center gap-2">
+                                        {showFocusTools ? <Eye size={13} /> : <EyeOff size={13} />}
+                                        Barre d’outils
+                                    </span>
+                                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${showFocusTools ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
+                                        {showFocusTools ? 'ON' : 'OFF'}
+                                    </span>
+                                </button>
+                            )}
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowFocusMinimap((v) => !v);
+                                    setShowFocusMenu(false);
+                                }}
+                                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 text-zinc-800 dark:text-zinc-100"
+                            >
+                                <span className="flex items-center gap-2">
+                                    <Crosshair size={13} /> Minimap
+                                </span>
+                                <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${showFocusMinimap ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
+                                    {showFocusMinimap ? 'ON' : 'OFF'}
+                                </span>
+                            </button>
+
+                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowCanvasSearch(true);
+                                    setShowFocusMenu(false);
+                                    setTimeout(() => searchInputRef.current?.focus(), 20);
+                                }}
+                                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 text-zinc-700 dark:text-zinc-200"
+                            >
+                                <Search size={13} /> Rechercher (Ctrl+F)
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowLayersPanel((v) => !v);
+                                    setShowFocusMenu(false);
+                                }}
+                                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 text-zinc-700 dark:text-zinc-200"
+                            >
+                                <Layers size={13} /> Plan &amp; calques
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    fitAllElements();
+                                    setShowFocusMenu(false);
+                                }}
+                                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 text-zinc-700 dark:text-zinc-200"
+                            >
+                                <Maximize2 size={13} /> Ajuster à tout le contenu
+                            </button>
+
+                            {presentationFrames.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        goToPresentationSlide(0);
+                                        setShowFocusMenu(false);
+                                    }}
+                                    className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 text-zinc-700 dark:text-zinc-200"
+                                >
+                                    <Presentation size={13} /> Présenter par Zones ({presentationFrames.length})
+                                </button>
+                            )}
+
+                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowFocusMenu(false);
+                                    onOpenShare?.();
+                                }}
+                                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 text-zinc-700 dark:text-zinc-200"
+                            >
+                                <Users size={13} /> Partager {shares.length > 0 && `(${shares.length + 1})`}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={async () => {
+                                    setShowFocusMenu(false);
+                                    await flushSaveRef.current();
+                                    onToggleBoardFocus?.(false);
+                                    onBack?.();
+                                }}
+                                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                            >
+                                <ArrowLeft size={13} /> Retour aux tableaux
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {gatherInvite && (
                 <div
@@ -3527,7 +3725,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* INSPECTEUR CONTEXTUEL */}
-            {canEdit && selectedElements.length > 0 && (
+            {canEdit && selectedElements.length > 0 && showToolsChrome && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute top-[68px] left-1/2 -translate-x-1/2 z-40 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl flex flex-wrap items-center gap-2 max-w-[95vw]"
@@ -4596,7 +4794,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* SOUS-BARRE STYLO / SURLIGNEUR LORSQU'ACTIF */}
-            {canEdit && (tool === 'pen' || tool === 'highlighter') && (
+            {canEdit && (tool === 'pen' || tool === 'highlighter') && showToolsChrome && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl"
@@ -4647,7 +4845,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* SOUS-BARRE FORMES GÉOMÉTRIQUES LORSQU'ACTIF */}
-            {canEdit && tool === 'shape' && presentingIndex === null && (
+            {canEdit && tool === 'shape' && presentingIndex === null && showToolsChrome && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl max-w-[92vw] overflow-x-auto"
@@ -4671,7 +4869,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* SOUS-BARRE TAMPONS RAPIDES LORSQU'ACTIF */}
-            {canEdit && tool === 'stamp' && presentingIndex === null && (
+            {canEdit && tool === 'stamp' && presentingIndex === null && showToolsChrome && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl max-w-[92vw] overflow-x-auto"
@@ -4741,7 +4939,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* TIROIR BLOCS RÉUTILISABLES (SNIPPETS) */}
-            {canEdit && showSnippetsMenu && presentingIndex === null && (
+            {canEdit && showSnippetsMenu && presentingIndex === null && showToolsChrome && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     onWheel={(e) => e.stopPropagation()}
@@ -4816,7 +5014,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* BARRE D'OUTILS FLOTTANTE BAS */}
-            {canEdit && presentingIndex === null && (
+            {canEdit && presentingIndex === null && showToolsChrome && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-2xl p-1.5 shadow-2xl max-w-[95vw] overflow-x-auto"
@@ -4953,6 +5151,7 @@ export default function WhiteboardCanvas({
             )}
 
             {/* CONTRÔLES ZOOM EN BAS À GAUCHE */}
+            {showToolsChrome && (
             <div
                 onPointerDown={(e) => e.stopPropagation()}
                 className="absolute bottom-5 left-5 z-30 hidden sm:flex items-center gap-1 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl p-1 shadow-lg"
@@ -4971,8 +5170,9 @@ export default function WhiteboardCanvas({
                     <Maximize2 size={14} />
                 </button>
             </div>
+            )}
 
-            {presentingIndex === null && !splitPortal && (
+            {presentingIndex === null && !splitPortal && (!isBoardFocus || showFocusMinimap) && (
                 <WhiteboardMinimap
                     elements={renderElements}
                     elementsById={renderElementsById}
@@ -4986,7 +5186,7 @@ export default function WhiteboardCanvas({
             {showCanvasSearch && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute top-[68px] left-4 z-50 w-80 max-w-[90vw] rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-2xl p-2 flex items-center gap-1.5 text-xs font-mono"
+                    className={`absolute ${isBoardFocus ? 'top-4' : 'top-[68px]'} left-4 z-50 w-80 max-w-[90vw] rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-2xl p-2 flex items-center gap-1.5 text-xs font-mono`}
                 >
                     <Search size={13} className="text-zinc-400 ml-1 shrink-0" />
                     <input

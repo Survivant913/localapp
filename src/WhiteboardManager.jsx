@@ -19,7 +19,7 @@ import {
 import ShareWhiteboardModal from './components/whiteboard/ShareWhiteboardModal';
 import WhiteboardCanvas from './components/whiteboard/WhiteboardCanvas';
 
-export default function WhiteboardManager({ currentUser, data, updateData }) {
+export default function WhiteboardManager({ currentUser, data, updateData, boardFocus = false, setBoardFocus }) {
     const [boards, setBoards] = useState([]);
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -50,7 +50,12 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
 
     useEffect(() => {
         activeBoardIdRef.current = activeBoardId;
-    }, [activeBoardId]);
+        if (!activeBoardId) setBoardFocus?.(false);
+    }, [activeBoardId, setBoardFocus]);
+
+    useEffect(() => () => {
+        setBoardFocus?.(false);
+    }, [setBoardFocus]);
 
     const currentUserId = currentUser?.id;
     const currentEmail = normalizeEmail(currentUser?.email || data?.profile?.email);
@@ -611,7 +616,10 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                     role={activeRole}
                     currentUser={currentUser}
                     shares={getWhiteboardShares(activeBoard.id, shares)}
+                    isBoardFocus={boardFocus}
+                    onToggleBoardFocus={(val) => setBoardFocus?.((prev) => (typeof val === 'boolean' ? val : !prev))}
                     onBack={() => {
+                        setBoardFocus?.(false);
                         setActiveBoardId(null);
                         fetchWhiteboards();
                     }}
