@@ -9,13 +9,16 @@ import {
     PenTool, Highlighter, Eraser, Table2, Network, Image as ImageIcon,
     AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-    AlignLeft, AlignCenter, AlignRight
+    AlignLeft, AlignCenter, AlignRight, ListChecks, Code2,
+    Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
 import {
     alignElements,
     buildConnectorSvgPath,
+    buildWhiteboardExportSvg,
+    cloneElementsGroupWithConnectors,
     computeMindmapChildPlacement,
     createElementId,
     distributeElements,
@@ -51,6 +54,8 @@ const TOOLS = [
     { id: 'sticky', label: 'Post-it (N)', icon: StickyNote, key: 'n' },
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
+    { id: 'checklist', label: 'Checklist (L)', icon: ListChecks, key: 'l' },
+    { id: 'code', label: 'Code / Snippet (U)', icon: Code2, key: 'u' },
     { id: 'mindmap_node', label: 'Mindmap / Branche (K)', icon: Network, key: 'k' },
     { id: 'shape_rounded', label: 'Rectangle (R)', icon: Square, key: 'r' },
     { id: 'shape_circle', label: 'Cercle (O)', icon: Circle, key: 'o' },
@@ -63,6 +68,8 @@ const getMinSizeForElement = (el) => {
     switch (el?.type) {
         case 'frame': return { minW: 240, minH: 160 };
         case 'table': return { minW: 280, minH: 180 };
+        case 'checklist': return { minW: 220, minH: 150 };
+        case 'code': return { minW: 240, minH: 150 };
         case 'mindmap_node': return { minW: 130, minH: 52 };
         case 'image': return { minW: 100, minH: 80 };
         case 'link': return { minW: 210, minH: 96 };
@@ -72,6 +79,13 @@ const getMinSizeForElement = (el) => {
 };
 
 const clampZoom = (z) => Math.max(0.15, Math.min(2.5, Number(z) || 1));
+
+const formatTimerDisplay = (sec) => {
+    const s = Math.max(0, Math.floor(sec));
+    const mm = Math.floor(s / 60);
+    const ss = s % 60;
+    return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+};
 
 export default function WhiteboardCanvas({
     board,
@@ -96,6 +110,11 @@ export default function WhiteboardCanvas({
     const saveTimerRef = useRef(null);
     const dirtyRef = useRef(false);
     const lastCursorEmitRef = useRef(0);
+    const flushSaveRef = useRef(() => {});
+    const clipboardRef = useRef([]);
+    const pasteCountRef = useRef(0);
+    const clipboardSigRef = useRef('');
+    const lastRightDragDistRef = useRef(0);
 
     const [elements, setElements] = useState([]);
     const [bgStyle, setBgStyle] = useState(board?.bg_style || board?.data?.bgStyle || 'dots');
@@ -115,11 +134,17 @@ export default function WhiteboardCanvas({
     const [isRenamingTitle, setIsRenamingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(board?.title || '');
     const [showFramesMenu, setShowFramesMenu] = useState(false);
+    const [showExportMenu, setShowExportMenu] = useState(false);
+    const [showTimerMenu, setShowTimerMenu] = useState(false);
+
+    // Chrono collaboratif partagé via yMeta
+    const [timerMeta, setTimerMeta] = useState({ durationSec: 300, remainingSec: 300, running: false, endTs: null });
+    const [timerTickSec, setTimerTickSec] = useState(300);
 
     const [remotePeers, setRemotePeers] = useState([]);
     const [followClientId, setFollowClientId] = useState(null);
 
-    // Interactions en cours (drag, resize, pan, marquee, draw connector, draw path, eraser)
+    // Interactions en cours
     const [marqueeRect, setMarqueeRect] = useState(null);
     const [connectorDraft, setConnectorDraft] = useState(null);
     const [pathDraft, setPathDraft] = useState(null);
@@ -128,7 +153,10 @@ export default function WhiteboardCanvas({
     const [drawColor, setDrawColor] = useState('zinc');
     const [penStrokeSize, setPenStrokeSize] = useState(3.5);
     const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
+    const [contextMenu, setContextMenu] = useState(null); // { screenX, screenY, worldX, worldY, targetId }
+    const [hasCopiedItems, setHasCopiedItems] = useState(false);
     const interactionRef = useRef(null);
+    const pointerHandlersRef = useRef({ move: () => {}, up: () => {} });
 
     const elementsById = useMemo(() => {
         const map = new Map();
@@ -141,6 +169,35 @@ export default function WhiteboardCanvas({
         [elements]
     );
 
+    // Adapter l'outil si les permissions changent en direct
+    useEffect(() => {
+        if (!canEdit) {
+            setTool('hand');
+            setSelectedIds([]);
+            setEditingId(null);
+            setContextMenu(null);
+        } else {
+            setTool((prev) => (prev === 'hand' ? 'select' : prev));
+        }
+    }, [canEdit]);
+
+    // Chrono tick local basé sur timerMeta partagé
+    useEffect(() => {
+        const computeRem = () => {
+            if (timerMeta.running && timerMeta.endTs) {
+                return Math.max(0, Math.ceil((timerMeta.endTs - Date.now()) / 1000));
+            }
+            return Number(timerMeta.remainingSec ?? timerMeta.durationSec ?? 300);
+        };
+        setTimerTickSec(computeRem());
+        if (!timerMeta.running) return;
+        const iv = setInterval(() => {
+            const rem = computeRem();
+            setTimerTickSec(rem);
+        }, 500);
+        return () => clearInterval(iv);
+    }, [timerMeta]);
+
     // --- CONVERSION COORDONNÉES ÉCRAN <-> MONDE ---
     const screenToWorld = useCallback((clientX, clientY, vp = viewport) => {
         const rect = containerRef.current?.getBoundingClientRect();
@@ -151,7 +208,7 @@ export default function WhiteboardCanvas({
         };
     }, [viewport]);
 
-    // --- MESURE DU CONTENEUR + CENTRAGE INITIAL ---
+    // --- MESURE CONTENEUR + CENTRAGE INITIAL ---
     useEffect(() => {
         const el = containerRef.current;
         if (!el) return;
@@ -167,7 +224,6 @@ export default function WhiteboardCanvas({
         return () => ro.disconnect();
     }, []);
 
-    // Centrer la vue au montage sur les éléments existants ou à l'origine
     const centeredOnceRef = useRef(false);
     useEffect(() => {
         if (centeredOnceRef.current) return;
@@ -211,7 +267,7 @@ export default function WhiteboardCanvas({
 
     // --- SAUVEGARDE VERS SUPABASE ---
     const flushSaveToDb = useCallback(async () => {
-        if (!canEdit || !ydocRef.current || !board?.id) return;
+        if (!canEdit || !ydocRef.current || !board.id) return;
         if (saveTimerRef.current) {
             clearTimeout(saveTimerRef.current);
             saveTimerRef.current = null;
@@ -241,7 +297,11 @@ export default function WhiteboardCanvas({
             console.error('Erreur flush whiteboard:', err);
             setSaveStatus('ERREUR SYNC');
         }
-    }, [canEdit, board?.id, onBoardSaved]);
+    }, [canEdit, board.id, onBoardSaved]);
+
+    useEffect(() => {
+        flushSaveRef.current = flushSaveToDb;
+    }, [flushSaveToDb]);
 
     const scheduleSaveToDb = useCallback(() => {
         if (!canEdit) return;
@@ -249,9 +309,9 @@ export default function WhiteboardCanvas({
         setSaveStatus('MODIF...');
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveTimerRef.current = setTimeout(() => {
-            flushSaveToDb();
+            flushSaveRef.current();
         }, 700);
-    }, [canEdit, flushSaveToDb]);
+    }, [canEdit]);
 
     // --- INITIALISATION YJS + SUPABASE BROADCAST + UNDOMANAGER ---
     useEffect(() => {
@@ -271,6 +331,10 @@ export default function WhiteboardCanvas({
             setElements(readElementsFromYDoc(ydoc));
             const nextBg = yMeta.get('bgStyle');
             if (nextBg) setBgStyle(nextBg);
+            const nextTimer = yMeta.get('timer');
+            if (nextTimer && typeof nextTimer === 'object') {
+                setTimerMeta(nextTimer);
+            }
         };
         syncFromYDoc();
 
@@ -336,7 +400,7 @@ export default function WhiteboardCanvas({
 
         const handleBeforeUnload = () => {
             if (dirtyRef.current && canEdit) {
-                flushSaveToDb();
+                flushSaveRef.current();
             }
         };
         window.addEventListener('beforeunload', handleBeforeUnload);
@@ -345,7 +409,7 @@ export default function WhiteboardCanvas({
             window.removeEventListener('beforeunload', handleBeforeUnload);
             clearInterval(pruneInterval);
             if (dirtyRef.current && canEdit) {
-                flushSaveToDb();
+                flushSaveRef.current();
             }
             if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
             try {
@@ -361,6 +425,24 @@ export default function WhiteboardCanvas({
             undoManagerRef.current = null;
         };
     }, [board.id]);
+
+    // Capture globale window pour éviter qu'un drag/lasso/dessin reste bloqué hors zone
+    useEffect(() => {
+        const onWinMove = (e) => {
+            if (interactionRef.current) pointerHandlersRef.current.move(e);
+        };
+        const onWinUp = (e) => {
+            if (interactionRef.current) pointerHandlersRef.current.up(e);
+        };
+        window.addEventListener('pointermove', onWinMove);
+        window.addEventListener('pointerup', onWinUp);
+        window.addEventListener('pointercancel', onWinUp);
+        return () => {
+            window.removeEventListener('pointermove', onWinMove);
+            window.removeEventListener('pointerup', onWinUp);
+            window.removeEventListener('pointercancel', onWinUp);
+        };
+    }, []);
 
     // Suivre un collaborateur automatiquement quand activé
     useEffect(() => {
@@ -395,6 +477,15 @@ export default function WhiteboardCanvas({
         ydoc.transact(() => fn(yElements), 'local');
     }, [canEdit]);
 
+    const updateTimerMeta = (nextTimer) => {
+        if (!canEdit || !ydocRef.current) return;
+        setTimerMeta(nextTimer);
+        const yMeta = ydocRef.current.getMap('meta');
+        ydocRef.current.transact(() => {
+            yMeta.set('timer', nextTimer);
+        }, 'local');
+    };
+
     const updateElement = useCallback((id, patch) => {
         transactElements((yElements) => {
             const cur = yElements.get(String(id));
@@ -418,7 +509,6 @@ export default function WhiteboardCanvas({
             const snapshotMap = new Map();
             yElements.forEach((val, key) => snapshotMap.set(key, val));
 
-            // Supprimer les éléments déverrouillés sélectionnés
             const actuallyDeleted = new Set();
             delSet.forEach((id) => {
                 const target = yElements.get(id);
@@ -428,7 +518,6 @@ export default function WhiteboardCanvas({
                 }
             });
 
-            // Nettoyer les connecteurs reliés à un bloc ou nœud mindmap supprimé
             snapshotMap.forEach((el, key) => {
                 if (el?.type === 'connector' && !actuallyDeleted.has(key)) {
                     const touchesDeleted =
@@ -440,9 +529,70 @@ export default function WhiteboardCanvas({
                 }
             });
         });
-        setSelectedIds([]);
-        setEditingId(null);
+        setSelectedIds((prev) => prev.filter((id) => !delSet.has(String(id))));
+        setEditingId((cur) => (cur && delSet.has(String(cur)) ? null : cur));
     }, [canEdit, selectedIds, transactElements]);
+
+    const duplicateSelection = useCallback((overrideIds = null, customOffset = null) => {
+        if (!canEdit) return;
+        const targetIds = overrideIds || selectedIds;
+        if (!targetIds || targetIds.length === 0) return;
+        const srcList = targetIds.map((id) => elementsById.get(id)).filter(Boolean);
+        const maxZ = elements.reduce((m, e) => Math.max(m, Number(e.zIndex) || 10), 10);
+        const clones = cloneElementsGroupWithConnectors(srcList, elementsById, customOffset || { x: 28, y: 28 }, maxZ);
+        if (clones.length === 0) return;
+
+        transactElements((yElements) => {
+            clones.forEach((c) => yElements.set(String(c.id), c));
+        });
+        setSelectedIds(clones.map((c) => c.id));
+    }, [canEdit, selectedIds, elementsById, elements, transactElements]);
+
+    const copySelectionToClipboard = useCallback((cutAfter = false) => {
+        if (selectedIds.length === 0) return;
+        const list = selectedIds.map((id) => elementsById.get(id)).filter(Boolean);
+        if (list.length === 0) return;
+        clipboardRef.current = JSON.parse(JSON.stringify(list));
+        pasteCountRef.current = 0;
+        setHasCopiedItems(true);
+
+        const summary = list.map((e) => e.text || e.title || e.url || '').filter(Boolean).join('\n');
+        const sig = `wb_copy_${list.map((e) => e.id).join(',')}`;
+        clipboardSigRef.current = summary || sig;
+        if (summary && navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(summary).catch(() => {});
+        }
+        if (cutAfter && canEdit) {
+            deleteSelection(selectedIds);
+        }
+    }, [selectedIds, elementsById, canEdit, deleteSelection]);
+
+    const pasteInternalClipboardAt = useCallback((worldAnchor = null) => {
+        if (!canEdit || clipboardRef.current.length === 0) return false;
+        pasteCountRef.current += 1;
+        const srcList = clipboardRef.current;
+        const tmpMap = new Map(srcList.map((e) => [e.id, e]));
+
+        let offset = { x: 28 * pasteCountRef.current, y: 28 * pasteCountRef.current };
+        if (worldAnchor) {
+            const boxes = srcList.map((e) => getElementBoundingBox(e, tmpMap)).filter(Boolean);
+            if (boxes.length > 0) {
+                const minX = Math.min(...boxes.map((b) => b.x));
+                const minY = Math.min(...boxes.map((b) => b.y));
+                offset = { x: Math.round(worldAnchor.x - minX), y: Math.round(worldAnchor.y - minY) };
+            }
+        }
+
+        const maxZ = elements.reduce((m, e) => Math.max(m, Number(e.zIndex) || 10), 10);
+        const clones = cloneElementsGroupWithConnectors(srcList, tmpMap, offset, maxZ);
+        if (clones.length === 0) return false;
+
+        transactElements((yElements) => {
+            clones.forEach((c) => yElements.set(String(c.id), c));
+        });
+        setSelectedIds(clones.map((c) => c.id));
+        return true;
+    }, [canEdit, elements, transactElements]);
 
     const handleAddMindmapChild = useCallback((parentEl, direction = 'right') => {
         if (!canEdit || !parentEl) return;
@@ -539,38 +689,29 @@ export default function WhiteboardCanvas({
         }
     }, [canEdit, getViewportCenterWorld, addElement]);
 
-    const duplicateSelection = useCallback(() => {
-        if (!canEdit || selectedIds.length === 0) return;
-        const createdIds = [];
-        transactElements((yElements) => {
-            const maxZ = elements.reduce((m, e) => Math.max(m, Number(e.zIndex) || 10), 10);
-            let offsetZ = 1;
-            selectedIds.forEach((id) => {
-                const cur = yElements.get(String(id));
-                if (!cur) return;
-                const copyId = createElementId(cur.type);
-                const copy = {
-                    ...cur,
-                    id: copyId,
-                    locked: false,
-                    zIndex: cur.type === 'frame' ? 1 : maxZ + offsetZ++,
-                };
-                if (cur.type === 'connector') {
-                    copy.fromId = null;
-                    copy.toId = null;
-                    const { p1, p2 } = getConnectorEndpoints(cur, elementsById);
-                    copy.fromPoint = { x: p1.x + 28, y: p1.y + 28 };
-                    copy.toPoint = { x: p2.x + 28, y: p2.y + 28 };
-                } else {
-                    copy.x = (cur.x || 0) + 28;
-                    copy.y = (cur.y || 0) + 28;
-                }
-                yElements.set(copyId, copy);
-                createdIds.push(copyId);
-            });
+    const quickCreateAt = (type, worldPt, extra = {}) => {
+        if (!canEdit) return;
+        const w = type === 'table' ? 480 : type === 'frame' ? 640 : type === 'code' ? 360 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 196 : 220;
+        const h = type === 'table' ? 250 : type === 'frame' ? 420 : type === 'code' ? 220 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 68 : type === 'text' ? 120 : 170;
+        const el = makeDefaultElement(type, {
+            x: Math.round(worldPt.x - w / 2),
+            y: Math.round(worldPt.y - h / 2),
+            width: w,
+            height: h,
+            authorEmail: userEmail,
+            isRoot: type === 'mindmap_node' ? true : undefined,
+            zIndex: type === 'frame' ? 1 : Date.now(),
+            ...extra,
         });
-        if (createdIds.length > 0) setSelectedIds(createdIds);
-    }, [canEdit, selectedIds, transactElements, elements, elementsById]);
+        if (!el) return;
+        addElement(el);
+        setTool('select');
+        if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(type)) {
+            setEditingId(el.id);
+        } else {
+            setEditingId(null);
+        }
+    };
 
     const toggleVoteOnSticky = useCallback((id) => {
         if (!canEdit || !userEmail) return;
@@ -606,7 +747,73 @@ export default function WhiteboardCanvas({
         }
     };
 
-    // --- RACCOURCIS CLAVIER ---
+    // --- EXPORTS (SVG, PNG, JSON) ---
+    const handleExportJson = () => {
+        setShowExportMenu(false);
+        const payload = {
+            title: board?.title || 'Tableau Blanc',
+            bg_style: bgStyle,
+            exported_at: new Date().toISOString(),
+            data: { version: 1, bgStyle, elements },
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    const handleExportSvg = () => {
+        setShowExportMenu(false);
+        const isDark = document.documentElement.classList.contains('dark');
+        const svgStr = buildWhiteboardExportSvg(elements, isDark);
+        const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}.svg`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    const handleExportPng = () => {
+        setShowExportMenu(false);
+        const isDark = document.documentElement.classList.contains('dark');
+        const svgStr = buildWhiteboardExportSvg(elements, isDark);
+        const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+        const svgUrl = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        img.onload = () => {
+            const scale = 2;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(320, img.width * scale);
+            canvas.height = Math.max(240, img.height * scale);
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+                ctx.scale(scale, scale);
+                ctx.drawImage(img, 0, 0);
+                canvas.toBlob((pngBlob) => {
+                    if (!pngBlob) return;
+                    const pngUrl = URL.createObjectURL(pngBlob);
+                    const a = document.createElement('a');
+                    a.href = pngUrl;
+                    a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}.png`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+                }, 'image/png');
+            }
+            URL.revokeObjectURL(svgUrl);
+        };
+        img.onerror = () => {
+            URL.revokeObjectURL(svgUrl);
+            handleExportSvg();
+        };
+        img.src = svgUrl;
+    };
+
+    // --- RACCOURCIS CLAVIER & PASTE ---
     useEffect(() => {
         const isTyping = (target) => {
             if (!target) return false;
@@ -622,6 +829,25 @@ export default function WhiteboardCanvas({
             }
             if (isTyping(e.target)) return;
 
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                e.preventDefault();
+                setSelectedIds(elements.filter((el) => !el.locked).map((el) => el.id));
+                return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+                if (selectedIds.length > 0) {
+                    e.preventDefault();
+                    copySelectionToClipboard(false);
+                }
+                return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+                if (selectedIds.length > 0 && canEdit) {
+                    e.preventDefault();
+                    copySelectionToClipboard(true);
+                }
+                return;
+            }
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
                 e.preventDefault();
                 if (e.shiftKey) handleRedo();
@@ -654,6 +880,7 @@ export default function WhiteboardCanvas({
                 }
             }
             if (e.key === 'Escape') {
+                setContextMenu(null);
                 setEditingId(null);
                 setSelectedIds([]);
                 setTool(canEdit ? 'select' : 'hand');
@@ -693,6 +920,11 @@ export default function WhiteboardCanvas({
             }
 
             const rawText = String(e.clipboardData?.getData('text/plain') || '').trim();
+            if (clipboardRef.current.length > 0 && (!rawText || rawText === clipboardSigRef.current)) {
+                e.preventDefault();
+                pasteInternalClipboardAt();
+                return;
+            }
             if (!rawText) return;
             e.preventDefault();
             const center = getViewportCenterWorld();
@@ -723,7 +955,7 @@ export default function WhiteboardCanvas({
             window.removeEventListener('keyup', onKeyUp);
             window.removeEventListener('paste', onPaste);
         };
-    }, [canEdit, selectedIds, editingId, deleteSelection, duplicateSelection, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail]);
+    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail]);
 
     // --- ZOOM & PAN CAMÉRA ---
     const zoomByFactor = (factor, anchorClientX = null, anchorClientY = null) => {
@@ -809,13 +1041,12 @@ export default function WhiteboardCanvas({
         zoomByFactor(factor, e.clientX, e.clientY);
     };
 
-    // Trouver le port d'ancrage le plus proche d'un point monde (aimantation connecteurs)
     const findNearestAnchor = useCallback((wx, wy, excludeId = null) => {
         let best = null;
         let bestDist = 28 / Math.max(0.25, viewport.zoom);
         const anchors = ['top', 'right', 'bottom', 'left'];
         for (const el of elements) {
-            if (!el || el.type === 'connector' || el.type === 'frame' || el.id === excludeId) continue;
+            if (!el || el.type === 'connector' || el.type === 'frame' || el.type === 'path' || el.id === excludeId) continue;
             for (const anchor of anchors) {
                 const pt = getElementAnchorPoint(el, anchor);
                 if (!pt) continue;
@@ -848,16 +1079,50 @@ export default function WhiteboardCanvas({
         provider.awareness.setLocalStateField('lastSeen', now);
     };
 
+    const startPathStrokeAt = (worldPt) => {
+        const isHi = tool === 'highlighter';
+        const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
+        const sw = isHi ? 18 : penStrokeSize;
+        const draft = {
+            mode: 'draw_path',
+            modeKind: tool,
+            color: colorId,
+            strokeWidth: sw,
+            points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
+        };
+        interactionRef.current = draft;
+        setPathDraft(draft);
+    };
+
+    const eraseAtPoint = (worldPt) => {
+        setEraserCursor(worldPt);
+        const radius = 14 / Math.max(0.35, viewport.zoom);
+        const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, radius));
+        if (hits.length > 0) {
+            transactElements((yElements) => {
+                hits.forEach((h) => yElements.delete(String(h.id)));
+            });
+        }
+    };
+
     const handleCanvasPointerDown = (e) => {
+        setContextMenu(null);
+        setShowExportMenu(false);
+        setShowTimerMenu(false);
+        setShowFramesMenu(false);
+
         if (e.button === 1 || e.button === 2 || spacePressed || tool === 'hand' || !canEdit) {
             e.preventDefault();
             setFollowClientId(null);
+            if (e.button === 2) lastRightDragDistRef.current = 0;
             interactionRef.current = {
                 mode: 'pan',
+                isRightButton: e.button === 2,
                 startX: e.clientX,
                 startY: e.clientY,
                 origVpX: viewport.x,
                 origVpY: viewport.y,
+                movedDist: 0,
             };
             return;
         }
@@ -879,30 +1144,13 @@ export default function WhiteboardCanvas({
         }
 
         if (tool === 'pen' || tool === 'highlighter') {
-            const isHi = tool === 'highlighter';
-            const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
-            const sw = isHi ? 18 : penStrokeSize;
-            const draft = {
-                mode: 'draw_path',
-                modeKind: tool,
-                color: colorId,
-                strokeWidth: sw,
-                points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
-            };
-            interactionRef.current = draft;
-            setPathDraft(draft);
+            startPathStrokeAt(worldPt);
             return;
         }
 
         if (tool === 'eraser') {
             interactionRef.current = { mode: 'erase' };
-            setEraserCursor(worldPt);
-            const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, 14 / Math.max(0.35, viewport.zoom)));
-            if (hits.length > 0) {
-                transactElements((yElements) => {
-                    hits.forEach((h) => yElements.delete(String(h.id)));
-                });
-            }
+            eraseAtPoint(worldPt);
             return;
         }
 
@@ -922,7 +1170,6 @@ export default function WhiteboardCanvas({
             return;
         }
 
-        // Création par clic ou glisser (sticky, text, shape, frame)
         const sx = snapToGrid(worldPt.x, GRID_SIZE, snapEnabled);
         const sy = snapToGrid(worldPt.y, GRID_SIZE, snapEnabled);
         interactionRef.current = {
@@ -935,41 +1182,37 @@ export default function WhiteboardCanvas({
         };
     };
 
+    const handleSelectCapture = (el) => {
+        if (!canEdit || !el) return;
+        if (spacePressed || tool === 'hand' || tool === 'pen' || tool === 'highlighter' || tool === 'eraser' || tool === 'connector') return;
+        if (editingId && editingId !== el.id) {
+            setEditingId(null);
+        }
+        if (!selectedIds.includes(el.id)) {
+            setSelectedIds([el.id]);
+        }
+    };
+
     const handleElementPointerDown = (e, el) => {
+        setContextMenu(null);
         if (e.button === 1 || e.button === 2 || spacePressed || tool === 'hand') return;
         e.stopPropagation();
 
         if (!canEdit) return;
+        const worldPt = screenToWorld(e.clientX, e.clientY);
+
         if (tool === 'pen' || tool === 'highlighter') {
-            const isHi = tool === 'highlighter';
-            const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
-            const sw = isHi ? 18 : penStrokeSize;
-            const draft = {
-                mode: 'draw_path',
-                modeKind: tool,
-                color: colorId,
-                strokeWidth: sw,
-                points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
-            };
-            interactionRef.current = draft;
-            setPathDraft(draft);
+            startPathStrokeAt(worldPt);
             return;
         }
 
         if (tool === 'eraser') {
             interactionRef.current = { mode: 'erase' };
-            setEraserCursor(worldPt);
-            const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, 14 / Math.max(0.35, viewport.zoom)));
-            if (hits.length > 0) {
-                transactElements((yElements) => {
-                    hits.forEach((h) => yElements.delete(String(h.id)));
-                });
-            }
+            eraseAtPoint(worldPt);
             return;
         }
 
         if (tool === 'connector') {
-            const worldPt = screenToWorld(e.clientX, e.clientY);
             const snap = findNearestAnchor(worldPt.x, worldPt.y) || {
                 elementId: el.id,
                 anchor: 'right',
@@ -989,31 +1232,6 @@ export default function WhiteboardCanvas({
         }
 
         if (editingId === el.id) return;
-        if (tool === 'pen' || tool === 'highlighter') {
-            const worldPt = screenToWorld(e.clientX, e.clientY);
-            const isHi = tool === 'highlighter';
-            const colorId = isHi && drawColor === 'zinc' ? 'amber' : drawColor;
-            const sw = isHi ? 18 : penStrokeSize;
-            const draft = {
-                mode: 'draw_path',
-                modeKind: tool,
-                color: colorId,
-                strokeWidth: sw,
-                points: [[Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10]],
-            };
-            interactionRef.current = draft;
-            setPathDraft(draft);
-            return;
-        }
-        if (tool === 'eraser') {
-            const worldPt = screenToWorld(e.clientX, e.clientY);
-            interactionRef.current = { mode: 'erase' };
-            setEraserCursor(worldPt);
-            if (el.type === 'path' && !el.locked) {
-                transactElements((yElements) => yElements.delete(String(el.id)));
-            }
-            return;
-        }
         setEditingId(null);
 
         let nextSelected = selectedIds;
@@ -1033,7 +1251,6 @@ export default function WhiteboardCanvas({
         });
         if (draggableIds.length === 0) return;
 
-        const worldPt = screenToWorld(e.clientX, e.clientY);
         const startPositions = new Map();
         draggableIds.forEach((id) => {
             const item = elementsById.get(id);
@@ -1078,6 +1295,17 @@ export default function WhiteboardCanvas({
         setConnectorDraft({ ...interactionRef.current });
     };
 
+    const handleStartReattachConnector = (e, conn, whichEnd) => {
+        if (!canEdit || conn.locked) return;
+        e.stopPropagation();
+        interactionRef.current = {
+            mode: 'reattach_connector',
+            connId: conn.id,
+            whichEnd,
+            excludeId: whichEnd === 'from' ? conn.toId : conn.fromId,
+        };
+    };
+
     const handlePointerMove = (e) => {
         const worldPt = screenToWorld(e.clientX, e.clientY);
         emitAwarenessCursor(worldPt.x, worldPt.y);
@@ -1097,6 +1325,21 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (inter.mode === 'pan') {
+            const dx = e.clientX - inter.startX;
+            const dy = e.clientY - inter.startY;
+            inter.movedDist = Math.hypot(dx, dy);
+            if (inter.isRightButton) {
+                lastRightDragDistRef.current = Math.max(lastRightDragDistRef.current, inter.movedDist);
+            }
+            setViewport((prev) => ({
+                ...prev,
+                x: inter.origVpX + dx,
+                y: inter.origVpY + dy,
+            }));
+            return;
+        }
+
         if (inter.mode === 'draw_path') {
             const pts = inter.points;
             const last = pts[pts.length - 1];
@@ -1110,24 +1353,7 @@ export default function WhiteboardCanvas({
         }
 
         if (inter.mode === 'erase') {
-            setEraserCursor(worldPt);
-            const hits = elements.filter((el) => el.type === 'path' && !el.locked && pathIntersectsPoint(el, worldPt, 14 / Math.max(0.35, viewport.zoom)));
-            if (hits.length > 0) {
-                transactElements((yElements) => {
-                    hits.forEach((h) => yElements.delete(String(h.id)));
-                });
-            }
-            return;
-        }
-
-        if (inter.mode === 'pan') {
-            const dx = e.clientX - inter.startX;
-            const dy = e.clientY - inter.startY;
-            setViewport((prev) => ({
-                ...prev,
-                x: inter.origVpX + dx,
-                y: inter.origVpY + dy,
-            }));
+            eraseAtPoint(worldPt);
             return;
         }
 
@@ -1159,7 +1385,7 @@ export default function WhiteboardCanvas({
             inter.moved = true;
 
             const nowTs = Date.now();
-            if (nowTs - inter.lastBroadcastTs < 35) return;
+            if (nowTs - inter.lastBroadcastTs < 16) return;
             inter.lastBroadcastTs = nowTs;
 
             transactElements((yElements) => {
@@ -1212,32 +1438,6 @@ export default function WhiteboardCanvas({
             return;
         }
 
-        if (inter.mode === 'draw_path') {
-            setPathDraft(null);
-            const normBox = normalizePathPointsToBox(inter.points, inter.strokeWidth);
-            const pathEl = makeDefaultElement('path', {
-                mode: inter.modeKind,
-                x: normBox.x,
-                y: normBox.y,
-                width: normBox.width,
-                height: normBox.height,
-                baseWidth: normBox.width,
-                baseHeight: normBox.height,
-                points: normBox.points,
-                strokeWidth: inter.strokeWidth,
-                color: inter.color,
-                zIndex: inter.modeKind === 'highlighter' ? 18 : Date.now(),
-            });
-            transactElements((yElements) => {
-                yElements.set(String(pathEl.id), pathEl);
-            });
-            return;
-        }
-
-        if (inter.mode === 'erase') {
-            return;
-        }
-
         if (inter.mode === 'draw_connector') {
             const snapTarget = findNearestAnchor(worldPt.x, worldPt.y, inter.fromId);
             setHoverAnchorHint(snapTarget);
@@ -1249,6 +1449,24 @@ export default function WhiteboardCanvas({
             };
             interactionRef.current = nextDraft;
             setConnectorDraft(nextDraft);
+            return;
+        }
+
+        if (inter.mode === 'reattach_connector') {
+            const snapTarget = findNearestAnchor(worldPt.x, worldPt.y, inter.excludeId);
+            setHoverAnchorHint(snapTarget);
+            const patch = inter.whichEnd === 'from'
+                ? {
+                    fromId: snapTarget?.elementId || null,
+                    fromAnchor: snapTarget?.anchor || 'right',
+                    fromPoint: snapTarget ? snapTarget.point : worldPt,
+                }
+                : {
+                    toId: snapTarget?.elementId || null,
+                    toAnchor: snapTarget?.anchor || 'left',
+                    toPoint: snapTarget ? snapTarget.point : worldPt,
+                };
+            updateElement(inter.connId, patch);
             return;
         }
 
@@ -1309,6 +1527,11 @@ export default function WhiteboardCanvas({
         }
 
         if (inter.mode === 'erase') {
+            return;
+        }
+
+        if (inter.mode === 'reattach_connector') {
+            setHoverAnchorHint(null);
             return;
         }
 
@@ -1378,6 +1601,28 @@ export default function WhiteboardCanvas({
                     title: 'Tableau',
                     zIndex: Date.now(),
                 });
+            } else if (inter.tool === 'checklist') {
+                const w = isClickDrop ? 290 : Math.max(220, draggedW);
+                const h = isClickDrop ? 230 : Math.max(150, draggedH);
+                newEl = makeDefaultElement('checklist', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Checklist',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'code') {
+                const w = isClickDrop ? 360 : Math.max(240, draggedW);
+                const h = isClickDrop ? 220 : Math.max(150, draggedH);
+                newEl = makeDefaultElement('code', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Snippet',
+                    zIndex: Date.now(),
+                });
             } else if (inter.tool === 'mindmap_node') {
                 const w = 196;
                 const h = 68;
@@ -1421,9 +1666,43 @@ export default function WhiteboardCanvas({
             if (newEl) {
                 addElement(newEl);
                 setTool('select');
-                setEditingId(newEl.id);
+                if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(newEl.type)) {
+                    setEditingId(newEl.id);
+                } else {
+                    setEditingId(null);
+                }
             }
         }
+    };
+
+    useEffect(() => {
+        pointerHandlersRef.current = { move: handlePointerMove, up: handlePointerUp };
+    });
+
+    const handleCanvasContextMenu = (e, targetEl = null) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (lastRightDragDistRef.current > 6) {
+            lastRightDragDistRef.current = 0;
+            return;
+        }
+        lastRightDragDistRef.current = 0;
+
+        if (targetEl && !selectedIds.includes(targetEl.id)) {
+            setSelectedIds([targetEl.id]);
+        }
+
+        const worldPt = screenToWorld(e.clientX, e.clientY);
+        const menuX = Math.min(e.clientX, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 230);
+        const menuY = Math.min(e.clientY, (typeof window !== 'undefined' ? window.innerHeight : 800) - 320);
+
+        setContextMenu({
+            screenX: Math.max(8, menuX),
+            screenY: Math.max(8, menuY),
+            worldX: worldPt.x,
+            worldY: worldPt.y,
+            targetId: targetEl?.id || null,
+        });
     };
 
     // --- FOND GRILLE / POINTS ---
@@ -1500,10 +1779,12 @@ export default function WhiteboardCanvas({
         });
     };
 
-    const applyPatchToSelection = (patch) => {
-        if (!canEdit || selectedElements.length === 0) return;
+    const applyPatchToSelection = (patch, overrideIds = null) => {
+        if (!canEdit) return;
+        const targets = overrideIds ? overrideIds.map((id) => elementsById.get(id)).filter(Boolean) : selectedElements;
+        if (targets.length === 0) return;
         transactElements((yElements) => {
-            selectedElements.forEach((el) => {
+            targets.forEach((el) => {
                 const cur = yElements.get(String(el.id));
                 if (!cur) return;
                 yElements.set(String(el.id), { ...cur, ...patch });
@@ -1511,12 +1792,14 @@ export default function WhiteboardCanvas({
         });
     };
 
-    const bringToFrontOrBack = (direction) => {
-        if (!canEdit || selectedElements.length === 0) return;
+    const bringToFrontOrBack = (direction, overrideIds = null) => {
+        if (!canEdit) return;
+        const targets = overrideIds ? overrideIds.map((id) => elementsById.get(id)).filter(Boolean) : selectedElements;
+        if (targets.length === 0) return;
         const nonFrames = elements.filter((e) => e.type !== 'frame');
         const maxZ = nonFrames.reduce((m, e) => Math.max(m, Number(e.zIndex) || 10), 10);
         const minZ = nonFrames.reduce((m, e) => Math.min(m, Number(e.zIndex) || 10), 10);
-        applyPatchToSelection({ zIndex: direction === 'front' ? maxZ + 1 : Math.max(2, minZ - 1) });
+        applyPatchToSelection({ zIndex: direction === 'front' ? maxZ + 1 : Math.max(2, minZ - 1) }, targets.map((t) => t.id));
     };
 
     const cursorModeClass = spacePressed || tool === 'hand' || !canEdit
@@ -1534,7 +1817,7 @@ export default function WhiteboardCanvas({
                     <button
                         type="button"
                         onClick={async () => {
-                            await flushSaveToDb();
+                            await flushSaveRef.current();
                             onBack?.();
                         }}
                         className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
@@ -1570,7 +1853,7 @@ export default function WhiteboardCanvas({
                                     setIsRenamingTitle(true);
                                 }
                             }}
-                            className={`text-xs sm:text-sm font-bold text-zinc-900 dark:text-white truncate max-w-[180px] sm:max-w-[260px] flex items-center gap-1.5 ${isOwner ? 'hover:underline' : 'cursor-default'}`}
+                            className={`text-xs sm:text-sm font-bold text-zinc-900 dark:text-white truncate max-w-[160px] sm:max-w-[240px] flex items-center gap-1.5 ${isOwner ? 'hover:underline' : 'cursor-default'}`}
                             title={isOwner ? 'Cliquer pour renommer' : board?.title}
                         >
                             <span className="truncate">{board?.title || 'Tableau Blanc'}</span>
@@ -1588,13 +1871,17 @@ export default function WhiteboardCanvas({
                     </div>
                 </div>
 
-                {/* Centre / Droite : Zones (Frames) + Collaborateurs en ligne + Partage + Contrôles vue */}
-                <div className="flex items-center gap-2 pointer-events-auto">
+                {/* Centre / Droite : Zones + Chrono collaboratif + Export + Collaborateurs + Partage */}
+                <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
                     {frames.length > 0 && (
                         <div className="relative">
                             <button
                                 type="button"
-                                onClick={() => setShowFramesMenu((v) => !v)}
+                                onClick={() => {
+                                    setShowFramesMenu((v) => !v);
+                                    setShowExportMenu(false);
+                                    setShowTimerMenu(false);
+                                }}
                                 className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
                             >
                                 <Frame size={13} /> Zones ({frames.length}) <ChevronDown size={12} />
@@ -1616,7 +1903,106 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {/* Collaborateurs connectés sur la toile (Suivre en 1 clic) */}
+                    {/* CHRONO ATELIER TEMPS RÉEL */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowTimerMenu((v) => !v);
+                                setShowExportMenu(false);
+                                setShowFramesMenu(false);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
+                                timerMeta.running && timerTickSec === 0
+                                    ? 'bg-rose-500 text-white border-rose-500 animate-pulse'
+                                    : timerMeta.running
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                        : 'bg-white/95 dark:bg-[#111113]/95 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-800'
+                            }`}
+                            title="Chrono partagé en direct sur ce tableau"
+                        >
+                            <Timer size={13} />
+                            <span>{formatTimerDisplay(timerTickSec)}</span>
+                        </button>
+                        {showTimerMenu && (
+                            <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 z-50 space-y-2.5">
+                                <div className="flex items-center justify-between text-[10px] font-mono font-bold uppercase text-zinc-500">
+                                    <span>Chrono collaboratif</span>
+                                    <span className="text-zinc-900 dark:text-white">{formatTimerDisplay(timerTickSec)}</span>
+                                </div>
+                                {canEdit && (
+                                    <>
+                                        <div className="grid grid-cols-4 gap-1 text-[10px] font-mono">
+                                            {[5, 10, 15, 25].map((m) => (
+                                                <button
+                                                    key={m}
+                                                    type="button"
+                                                    onClick={() => updateTimerMeta({ durationSec: m * 60, remainingSec: m * 60, running: false, endTs: null })}
+                                                    className="py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-bold"
+                                                >
+                                                    {m}m
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (timerMeta.running) {
+                                                        updateTimerMeta({ ...timerMeta, remainingSec: timerTickSec, running: false, endTs: null });
+                                                    } else {
+                                                        const base = timerTickSec > 0 ? timerTickSec : (timerMeta.durationSec || 300);
+                                                        updateTimerMeta({ ...timerMeta, running: true, endTs: Date.now() + base * 1000, remainingSec: base });
+                                                    }
+                                                }}
+                                                className="flex-1 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-mono font-bold flex items-center justify-center gap-1"
+                                            >
+                                                {timerMeta.running ? <><Pause size={12} /> Pause</> : <><Play size={12} /> Lancer</>}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => updateTimerMeta({ ...timerMeta, remainingSec: timerMeta.durationSec || 300, running: false, endTs: null })}
+                                                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                                title="Réinitialiser"
+                                            >
+                                                <RotateCcw size={13} />
+                                            </button>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* EXPORT SVG / PNG / JSON */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowExportMenu((v) => !v);
+                                setShowTimerMenu(false);
+                                setShowFramesMenu(false);
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
+                            title="Exporter ce tableau"
+                        >
+                            <Download size={13} /> Exporter
+                        </button>
+                        {showExportMenu && (
+                            <div className="absolute right-0 mt-1.5 w-44 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5 text-xs font-mono">
+                                <button type="button" onClick={handleExportPng} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                                    Image PNG (2x)
+                                </button>
+                                <button type="button" onClick={handleExportSvg} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                                    Vectoriel SVG
+                                </button>
+                                <button type="button" onClick={handleExportJson} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                                    Sauvegarde JSON
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
                     {remotePeers.length > 0 && (
                         <div className="flex items-center gap-1 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-2 py-1 shadow-lg">
                             {remotePeers.slice(0, 5).map((peer) => {
@@ -1652,28 +2038,21 @@ export default function WhiteboardCanvas({
                 </div>
             </div>
 
-            {/* BANDEAU LECTURE SEULE / SUIVI */}
             {(followClientId || !canEdit) && (
                 <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-zinc-900/95 dark:bg-white/95 text-white dark:text-black text-[11px] font-mono font-bold shadow-xl flex items-center gap-2">
-                    {followClientId ? (
-                        <>
-                            <Eye size={12} /> Mode suivi actif · cliquez ou déplacez la toile pour arrêter
-                        </>
-                    ) : (
-                        <>
-                            <Eye size={12} /> Accès Lecteur seul · vous pouvez naviguer et consulter les modifications en direct
-                        </>
-                    )}
+                    <Eye size={12} />
+                    {followClientId
+                        ? 'Mode suivi actif · cliquez ou déplacez la toile pour arrêter'
+                        : 'Accès Lecteur seul · vous pouvez naviguer et consulter les modifications en direct'}
                 </div>
             )}
 
-            {/* INSPECTEUR CONTEXTUEL LORSQU'UNE SÉLECTION EST ACTIVE */}
+            {/* INSPECTEUR CONTEXTUEL */}
             {canEdit && selectedElements.length > 0 && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute top-16 left-1/2 -translate-x-1/2 z-40 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl flex flex-wrap items-center gap-2 max-w-[95vw]"
                 >
-                    {/* Pastilles couleur */}
                     <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800">
                         {WHITEBOARD_COLORS.map((c) => (
                             <button
@@ -1689,7 +2068,6 @@ export default function WhiteboardCanvas({
                         ))}
                     </div>
 
-                    {/* Options Texte */}
                     {primarySelected?.type === 'text' && (
                         <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             {['sm', 'md', 'lg', 'xl'].map((sz) => (
@@ -1739,7 +2117,6 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {/* Options Tracé libre */}
                     {primarySelected?.type === 'path' && (
                         <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             {[
@@ -1769,25 +2146,6 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {/* Alignement & Distribution Multi-Sélection */}
-                    {selectedBoxElements.length >= 2 && (
-                        <div className="flex items-center gap-0.5 pr-2 border-r border-zinc-200 dark:border-zinc-800">
-                            <button type="button" onClick={() => handleAlign('left')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner à gauche"><AlignStartVertical size={13} /></button>
-                            <button type="button" onClick={() => handleAlign('center')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Centrer horizontalement"><AlignCenterVertical size={13} /></button>
-                            <button type="button" onClick={() => handleAlign('right')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner à droite"><AlignEndVertical size={13} /></button>
-                            <button type="button" onClick={() => handleAlign('top')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner en haut"><AlignStartHorizontal size={13} /></button>
-                            <button type="button" onClick={() => handleAlign('middle')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Centrer verticalement"><AlignCenterHorizontal size={13} /></button>
-                            <button type="button" onClick={() => handleAlign('bottom')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner en bas"><AlignEndHorizontal size={13} /></button>
-                            {selectedBoxElements.length >= 3 && (
-                                <>
-                                    <button type="button" onClick={() => handleDistribute('x')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer horizontalement">H</button>
-                                    <button type="button" onClick={() => handleDistribute('y')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer verticalement">V</button>
-                                </>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Options Forme */}
                     {primarySelected?.type === 'shape' && (
                         <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             {[
@@ -1819,7 +2177,6 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {/* Options Connecteur */}
                     {primarySelected?.type === 'connector' && (
                         <div className="flex items-center gap-1.5 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             {[
@@ -1861,6 +2218,7 @@ export default function WhiteboardCanvas({
                             <input
                                 type="text"
                                 value={primarySelected.label || ''}
+                                onKeyDown={(e) => e.stopPropagation()}
                                 onChange={(e) => updateElement(primarySelected.id, { label: e.target.value })}
                                 placeholder="Texte lien..."
                                 className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-700 text-[11px] text-zinc-900 dark:text-white outline-none w-28"
@@ -1868,49 +2226,29 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {/* Ordre / Verrou / Dupliquer / Supprimer */}
+                    {selectedBoxElements.length >= 2 && (
+                        <div className="flex items-center gap-0.5 pr-2 border-r border-zinc-200 dark:border-zinc-800">
+                            <button type="button" onClick={() => handleAlign('left')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner à gauche"><AlignStartVertical size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('center')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Centrer horizontalement"><AlignCenterVertical size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('right')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner à droite"><AlignEndVertical size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('top')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner en haut"><AlignStartHorizontal size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('middle')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Centrer verticalement"><AlignCenterHorizontal size={13} /></button>
+                            <button type="button" onClick={() => handleAlign('bottom')} className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Aligner en bas"><AlignEndHorizontal size={13} /></button>
+                            {selectedBoxElements.length >= 3 && (
+                                <>
+                                    <button type="button" onClick={() => handleDistribute('x')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer horizontalement">H</button>
+                                    <button type="button" onClick={() => handleDistribute('y')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer verticalement">V</button>
+                                </>
+                            )}
+                        </div>
+                    )}
+
                     <div className="flex items-center gap-1">
-                        <button
-                            type="button"
-                            onClick={() => bringToFrontOrBack('front')}
-                            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                            title="Mettre au premier plan"
-                        >
-                            <ArrowUpToLine size={13} />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => bringToFrontOrBack('back')}
-                            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                            title="Mettre à l'arrière-plan"
-                        >
-                            <ArrowDownToLine size={13} />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => applyPatchToSelection({ locked: !allSelectedLocked })}
-                            className={`p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 ${allSelectedLocked ? 'text-amber-500' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
-                            title={allSelectedLocked ? 'Déverrouiller' : 'Verrouiller'}
-                        >
-                            {allSelectedLocked ? <Lock size={13} /> : <Unlock size={13} />}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={duplicateSelection}
-                            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                            title="Dupliquer (Ctrl+D)"
-                        >
-                            <Copy size={13} />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => deleteSelection()}
-                            disabled={allSelectedLocked}
-                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30"
-                            title="Supprimer (Suppr)"
-                        >
-                            <Trash2 size={13} />
-                        </button>
+                        <button type="button" onClick={() => bringToFrontOrBack('front')} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Premier plan"><ArrowUpToLine size={13} /></button>
+                        <button type="button" onClick={() => bringToFrontOrBack('back')} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Arrière-plan"><ArrowDownToLine size={13} /></button>
+                        <button type="button" onClick={() => applyPatchToSelection({ locked: !allSelectedLocked })} className={`p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 ${allSelectedLocked ? 'text-amber-500' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`} title={allSelectedLocked ? 'Déverrouiller' : 'Verrouiller'}>{allSelectedLocked ? <Lock size={13} /> : <Unlock size={13} />}</button>
+                        <button type="button" onClick={() => duplicateSelection()} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Dupliquer (Ctrl+D)"><Copy size={13} /></button>
+                        <button type="button" onClick={() => deleteSelection()} disabled={allSelectedLocked} className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30" title="Supprimer (Suppr)"><Trash2 size={13} /></button>
                     </div>
                 </div>
             )}
@@ -1940,11 +2278,10 @@ export default function WhiteboardCanvas({
                         console.warn('Drop image ignore:', err);
                     }
                 }}
-                onContextMenu={(e) => e.preventDefault()}
+                onContextMenu={(e) => handleCanvasContextMenu(e, null)}
                 style={bgCanvasStyle}
                 className={`w-full h-full relative overflow-hidden touch-none ${cursorModeClass}`}
             >
-                {/* COUCHE TRANSFORMÉE MONDE */}
                 <div
                     style={{
                         transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
@@ -1952,7 +2289,6 @@ export default function WhiteboardCanvas({
                     }}
                     className="absolute top-0 left-0 w-0 h-0 overflow-visible"
                 >
-                    {/* BLOCS DOM (Frames, Post-its, Textes, Formes, Tableaux, Mindmap, Médias, Tracés) */}
                     {boxElements.map((el) => {
                         const remoteEditor = remotePeers.find((p) => p.editingId === el.id) || null;
                         const isSelected = selectedIds.includes(el.id);
@@ -1971,7 +2307,9 @@ export default function WhiteboardCanvas({
                                 remoteEditor={remoteEditor}
                                 mindmapHasChildren={hasKids}
                                 mindmapCollapsedCount={collapsedCount}
+                                onSelectCapture={handleSelectCapture}
                                 onPointerDown={handleElementPointerDown}
+                                onContextMenu={handleCanvasContextMenu}
                                 onDoubleClick={(id) => {
                                     setSelectedIds([id]);
                                     setEditingId(id);
@@ -1979,6 +2317,7 @@ export default function WhiteboardCanvas({
                                 onStartResize={handleStartResize}
                                 onStartConnector={handleStartConnectorFromAnchor}
                                 onUpdateElement={updateElement}
+                                onDeleteElement={(id) => deleteSelection([id])}
                                 onFinishEdit={() => setEditingId(null)}
                                 onToggleVote={toggleVoteOnSticky}
                                 onAddMindmapChild={handleAddMindmapChild}
@@ -1987,7 +2326,6 @@ export default function WhiteboardCanvas({
                         );
                     })}
 
-                    {/* COUCHE SVG CONNECTEURS + APERÇU EN COURS */}
                     <svg className="absolute top-0 left-0 overflow-visible pointer-events-none" style={{ zIndex: 450 }}>
                         <defs>
                             {WHITEBOARD_COLORS.map((c) => (
@@ -2030,7 +2368,6 @@ export default function WhiteboardCanvas({
 
                             return (
                                 <g key={conn.id} className="pointer-events-auto">
-                                    {/* Zone de clic large invisible */}
                                     <path
                                         d={d}
                                         fill="none"
@@ -2038,11 +2375,13 @@ export default function WhiteboardCanvas({
                                         strokeWidth={16}
                                         className="cursor-pointer"
                                         onPointerDown={(e) => {
-                                            if (spacePressed || tool === 'hand') return;
+                                            if (e.button !== 0 || spacePressed || tool === 'hand') return;
                                             e.stopPropagation();
+                                            setContextMenu(null);
                                             setEditingId(null);
                                             setSelectedIds([conn.id]);
                                         }}
+                                        onContextMenu={(e) => handleCanvasContextMenu(e, conn)}
                                     />
                                     {isSel && (
                                         <path d={d} fill="none" stroke="#3b82f6" strokeOpacity={0.35} strokeWidth={8} strokeLinecap="round" />
@@ -2057,6 +2396,30 @@ export default function WhiteboardCanvas({
                                         markerEnd={arrowMode === 'arrow' || arrowMode === 'both' ? `url(#wb-arrow-end-${c.id})` : undefined}
                                         markerStart={arrowMode === 'both' ? `url(#wb-arrow-start-${c.id})` : undefined}
                                     />
+                                    {isSel && canEdit && !conn.locked && (
+                                        <>
+                                            <circle
+                                                cx={p1.x}
+                                                cy={p1.y}
+                                                r={6}
+                                                fill="#ffffff"
+                                                stroke="#3b82f6"
+                                                strokeWidth={2.5}
+                                                className="cursor-grab active:cursor-grabbing"
+                                                onPointerDown={(e) => handleStartReattachConnector(e, conn, 'from')}
+                                            />
+                                            <circle
+                                                cx={p2.x}
+                                                cy={p2.y}
+                                                r={6}
+                                                fill="#ffffff"
+                                                stroke="#3b82f6"
+                                                strokeWidth={2.5}
+                                                className="cursor-grab active:cursor-grabbing"
+                                                onPointerDown={(e) => handleStartReattachConnector(e, conn, 'to')}
+                                            />
+                                        </>
+                                    )}
                                     {conn.label && (
                                         <foreignObject x={labelPos.x - 90} y={labelPos.y - 16} width={180} height={32} className="pointer-events-none overflow-visible">
                                             <div className="w-full h-full flex items-center justify-center">
@@ -2119,7 +2482,6 @@ export default function WhiteboardCanvas({
                         )}
                     </svg>
 
-                    {/* RECTANGLE DE LASSO / CRÉATION */}
                     {marqueeRect && (
                         <div
                             style={{
@@ -2134,7 +2496,6 @@ export default function WhiteboardCanvas({
                         />
                     )}
 
-                    {/* CURSEURS TEMPS RÉEL DES COLLABORATEURS */}
                     {remotePeers.map((peer) => {
                         if (!peer.cursor) return null;
                         return (
@@ -2170,6 +2531,134 @@ export default function WhiteboardCanvas({
                     })}
                 </div>
             </div>
+
+            {/* MENU CONTEXTUEL CLIC DROIT */}
+            {contextMenu && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
+                    className="fixed z-[110] w-56 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 text-xs font-mono space-y-0.5"
+                >
+                    {contextMenu.targetId && canEdit ? (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    duplicateSelection();
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                            >
+                                <Copy size={13} /> Dupliquer (Ctrl+D)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    copySelectionToClipboard(false);
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                            >
+                                <Clipboard size={13} /> Copier (Ctrl+C)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    copySelectionToClipboard(true);
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                            >
+                                <Scissors size={13} /> Couper (Ctrl+X)
+                            </button>
+                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    bringToFrontOrBack('front');
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                            >
+                                <ArrowUpToLine size={13} /> Premier plan
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    bringToFrontOrBack('back');
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                            >
+                                <ArrowDownToLine size={13} /> Arrière-plan
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    applyPatchToSelection({ locked: !allSelectedLocked });
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                            >
+                                {allSelectedLocked ? <Unlock size={13} /> : <Lock size={13} />}
+                                {allSelectedLocked ? 'Déverrouiller' : 'Verrouiller'}
+                            </button>
+                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+                            <button
+                                type="button"
+                                disabled={allSelectedLocked}
+                                onClick={() => {
+                                    deleteSelection();
+                                    setContextMenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center gap-2 disabled:opacity-40"
+                            >
+                                <Trash2 size={13} /> Supprimer
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            {canEdit && (
+                                <>
+                                    <div className="px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider text-zinc-400">
+                                        Ajouter ici
+                                    </div>
+                                    <button type="button" onClick={() => { quickCreateAt('sticky', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <StickyNote size={13} /> Post-it
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('text', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Type size={13} /> Bloc Texte
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('table', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Table2 size={13} /> Tableau
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('checklist', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <ListChecks size={13} /> Checklist
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('code', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Code2 size={13} /> Code / Snippet
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('mindmap_node', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Network size={13} /> Nœud Mindmap
+                                    </button>
+                                    {hasCopiedItems && (
+                                        <button type="button" onClick={() => { pasteInternalClipboardAt({ x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 flex items-center gap-2 font-bold">
+                                            <Clipboard size={13} /> Coller ici
+                                        </button>
+                                    )}
+                                    <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+                                </>
+                            )}
+                            <button type="button" onClick={() => { setSelectedIds(elements.filter((el) => !el.locked).map((el) => el.id)); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                                Tout sélectionner (Ctrl+A)
+                            </button>
+                            <button type="button" onClick={() => { fitAllElements(); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                                Ajuster à la vue
+                            </button>
+                        </>
+                    )}
+                </div>
+            )}
 
             {/* SOUS-BARRE STYLO / SURLIGNEUR LORSQU'ACTIF */}
             {canEdit && (tool === 'pen' || tool === 'highlighter') && (
@@ -2222,7 +2711,7 @@ export default function WhiteboardCanvas({
                 </div>
             )}
 
-            {/* BARRE D'OUTILS FLOTTANTE BAS (MOTEUR D'ÉDITION ÉTAPE 1 + ÉTAPE 2) */}
+            {/* BARRE D'OUTILS FLOTTANTE BAS */}
             {canEdit && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
@@ -2262,22 +2751,10 @@ export default function WhiteboardCanvas({
 
                     <div className="w-px h-6 bg-zinc-200 dark:bg-zinc-800 mx-1 shrink-0" />
 
-                    <button
-                        type="button"
-                        onClick={handleUndo}
-                        disabled={!canUndo}
-                        title="Annuler (Ctrl+Z)"
-                        className="p-2 rounded-xl text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 shrink-0"
-                    >
+                    <button type="button" onClick={handleUndo} disabled={!canUndo} title="Annuler (Ctrl+Z)" className="p-2 rounded-xl text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 shrink-0">
                         <Undo2 size={15} />
                     </button>
-                    <button
-                        type="button"
-                        onClick={handleRedo}
-                        disabled={!canRedo}
-                        title="Rétablir (Ctrl+Y)"
-                        className="p-2 rounded-xl text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 shrink-0"
-                    >
+                    <button type="button" onClick={handleRedo} disabled={!canRedo} title="Rétablir (Ctrl+Y)" className="p-2 rounded-xl text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 shrink-0">
                         <Redo2 size={15} />
                     </button>
 
@@ -2315,42 +2792,21 @@ export default function WhiteboardCanvas({
                 onPointerDown={(e) => e.stopPropagation()}
                 className="absolute bottom-5 left-5 z-30 hidden sm:flex items-center gap-1 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl p-1 shadow-lg"
             >
-                <button
-                    type="button"
-                    onClick={() => zoomByFactor(0.85)}
-                    className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    title="Dézoomer"
-                >
+                <button type="button" onClick={() => zoomByFactor(0.85)} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Dézoomer">
                     <ZoomOut size={14} />
                 </button>
-                <button
-                    type="button"
-                    onClick={() => setViewport((prev) => ({ ...prev, zoom: 1 }))}
-                    className="px-2 py-1 text-[11px] font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg min-w-[48px]"
-                    title="Réinitialiser à 100%"
-                >
+                <button type="button" onClick={() => setViewport((prev) => ({ ...prev, zoom: 1 }))} className="px-2 py-1 text-[11px] font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg min-w-[48px]" title="Réinitialiser à 100%">
                     {Math.round(viewport.zoom * 100)}%
                 </button>
-                <button
-                    type="button"
-                    onClick={() => zoomByFactor(1.18)}
-                    className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    title="Zoomer"
-                >
+                <button type="button" onClick={() => zoomByFactor(1.18)} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Zoomer">
                     <ZoomIn size={14} />
                 </button>
                 <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
-                <button
-                    type="button"
-                    onClick={fitAllElements}
-                    className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    title="Ajuster à tout le contenu"
-                >
+                <button type="button" onClick={fitAllElements} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Ajuster à tout le contenu">
                     <Maximize2 size={14} />
                 </button>
             </div>
 
-            {/* MINI-CARTE BAS DROITE */}
             <WhiteboardMinimap
                 elements={elements}
                 elementsById={elementsById}

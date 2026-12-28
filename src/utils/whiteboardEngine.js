@@ -344,6 +344,45 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'checklist') {
+        const items = Array.isArray(partial.items) && partial.items.length > 0
+            ? partial.items
+            : [
+                { id: createElementId('chk'), text: 'Premier point', done: false },
+                { id: createElementId('chk'), text: 'Deuxième point', done: false },
+            ];
+        return {
+            id,
+            type: 'checklist',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(220, Number(partial.width ?? 290)),
+            height: Math.max(150, Number(partial.height ?? 230)),
+            title: String(partial.title ?? 'Checklist'),
+            items,
+            color: partial.color || 'emerald',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'code') {
+        return {
+            id,
+            type: 'code',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(240, Number(partial.width ?? 360)),
+            height: Math.max(150, Number(partial.height ?? 220)),
+            title: String(partial.title ?? 'Snippet / Notes tech'),
+            language: String(partial.language ?? 'text'),
+            code: String(partial.code ?? ''),
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -546,6 +585,13 @@ export const extractSearchableWhiteboardText = (board) => {
         if (el.caption) parts.push(el.caption);
         if (el.note) parts.push(el.note);
         if (el.url) parts.push(el.url);
+        if (el.code) parts.push(el.code);
+        if (el.language) parts.push(el.language);
+        if (el.type === 'checklist' && Array.isArray(el.items)) {
+            for (const it of el.items) {
+                if (it?.text) parts.push(it.text);
+            }
+        }
         if (el.type === 'table') {
             if (Array.isArray(el.columns)) {
                 for (const col of el.columns) {
@@ -798,7 +844,7 @@ export const computeTableColumnTotals = (tableEl) => {
     const rows = Array.isArray(tableEl.rows) ? tableEl.rows : [];
 
     for (const col of cols) {
-        if (!col || col.type === 'check') continue;
+        if (!col || col.type === 'check' || col.type === 'tag') continue;
         let sum = 0;
         let numericCount = 0;
         let nonNumericSeen = false;
@@ -880,6 +926,194 @@ export const distributeElements = (elements = [], axis = 'x') => {
         x: Number(e.x || 0),
         y: Math.round(firstCenter + step * idx - Number(e.height || 0) / 2),
     }));
+};
+
+// --- DUPLICATION / COPIER-COLLER EN GROUPE AVEC RE-CÂBLAGE DES CONNECTEURS ---
+
+export const cloneElementsGroupWithConnectors = (selectedList = [], elementsById = new Map(), offset = { x: 32, y: 32 }, maxZ = 20) => {
+    if (!Array.isArray(selectedList) || selectedList.length === 0) return [];
+    const ox = Number(offset?.x ?? 32);
+    const oy = Number(offset?.y ?? 32);
+    const idMap = new Map();
+    const nonConnectors = selectedList.filter((e) => e && e.type !== 'connector');
+    const connectors = selectedList.filter((e) => e && e.type === 'connector');
+
+    for (const el of nonConnectors) {
+        idMap.set(el.id, createElementId(el.type));
+    }
+    for (const c of connectors) {
+        idMap.set(c.id, createElementId('connector'));
+    }
+
+    const cloned = [];
+    let zCursor = maxZ + 1;
+
+    for (const el of nonConnectors) {
+        const newId = idMap.get(el.id);
+        const copy = JSON.parse(JSON.stringify(el));
+        copy.id = newId;
+        copy.locked = false;
+        copy.x = Number(el.x || 0) + ox;
+        copy.y = Number(el.y || 0) + oy;
+        copy.zIndex = el.type === 'frame' ? 1 : zCursor++;
+        if (el.parentId) {
+            copy.parentId = idMap.get(el.parentId) || null;
+            if (!copy.parentId) copy.isRoot = true;
+        }
+        cloned.push(copy);
+    }
+
+    for (const c of connectors) {
+        const copy = JSON.parse(JSON.stringify(c));
+        copy.id = idMap.get(c.id);
+        copy.locked = false;
+        copy.zIndex = zCursor++;
+
+        const { p1, p2 } = getConnectorEndpoints(c, elementsById);
+        if (c.fromId && idMap.has(c.fromId)) {
+            copy.fromId = idMap.get(c.fromId);
+        } else {
+            copy.fromId = null;
+            copy.fromPoint = { x: p1.x + ox, y: p1.y + oy };
+        }
+        if (c.toId && idMap.has(c.toId)) {
+            copy.toId = idMap.get(c.toId);
+        } else {
+            copy.toId = null;
+            copy.toPoint = { x: p2.x + ox, y: p2.y + oy };
+        }
+        cloned.push(copy);
+    }
+
+    return cloned;
+};
+
+// --- EXPORT VECTORIEL SVG AUTONOME DU TABLEAU BLANC ---
+
+const escapeXml = (str) =>
+    String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
+    const map = new Map((elements || []).map((e) => [e.id, e]));
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const el of elements) {
+        const b = getElementBoundingBox(el, map);
+        if (!b) continue;
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.width);
+        maxY = Math.max(maxY, b.y + b.height);
+    }
+    if (!Number.isFinite(minX)) {
+        minX = 0; minY = 0; maxX = 800; maxY = 500;
+    }
+
+    const pad = 48;
+    const vx = Math.round(minX - pad);
+    const vy = Math.round(minY - pad);
+    const vw = Math.max(320, Math.round(maxX - minX + pad * 2));
+    const vh = Math.max(240, Math.round(maxY - minY + pad * 2));
+    const bgHex = dark ? '#09090b' : '#f4f4f5';
+    const inkHex = dark ? '#f4f4f5' : '#18181b';
+    const cardBgHex = dark ? '#141417' : '#ffffff';
+
+    const chunks = [
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${vw}" height="${vh}" viewBox="${vx} ${vy} ${vw} ${vh}">`,
+        `<defs>`,
+        ...WHITEBOARD_COLORS.map((c) =>
+            `<marker id="exp-end-${c.id}" markerWidth="10" markerHeight="8" refX="8.5" refY="4" orient="auto"><path d="M0,0.8 L9,4 L0,7.2 L2,4 z" fill="${c.swatch}"/></marker>`
+        ),
+        `</defs>`,
+        `<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${bgHex}"/>`,
+    ];
+
+    const sorted = [...elements].sort((a, b) => (Number(a.zIndex) || 10) - (Number(b.zIndex) || 10));
+    for (const el of sorted) {
+        if (!el) continue;
+        const c = getWhiteboardColor(el.color);
+        if (el.type === 'connector') {
+            const { p1, p2, a1, a2 } = getConnectorEndpoints(el, map);
+            const { d, labelPos } = buildConnectorSvgPath(p1, a1, p2, a2, el.style || 'curved');
+            const dashAttr = el.dashed ? ' stroke-dasharray="7 6"' : '';
+            const markerAttr = el.arrowEnd === 'none' ? '' : ` marker-end="url(#exp-end-${c.id})"`;
+            chunks.push(`<path d="${d}" fill="none" stroke="${c.swatch}" stroke-width="2.5" stroke-linecap="round"${dashAttr}${markerAttr}/>`);
+            if (el.label) {
+                chunks.push(`<text x="${labelPos.x}" y="${labelPos.y - 6}" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="${inkHex}">${escapeXml(el.label)}</text>`);
+            }
+            continue;
+        }
+
+        const x = Number(el.x || 0);
+        const y = Number(el.y || 0);
+        const w = Number(el.width || 180);
+        const h = Number(el.height || 100);
+
+        if (el.type === 'path') {
+            const baseW = Math.max(10, Number(el.baseWidth || w));
+            const baseH = Math.max(10, Number(el.baseHeight || h));
+            const d = pointsToSmoothSvgPath(el.points);
+            const sw = Number(el.strokeWidth || 3.5);
+            const op = el.mode === 'highlighter' ? '0.36' : '1';
+            chunks.push(
+                `<g transform="translate(${x} ${y}) scale(${w / baseW} ${h / baseH})">` +
+                `<path d="${d}" fill="none" stroke="${c.swatch}" stroke-opacity="${op}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
+                `</g>`
+            );
+            continue;
+        }
+
+        if (el.type === 'frame') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="${c.fill}" stroke="${c.swatch}" stroke-width="2" stroke-dasharray="8 6"/>`);
+            chunks.push(`<text x="${x + 10}" y="${y - 8}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(el.title || 'Zone')}</text>`);
+            continue;
+        }
+
+        if (el.type === 'shape' && el.shapeKind === 'circle') {
+            chunks.push(`<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${c.fill}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + w / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="${inkHex}">${escapeXml(el.text || '')}</text>`);
+            continue;
+        }
+
+        if (el.type === 'shape' && el.shapeKind === 'diamond') {
+            chunks.push(`<polygon points="${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}" fill="${c.fill}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + w / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="${inkHex}">${escapeXml(el.text || '')}</text>`);
+            continue;
+        }
+
+        if (el.type === 'image' && el.src) {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<image href="${escapeXml(el.src)}" x="${x + 4}" y="${y + 4}" width="${Math.max(20, w - 8)}" height="${Math.max(20, h - 24)}" preserveAspectRatio="xMidYMid meet"/>`);
+            if (el.caption) {
+                chunks.push(`<text x="${x + 10}" y="${y + h - 7}" font-family="monospace" font-size="10" fill="${inkHex}">${escapeXml(el.caption)}</text>`);
+            }
+            continue;
+        }
+
+        const boxFill = el.type === 'sticky' ? (dark ? '#27272a' : '#fef3c7') : cardBgHex;
+        chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${boxFill}" stroke="${c.swatch}" stroke-width="2"/>`);
+        const header = el.title || el.text || el.url || '';
+        const body = el.type === 'checklist'
+            ? (el.items || []).slice(0, 5).map((i) => `${i.done ? '[x]' : '[ ]'} ${i.text}`).join(' | ')
+            : (el.type === 'table'
+                ? `${(el.columns || []).length} col · ${(el.rows || []).length} lignes`
+                : (el.title && el.text ? el.text : (el.code || el.note || '')));
+        chunks.push(`<text x="${x + 14}" y="${y + 28}" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkHex}">${escapeXml(String(header).slice(0, 48))}</text>`);
+        if (body) {
+            chunks.push(`<text x="${x + 14}" y="${y + 50}" font-family="sans-serif" font-size="11" fill="${c.swatch}">${escapeXml(String(body).slice(0, 62))}</text>`);
+        }
+    }
+
+    chunks.push('</svg>');
+    return chunks.join('');
 };
 
 export const createStarterBoardData = (template = 'blank', bgStyle = 'dots') => {

@@ -1,6 +1,7 @@
 import { Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import { getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
 import WhiteboardTableBlock from './WhiteboardTableBlock';
+import { WhiteboardChecklistBlock, WhiteboardCodeBlock } from './WhiteboardExtraBlocks';
 
 const sanitizeHttpUrl = (raw) => {
     const str = String(raw || '').trim();
@@ -64,10 +65,13 @@ export default function WhiteboardElementCard({
     currentUserEmail,
     remoteEditor,
     onPointerDown,
+    onSelectCapture,
+    onContextMenu,
     onDoubleClick,
     onStartResize,
     onStartConnector,
     onUpdateElement,
+    onDeleteElement,
     onFinishEdit,
     onToggleVote,
     onAddMindmapChild,
@@ -304,6 +308,32 @@ export default function WhiteboardElementCard({
                     el={el}
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                />
+            );
+        }
+
+        if (el.type === 'checklist') {
+            return (
+                <WhiteboardChecklistBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                />
+            );
+        }
+
+        if (el.type === 'code') {
+            return (
+                <WhiteboardCodeBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
                 />
             );
         }
@@ -572,7 +602,11 @@ export default function WhiteboardElementCard({
                 pointerEvents: el.type === 'path' && !isSelected ? 'none' : 'auto',
                 zIndex: el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10)),
             }}
+            onPointerDownCapture={(e) => {
+                if (e.button === 0 && !e.shiftKey) onSelectCapture?.(el);
+            }}
             onPointerDown={(e) => onPointerDown(e, el)}
+            onContextMenu={(e) => onContextMenu?.(e, el)}
             onDoubleClick={(e) => {
                 e.stopPropagation();
                 if (canEdit && !el.locked) onDoubleClick?.(el.id);
