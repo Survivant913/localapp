@@ -491,6 +491,43 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'comment') {
+        const replies = Array.isArray(partial.replies)
+            ? partial.replies.filter((r) => r && typeof r.text === 'string')
+            : [];
+        return {
+            id,
+            type: 'comment',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: 40,
+            height: 40,
+            resolved: Boolean(partial.resolved),
+            authorEmail: String(partial.authorEmail || ''),
+            replies,
+            color: partial.color || 'amber',
+            locked: Boolean(partial.locked),
+            zIndex: partial.zIndex ?? 600,
+        };
+    }
+
+    if (type === 'portal') {
+        return {
+            id,
+            type: 'portal',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(200, Number(partial.width ?? 260)),
+            height: Math.max(120, Number(partial.height ?? 148)),
+            portalId: String(partial.portalId || createElementId('ptl')),
+            title: String(partial.title ?? 'Sous-toile'),
+            description: String(partial.description ?? ''),
+            color: partial.color || 'violet',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -621,19 +658,36 @@ export const getElementBoundingBox = (el, elementsById) => {
 
 // --- SNAPSHOT, YJS HYDRATION & SEARCH ---
 
+export const getPortalYMapNames = (portalId = null) => ({
+    elementsKey: portalId ? `portal_els_${portalId}` : 'elements',
+    metaKey: portalId ? `portal_meta_${portalId}` : 'meta',
+});
+
 export const normalizeWhiteboardData = (raw) => {
     const src = raw && typeof raw === 'object' ? raw : {};
     const list = Array.isArray(src.elements) ? src.elements.filter(e => e && e.id && e.type) : [];
+    const portals = {};
+    if (src.portals && typeof src.portals === 'object') {
+        for (const [pid, pVal] of Object.entries(src.portals)) {
+            if (!pid || !pVal || typeof pVal !== 'object') continue;
+            portals[pid] = {
+                bgStyle: ['dots', 'grid', 'plain'].includes(pVal.bgStyle) ? pVal.bgStyle : 'dots',
+                elements: Array.isArray(pVal.elements) ? pVal.elements.filter((e) => e && e.id && e.type) : [],
+            };
+        }
+    }
     return {
         version: 1,
         bgStyle: ['dots', 'grid', 'plain'].includes(src.bgStyle) ? src.bgStyle : 'dots',
         elements: list,
+        ...(Object.keys(portals).length > 0 ? { portals } : {}),
     };
 };
 
-export const readElementsFromYDoc = (ydoc) => {
+export const readElementsFromYDoc = (ydoc, portalId = null) => {
     if (!ydoc) return [];
-    const yMap = ydoc.getMap('elements');
+    const { elementsKey } = getPortalYMapNames(portalId);
+    const yMap = ydoc.getMap(elementsKey);
     const out = [];
     yMap.forEach((val) => {
         if (val && typeof val === 'object' && val.id && val.type) {
@@ -665,28 +719,57 @@ export const hydrateYDocFromBoard = (ydoc, board) => {
                 yElements.set(String(el.id), el);
             }
         }
+        if (norm.portals) {
+            for (const [pid, pVal] of Object.entries(norm.portals)) {
+                const { elementsKey, metaKey } = getPortalYMapNames(pid);
+                const pEls = ydoc.getMap(elementsKey);
+                const pMeta = ydoc.getMap(metaKey);
+                if (!pMeta.get('bgStyle')) pMeta.set('bgStyle', pVal.bgStyle || 'dots');
+                if (pEls.size === 0 && Array.isArray(pVal.elements)) {
+                    for (const pe of pVal.elements) {
+                        pEls.set(String(pe.id), pe);
+                    }
+                }
+            }
+        }
     }, 'db-hydrate');
 };
 
 export const exportBoardSnapshotFromYDoc = (ydoc) => {
-    const elements = readElementsFromYDoc(ydoc);
+    const elements = readElementsFromYDoc(ydoc, null);
     const yMeta = ydoc.getMap('meta');
     const bgStyle = yMeta.get('bgStyle') || 'dots';
+
+    const portals = {};
+    if (ydoc?.share && typeof ydoc.share.forEach === 'function') {
+        ydoc.share.forEach((_, key) => {
+            if (typeof key === 'string' && key.startsWith('portal_els_')) {
+                const pid = key.slice('portal_els_'.length);
+                if (!pid) return;
+                const pElements = readElementsFromYDoc(ydoc, pid);
+                const pBg = ydoc.getMap(`portal_meta_${pid}`).get('bgStyle') || 'dots';
+                if (pElements.length > 0 || pBg !== 'dots') {
+                    portals[pid] = { bgStyle: pBg, elements: pElements };
+                }
+            }
+        });
+    }
+
     return {
         data: {
             version: 1,
             bgStyle,
             elements,
+            ...(Object.keys(portals).length > 0 ? { portals } : {}),
         },
         yjs_state: Array.from(Y.encodeStateAsUpdate(ydoc)),
         bg_style: bgStyle,
     };
 };
 
-export const extractSearchableWhiteboardText = (board) => {
-    const norm = normalizeWhiteboardData(board?.data);
-    const parts = [];
-    for (const el of norm.elements) {
+const collectSearchableFromList = (list = [], parts = []) => {
+    for (const el of list) {
+        if (!el) continue;
         if (el.title) parts.push(el.title);
         if (el.text) parts.push(el.text);
         if (el.label) parts.push(el.label);
@@ -697,6 +780,11 @@ export const extractSearchableWhiteboardText = (board) => {
         if (el.description) parts.push(el.description);
         if (el.stampKind) parts.push(el.stampKind);
         if (el.code) parts.push(el.code);
+        if (el.type === 'comment' && Array.isArray(el.replies)) {
+            for (const r of el.replies) {
+                if (r?.text) parts.push(r.text);
+            }
+        }
         if (el.type === 'kanban') {
             if (Array.isArray(el.columns)) {
                 for (const col of el.columns) {
@@ -730,6 +818,19 @@ export const extractSearchableWhiteboardText = (board) => {
                         }
                     }
                 }
+            }
+        }
+    }
+};
+
+export const extractSearchableWhiteboardText = (board) => {
+    const norm = normalizeWhiteboardData(board?.data);
+    const parts = [];
+    collectSearchableFromList(norm.elements, parts);
+    if (norm.portals) {
+        for (const pVal of Object.values(norm.portals)) {
+            if (Array.isArray(pVal?.elements)) {
+                collectSearchableFromList(pVal.elements, parts);
             }
         }
     }
@@ -1122,30 +1223,43 @@ const escapeXml = (str) =>
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 
-export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
+export const buildWhiteboardExportSvg = (elements = [], dark = false, targetViewportRect = null) => {
     const map = new Map((elements || []).map((e) => [e.id, e]));
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
+    let vx;
+    let vy;
+    let vw;
+    let vh;
 
-    for (const el of elements) {
-        const b = getElementBoundingBox(el, map);
-        if (!b) continue;
-        minX = Math.min(minX, b.x);
-        minY = Math.min(minY, b.y);
-        maxX = Math.max(maxX, b.x + b.width);
-        maxY = Math.max(maxY, b.y + b.height);
-    }
-    if (!Number.isFinite(minX)) {
-        minX = 0; minY = 0; maxX = 800; maxY = 500;
-    }
+    if (targetViewportRect && Number.isFinite(targetViewportRect.width) && Number.isFinite(targetViewportRect.height)) {
+        const pad = 28;
+        vx = Math.round(Number(targetViewportRect.x || 0) - pad);
+        vy = Math.round(Number(targetViewportRect.y || 0) - pad);
+        vw = Math.max(320, Math.round(Number(targetViewportRect.width) + pad * 2));
+        vh = Math.max(240, Math.round(Number(targetViewportRect.height) + pad * 2));
+    } else {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
 
-    const pad = 48;
-    const vx = Math.round(minX - pad);
-    const vy = Math.round(minY - pad);
-    const vw = Math.max(320, Math.round(maxX - minX + pad * 2));
-    const vh = Math.max(240, Math.round(maxY - minY + pad * 2));
+        for (const el of elements) {
+            const b = getElementBoundingBox(el, map);
+            if (!b) continue;
+            minX = Math.min(minX, b.x);
+            minY = Math.min(minY, b.y);
+            maxX = Math.max(maxX, b.x + b.width);
+            maxY = Math.max(maxY, b.y + b.height);
+        }
+        if (!Number.isFinite(minX)) {
+            minX = 0; minY = 0; maxX = 800; maxY = 500;
+        }
+
+        const pad = 48;
+        vx = Math.round(minX - pad);
+        vy = Math.round(minY - pad);
+        vw = Math.max(320, Math.round(maxX - minX + pad * 2));
+        vh = Math.max(240, Math.round(maxY - minY + pad * 2));
+    }
     const bgHex = dark ? '#09090b' : '#f4f4f5';
     const inkHex = dark ? '#f4f4f5' : '#18181b';
     const cardBgHex = dark ? '#141417' : '#ffffff';
@@ -1228,6 +1342,24 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
             continue;
         }
 
+        if (el.type === 'comment') {
+            const count = Array.isArray(el.replies) ? el.replies.length : 0;
+            const pinFill = el.resolved ? '#10b981' : c.swatch;
+            chunks.push(`<circle cx="${x + 20}" cy="${y + 20}" r="18" fill="${pinFill}" stroke="${cardBgHex}" stroke-width="2.5"/>`);
+            chunks.push(`<text x="${x + 20}" y="${y + 24}" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#ffffff">${el.resolved ? '✓' : Math.max(1, count)}</text>`);
+            continue;
+        }
+
+        if (el.type === 'portal') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 24}" font-family="monospace" font-size="10" font-weight="bold" fill="${c.swatch}">PORTAIL SOUS-TOILE</text>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 48}" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Sous-toile').slice(0, 32))}</text>`);
+            if (el.description) {
+                chunks.push(`<text x="${x + 14}" y="${y + 70}" font-family="sans-serif" font-size="11" fill="${inkHex}" opacity="0.7">${escapeXml(String(el.description).slice(0, 44))}</text>`);
+            }
+            continue;
+        }
+
         const boxFill = el.type === 'sticky' ? (dark ? '#27272a' : '#fef3c7') : cardBgHex;
         chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${boxFill}" stroke="${c.swatch}" stroke-width="2"/>`);
         const header = el.title || el.text || el.url || '';
@@ -1248,6 +1380,131 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
 
     chunks.push('</svg>');
     return chunks.join('');
+};
+
+export const buildPdfFromJpegPages = (pages = []) => {
+    const validPages = (pages || []).filter((p) => p && (p.jpegDataUrl || p.jpegBytes) && p.widthPx > 0 && p.heightPx > 0);
+    if (validPages.length === 0) return new Uint8Array(0);
+
+    const enc = new TextEncoder();
+    const decodeBase64 = (dataUrl) => {
+        const b64 = String(dataUrl).includes(',') ? String(dataUrl).split(',')[1] : String(dataUrl);
+        const binStr = atob(b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        return bytes;
+    };
+
+    const pageObjs = [];
+    const totalObjs = 2 + validPages.length * 3;
+    const chunks = [];
+    const offsets = new Array(totalObjs + 1).fill(0);
+    let byteCursor = 0;
+
+    const pushBytes = (u8) => {
+        chunks.push(u8);
+        byteCursor += u8.length;
+    };
+    const pushStr = (s) => pushBytes(enc.encode(s));
+
+    pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
+
+    // Reserve obj 1 (Catalog) and obj 2 (Pages) later; simpler: compute page IDs deterministically!
+    const pageIds = validPages.map((_, idx) => 3 + idx * 3);
+
+    offsets[1] = byteCursor;
+    pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+    offsets[2] = byteCursor;
+    pushStr(`2 0 obj\n<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>\nendobj\n`);
+
+    validPages.forEach((p, idx) => {
+        const pageId = 3 + idx * 3;
+        const contentId = pageId + 1;
+        const imgId = pageId + 2;
+        const jpeg = p.jpegBytes instanceof Uint8Array ? p.jpegBytes : decodeBase64(p.jpegDataUrl);
+
+        // Fit image nicely within 842pt max dimension keeping aspect ratio
+        const maxPt = 842;
+        const ratio = Number(p.widthPx) / Math.max(1, Number(p.heightPx));
+        const pageW = ratio >= 1 ? maxPt : Math.round(maxPt * ratio);
+        const pageH = ratio >= 1 ? Math.round(maxPt / ratio) : maxPt;
+
+        offsets[pageId] = byteCursor;
+        pushStr(
+            `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] ` +
+            `/Resources << /XObject << /Im0 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`
+        );
+
+        const drawCmd = `q\n${pageW} 0 0 ${pageH} 0 0 cm\n/Im0 Do\nQ\n`;
+        offsets[contentId] = byteCursor;
+        pushStr(`${contentId} 0 obj\n<< /Length ${drawCmd.length} >>\nstream\n${drawCmd}endstream\nendobj\n`);
+
+        offsets[imgId] = byteCursor;
+        pushStr(
+            `${imgId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${Math.round(p.widthPx)} /Height ${Math.round(p.heightPx)} ` +
+            `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`
+        );
+        pushBytes(jpeg);
+        pushStr('\nendstream\nendobj\n');
+        pageObjs.push(pageId);
+    });
+
+    const xrefOffset = byteCursor;
+    pushStr(`xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`);
+    for (let i = 1; i <= totalObjs; i++) {
+        pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+    }
+    pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`);
+
+    const out = new Uint8Array(byteCursor);
+    let pos = 0;
+    for (const c of chunks) {
+        out.set(c, pos);
+        pos += c.length;
+    }
+    return out;
+};
+
+// --- HISTORIQUE DES VERSIONS / SNAPSHOTS ---
+
+export const createBoardSnapshotEntry = ({ name = '', elements = [], bgStyle = 'dots', authorEmail = '' }) => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const cleanName = String(name || '').trim() || `Point ${hh}:${mm}`;
+    const clonedElements = JSON.parse(JSON.stringify((elements || []).filter((e) => e && e.id && e.type)));
+    return {
+        id: createElementId('snap'),
+        name: cleanName.slice(0, 64),
+        createdAt: now.toISOString(),
+        authorEmail: normalizeEmail(authorEmail),
+        bgStyle: ['dots', 'grid', 'plain'].includes(bgStyle) ? bgStyle : 'dots',
+        count: clonedElements.length,
+        elements: clonedElements,
+    };
+};
+
+export const computeSnapshotDiff = (snapshotElements = [], currentElements = []) => {
+    const snapIds = new Set((snapshotElements || []).map((e) => String(e?.id)));
+    const curIds = new Set((currentElements || []).map((e) => String(e?.id)));
+    let addedSinceSnap = 0;
+    let removedSinceSnap = 0;
+    let common = 0;
+    curIds.forEach((id) => {
+        if (snapIds.has(id)) common++;
+        else addedSinceSnap++;
+    });
+    snapIds.forEach((id) => {
+        if (!curIds.has(id)) removedSinceSnap++;
+    });
+    return {
+        snapshotCount: snapIds.size,
+        currentCount: curIds.size,
+        addedSinceSnap,
+        removedSinceSnap,
+        common,
+    };
 };
 
 // --- PRÉSENTATION (CADRES), VOTES COLLABORATIFS & MODÈLES RÉUTILISABLES ---
@@ -1321,7 +1578,7 @@ export const computeTopVotedElements = (elements = [], limit = 3) => {
     return scored.slice(0, Math.max(1, limit)).map((item, idx) => ({ ...item, rank: idx + 1 }));
 };
 
-export const buildCustomTemplateFromBoard = ({ name = 'Modèle perso', elements = [], bgStyle = 'dots' }) => {
+export const buildCustomTemplateFromBoard = ({ name = 'Modèle perso', elements = [], bgStyle = 'dots', portals = null }) => {
     const cleanBg = ['dots', 'grid', 'plain'].includes(bgStyle) ? bgStyle : 'dots';
     const cleanElements = (elements || [])
         .filter((e) => e && e.id && e.type)
@@ -1336,6 +1593,7 @@ export const buildCustomTemplateFromBoard = ({ name = 'Modèle perso', elements 
         name: String(name || 'Modèle perso').trim().slice(0, 80) || 'Modèle perso',
         bgStyle: cleanBg,
         elements: cleanElements,
+        ...(portals && typeof portals === 'object' && Object.keys(portals).length > 0 ? { portals: JSON.parse(JSON.stringify(portals)) } : {}),
         createdAt: new Date().toISOString(),
     };
 };
@@ -1355,6 +1613,7 @@ export const createStarterBoardData = (template = 'blank', bgStyle = 'dots', cus
             version: 1,
             bgStyle: ['dots', 'grid', 'plain'].includes(customTpl.bgStyle) ? customTpl.bgStyle : (['dots', 'grid', 'plain'].includes(bgStyle) ? bgStyle : 'dots'),
             elements: cloned,
+            ...(customTpl.portals ? { portals: JSON.parse(JSON.stringify(customTpl.portals)) } : {}),
         };
     }
 

@@ -6,6 +6,8 @@ import { getElementVoteStats, getWhiteboardColor, normalizeEmail, pointsToSmooth
 import WhiteboardTableBlock from './WhiteboardTableBlock';
 import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtraBlocks';
 import WhiteboardKanbanBlock from './WhiteboardKanbanBlock';
+import WhiteboardCommentPin from './WhiteboardCommentPin';
+import WhiteboardPortalBlock from './WhiteboardPortalBlock';
 
 const STAMP_ICON_MAP = {
     'VALIDÉ': CheckCircle2,
@@ -75,6 +77,7 @@ export default function WhiteboardElementCard({
     isSelected,
     isEditing,
     canEdit,
+    canVote,
     showAnchors,
     highlightedAnchor,
     currentUserEmail,
@@ -92,6 +95,13 @@ export default function WhiteboardElementCard({
     onAdjustVote,
     voteSession,
     voteRank,
+    isCommentOpen,
+    onToggleCommentOpen,
+    onCloseComment,
+    portalItemCount,
+    portalActivePeers,
+    onOpenPortal,
+    onSplitPortal,
     onAddMindmapChild,
     onToggleMindmapCollapse,
     mindmapHasChildren,
@@ -99,6 +109,7 @@ export default function WhiteboardElementCard({
 }) {
     const color = getWhiteboardColor(el.color);
     const normEmail = normalizeEmail(currentUserEmail);
+    const allowVote = canVote !== undefined ? Boolean(canVote) : canEdit;
 
     const stopPropagation = (e) => e.stopPropagation();
 
@@ -106,7 +117,7 @@ export default function WhiteboardElementCard({
 
     const renderVoteChip = (compact = false) => {
         const showAlways = el.type === 'sticky' || Boolean(voteSession?.active) || voteStats.total > 0;
-        if (!showAlways && !canEdit) return null;
+        if (!showAlways && !allowVote) return null;
         return (
             <div className={`flex items-center gap-1 ${compact ? '' : ''} ${!showAlways ? 'opacity-0 group-hover:opacity-100 transition-opacity' : ''}`}>
                 {!voteStats.isHidden && voteRank && voteRank <= 3 && (
@@ -115,7 +126,7 @@ export default function WhiteboardElementCard({
                     </span>
                 )}
                 <div className="inline-flex items-center rounded border border-black/15 dark:border-white/15 bg-white/80 dark:bg-zinc-900/85 overflow-hidden text-[10px] font-mono">
-                    {voteStats.myVotes > 0 && canEdit && (
+                    {voteStats.myVotes > 0 && allowVote && (
                         <button
                             type="button"
                             onPointerDown={stopPropagation}
@@ -138,7 +149,7 @@ export default function WhiteboardElementCard({
                             if (onAdjustVote) onAdjustVote(el.id, 1);
                             else onToggleVote?.(el.id);
                         }}
-                        disabled={!canEdit}
+                        disabled={!allowVote}
                         className={`px-1.5 py-0.5 flex items-center gap-1 transition-colors ${
                             voteStats.myVotes > 0
                                 ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
@@ -439,6 +450,38 @@ export default function WhiteboardElementCard({
             );
         }
 
+        if (el.type === 'comment') {
+            return (
+                <WhiteboardCommentPin
+                    el={el}
+                    canEdit={canEdit}
+                    currentUserEmail={currentUserEmail}
+                    isOpen={Boolean(isCommentOpen)}
+                    onToggleOpen={onToggleCommentOpen}
+                    onClose={onCloseComment}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                />
+            );
+        }
+
+        if (el.type === 'portal') {
+            return (
+                <WhiteboardPortalBlock
+                    el={el}
+                    canEdit={canEdit}
+                    itemCount={portalItemCount || 0}
+                    activePeersInPortal={portalActivePeers || []}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                    onOpenPortal={onOpenPortal}
+                    onSplitPortal={onSplitPortal}
+                />
+            );
+        }
+
         if (el.type === 'mindmap_node') {
             const isRoot = Boolean(el.isRoot || !el.parentId);
             return (
@@ -707,7 +750,7 @@ export default function WhiteboardElementCard({
                 width: el.width,
                 height: el.height,
                 pointerEvents: el.type === 'path' && !isSelected ? 'none' : 'auto',
-                zIndex: el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10)),
+                zIndex: isCommentOpen ? 950 : (el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10))),
             }}
             onPointerDownCapture={(e) => {
                 if (e.button === 0 && !e.shiftKey) onSelectCapture?.(el);
@@ -744,7 +787,7 @@ export default function WhiteboardElementCard({
             {renderContent()}
 
             {/* Poignées de redimensionnement (coins uniquement sur Mindmap ou petits blocs) */}
-            {isSelected && canEdit && !el.locked && !isEditing && (
+            {isSelected && canEdit && !el.locked && !isEditing && el.type !== 'comment' && (
                 <>
                     {(el.type === 'mindmap_node' || Number(el.width) < 180 || Number(el.height) < 140 ? CORNER_HANDLES : HANDLES).map((h) => (
                         <div
@@ -761,7 +804,7 @@ export default function WhiteboardElementCard({
             )}
 
             {/* Ports d'ancrage pour connecteurs aimantés */}
-            {canEdit && showAnchors && el.type !== 'frame' && el.type !== 'path' && (
+            {canEdit && showAnchors && el.type !== 'frame' && el.type !== 'path' && el.type !== 'comment' && (
                 <>
                     {ANCHORS.map((a) => {
                         const isHighlighted = highlightedAnchor === a.id;

@@ -10,17 +10,21 @@ import {
     Image as ImageIcon, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
-    ThumbsUp, BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors
+    ThumbsUp, BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
+    MessageSquare, Box, History, FileDown
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
 import {
     alignElements,
     buildConnectorSvgPath,
+    buildPdfFromJpegPages,
     buildWhiteboardExportSvg,
     cloneElementsGroupWithConnectors,
     computeMindmapChildPlacement,
+    computeSnapshotDiff,
     computeTopVotedElements,
+    createBoardSnapshotEntry,
     createElementId,
     distributeElements,
     exportBoardSnapshotFromYDoc,
@@ -29,6 +33,7 @@ import {
     getElementAnchorPoint,
     getElementBoundingBox,
     getMindmapVisibilityState,
+    getPortalYMapNames,
     getUserTotalVotesCast,
     getWhiteboardColor,
     GRID_SIZE,
@@ -48,6 +53,7 @@ import {
 import WhiteboardElementCard from './WhiteboardElements';
 import WhiteboardMinimap from './WhiteboardMinimap';
 import WhiteboardMediaModal, { compressImageFileToDataUrl } from './WhiteboardMediaModal';
+import WhiteboardSplitPanel from './WhiteboardSplitPanel';
 
 const TOOLS = [
     { id: 'select', label: 'Sélection (V)', icon: MousePointer2, key: 'v' },
@@ -62,6 +68,8 @@ const TOOLS = [
     { id: 'checklist', label: 'Checklist (L)', icon: ListChecks, key: 'l' },
     { id: 'card', label: 'Carte Fiche / Étape (U)', icon: Layers, key: 'u' },
     { id: 'stamp', label: 'Tampon rapide (S)', icon: Stamp, key: 's' },
+    { id: 'comment', label: 'Commentaire (A)', icon: MessageSquare, key: 'a' },
+    { id: 'portal', label: 'Portail Sous-toile (I)', icon: Box, key: 'i' },
     { id: 'mindmap_node', label: 'Mindmap / Branche (K)', icon: Network, key: 'k' },
     { id: 'shape_rounded', label: 'Rectangle (R)', icon: Square, key: 'r' },
     { id: 'shape_circle', label: 'Cercle (O)', icon: Circle, key: 'o' },
@@ -77,6 +85,8 @@ const getMinSizeForElement = (el) => {
         case 'kanban': return { minW: 360, minH: 240 };
         case 'checklist': return { minW: 220, minH: 150 };
         case 'card': return { minW: 230, minH: 150 };
+        case 'portal': return { minW: 200, minH: 120 };
+        case 'comment': return { minW: 40, minH: 40 };
         case 'stamp': return { minW: 110, minH: 40 };
         case 'mindmap_node': return { minW: 150, minH: 58 };
         case 'image': return { minW: 100, minH: 80 };
@@ -106,8 +116,12 @@ export default function WhiteboardCanvas({
     onBoardSaved,
     onSaveAsTemplate,
 }) {
-    const canEdit = role === 'owner' || role === 'editor';
     const isOwner = role === 'owner';
+    const roleCanEdit = role === 'owner' || role === 'editor';
+    const [workshopLock, setWorkshopLock] = useState({ locked: false, by: '', allowVotes: true });
+    const isWorkshopLockedForMe = Boolean(workshopLock?.locked && !isOwner);
+    const canEdit = roleCanEdit && !isWorkshopLockedForMe;
+    const canVote = roleCanEdit && (!isWorkshopLockedForMe || workshopLock?.allowVotes !== false);
     const userEmail = normalizeEmail(currentUser?.email);
     const displayName = (userEmail ? userEmail.split('@')[0] : 'Moi') || 'Moi';
     const myColor = useMemo(() => getCursorColorForUser(userEmail || currentUser?.id || 'me'), [userEmail, currentUser?.id]);
@@ -145,8 +159,28 @@ export default function WhiteboardCanvas({
     const [showExportMenu, setShowExportMenu] = useState(false);
     const [showTimerMenu, setShowTimerMenu] = useState(false);
     const [showVotesMenu, setShowVotesMenu] = useState(false);
+    const [showHistoryMenu, setShowHistoryMenu] = useState(false);
     const [presentingIndex, setPresentingIndex] = useState(null);
     const [templateNotice, setTemplateNotice] = useState('');
+    const [isExportingPdf, setIsExportingPdf] = useState(false);
+
+    // Portails imbriqués, Vue Split, Commentaires & Snapshots
+    const [portalStack, setPortalStack] = useState([]); // [{ portalId, title }]
+    const activePortalId = portalStack.length > 0 ? portalStack[portalStack.length - 1].portalId : null;
+    const activePortalIdRef = useRef(activePortalId);
+    activePortalIdRef.current = activePortalId;
+
+    const [splitPortal, setSplitPortal] = useState(null); // { portalId, title }
+    const splitPortalRef = useRef(splitPortal);
+    splitPortalRef.current = splitPortal;
+    const [splitElements, setSplitElements] = useState([]);
+    const [portalCounts, setPortalCounts] = useState({});
+
+    const [openCommentId, setOpenCommentId] = useState(null);
+    const [hideResolvedComments, setHideResolvedComments] = useState(false);
+    const [snapshots, setSnapshots] = useState([]);
+    const [snapshotNameDraft, setSnapshotNameDraft] = useState('');
+    const [confirmRestoreId, setConfirmRestoreId] = useState(null);
 
     // Session de vote collaborative partagée via yMeta
     const [voteSession, setVoteSession] = useState({ active: false, maxVotes: 3, secret: false, revealed: true });
@@ -339,7 +373,7 @@ export default function WhiteboardCanvas({
 
     // --- SAUVEGARDE VERS SUPABASE ---
     const flushSaveToDb = useCallback(async () => {
-        if (!canEdit || !ydocRef.current || !board.id) return;
+        if (!roleCanEdit || !ydocRef.current || !board.id) return;
         if (saveTimerRef.current) {
             clearTimeout(saveTimerRef.current);
             saveTimerRef.current = null;
@@ -365,73 +399,82 @@ export default function WhiteboardCanvas({
         } catch (err) {
             console.error('Erreur flush whiteboard:', err);
         }
-    }, [canEdit, board.id, onBoardSaved]);
+    }, [roleCanEdit, board.id, onBoardSaved]);
 
     useEffect(() => {
         flushSaveRef.current = flushSaveToDb;
     }, [flushSaveToDb]);
 
     const scheduleSaveToDb = useCallback(() => {
-        if (!canEdit) return;
+        if (!roleCanEdit) return;
         dirtyRef.current = true;
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveTimerRef.current = setTimeout(() => {
             flushSaveRef.current();
         }, 700);
-    }, [canEdit]);
+    }, [roleCanEdit]);
 
-    // --- INITIALISATION YJS + SUPABASE BROADCAST + UNDOMANAGER ---
+    const syncFromYDoc = useCallback(() => {
+        const ydoc = ydocRef.current;
+        if (!ydoc) return;
+        const curPortalId = activePortalIdRef.current;
+        const { metaKey } = getPortalYMapNames(curPortalId);
+        const levelMeta = ydoc.getMap(metaKey);
+        const rootMeta = ydoc.getMap('meta');
+
+        setElements(readElementsFromYDoc(ydoc, curPortalId));
+        const nextBg = levelMeta.get('bgStyle');
+        setBgStyle(nextBg || (curPortalId ? 'dots' : (board?.bg_style || board?.data?.bgStyle || 'dots')));
+
+        const nextTimer = rootMeta.get('timer');
+        if (nextTimer && typeof nextTimer === 'object') setTimerMeta(nextTimer);
+
+        const nextVoteMeta = rootMeta.get('voteSession');
+        if (nextVoteMeta && typeof nextVoteMeta === 'object') setVoteSession(nextVoteMeta);
+
+        const nextLock = rootMeta.get('workshopLock');
+        if (nextLock && typeof nextLock === 'object') setWorkshopLock(nextLock);
+
+        const nextSnaps = rootMeta.get('snapshots');
+        if (Array.isArray(nextSnaps)) setSnapshots(nextSnaps);
+
+        const counts = {};
+        if (ydoc.share && typeof ydoc.share.forEach === 'function') {
+            ydoc.share.forEach((_, key) => {
+                if (typeof key === 'string' && key.startsWith('portal_els_')) {
+                    const pid = key.slice('portal_els_'.length);
+                    if (pid) counts[pid] = readElementsFromYDoc(ydoc, pid).length;
+                }
+            });
+        }
+        setPortalCounts(counts);
+
+        if (splitPortalRef.current?.portalId) {
+            setSplitElements(readElementsFromYDoc(ydoc, splitPortalRef.current.portalId));
+        }
+    }, [board?.bg_style, board?.data?.bgStyle]);
+
+    const syncFromYDocRef = useRef(syncFromYDoc);
+    syncFromYDocRef.current = syncFromYDoc;
+
+    // --- INITIALISATION YJS + SUPABASE BROADCAST ---
     useEffect(() => {
         const ydoc = new Y.Doc();
         hydrateYDocFromBoard(ydoc, board);
-        const yElements = ydoc.getMap('elements');
-        const yMeta = ydoc.getMap('meta');
 
         const provider = new SupabaseBroadcastProvider(ydoc, supabase, `whiteboard-${board.id}`);
-        const undoManager = new Y.UndoManager(yElements, { trackedOrigins: new Set(['local']) });
 
         ydocRef.current = ydoc;
         providerRef.current = provider;
-        undoManagerRef.current = undoManager;
+        syncFromYDocRef.current();
 
-        const syncFromYDoc = () => {
-            setElements(readElementsFromYDoc(ydoc));
-            const nextBg = yMeta.get('bgStyle');
-            if (nextBg) setBgStyle(nextBg);
-            const nextTimer = yMeta.get('timer');
-            if (nextTimer && typeof nextTimer === 'object') {
-                setTimerMeta(nextTimer);
-            }
-            const nextVoteMeta = yMeta.get('voteSession');
-            if (nextVoteMeta && typeof nextVoteMeta === 'object') {
-                setVoteSession(nextVoteMeta);
-            }
-        };
-        syncFromYDoc();
-
-        const syncUndoState = () => {
-            setCanUndo(undoManager.canUndo());
-            setCanRedo(undoManager.canRedo());
-        };
-        undoManager.on('stack-item-added', syncUndoState);
-        undoManager.on('stack-item-popped', syncUndoState);
-        undoManager.on('stack-cleared', syncUndoState);
-
-        const onElementsObserve = (_evt, tx) => {
-            syncFromYDoc();
-            syncUndoState();
+        const handleAfterTransaction = (tx) => {
+            syncFromYDocRef.current();
             if (tx?.origin === 'local') {
                 scheduleSaveToDb();
             }
         };
-        const onMetaObserve = (_evt, tx) => {
-            syncFromYDoc();
-            if (tx?.origin === 'local') {
-                scheduleSaveToDb();
-            }
-        };
-        yElements.observe(onElementsObserve);
-        yMeta.observe(onMetaObserve);
+        ydoc.on('afterTransaction', handleAfterTransaction);
 
         provider.awareness.setLocalStateField('user', {
             name: displayName,
@@ -439,6 +482,7 @@ export default function WhiteboardCanvas({
             color: myColor,
             role,
         });
+        provider.awareness.setLocalStateField('portalId', activePortalIdRef.current || null);
 
         const refreshPeers = () => {
             const nowTs = Date.now();
@@ -455,6 +499,7 @@ export default function WhiteboardCanvas({
                     cursor: state.cursor || null,
                     viewportCenter: state.viewportCenter || null,
                     editingId: state.editingId || null,
+                    portalId: state.portalId || null,
                 });
             });
             setRemotePeers(list);
@@ -464,7 +509,7 @@ export default function WhiteboardCanvas({
         const pruneInterval = setInterval(refreshPeers, 5000);
 
         const handleBeforeUnload = () => {
-            if (dirtyRef.current && canEdit) {
+            if (dirtyRef.current && roleCanEdit) {
                 flushSaveRef.current();
             }
         };
@@ -473,23 +518,100 @@ export default function WhiteboardCanvas({
         return () => {
             window.removeEventListener('beforeunload', handleBeforeUnload);
             clearInterval(pruneInterval);
-            if (dirtyRef.current && canEdit) {
+            if (dirtyRef.current && roleCanEdit) {
                 flushSaveRef.current();
             }
             if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
             try {
                 awarenessProtocol.removeAwarenessStates(provider.awareness, [ydoc.clientID], 'local');
             } catch (_) {}
-            yElements.unobserve(onElementsObserve);
-            yMeta.unobserve(onMetaObserve);
-            undoManager.destroy();
+            ydoc.off('afterTransaction', handleAfterTransaction);
+            if (undoManagerRef.current) {
+                undoManagerRef.current.destroy();
+                undoManagerRef.current = null;
+            }
             provider.destroy();
             ydoc.destroy();
             ydocRef.current = null;
             providerRef.current = null;
-            undoManagerRef.current = null;
         };
     }, [board.id]);
+
+    // Réattacher UndoManager & awareness lors du changement de niveau (racine / sous-toile Portail)
+    useEffect(() => {
+        const ydoc = ydocRef.current;
+        if (!ydoc) return;
+        const { elementsKey } = getPortalYMapNames(activePortalId);
+        const yLevelElements = ydoc.getMap(elementsKey);
+
+        if (undoManagerRef.current) {
+            undoManagerRef.current.destroy();
+        }
+        const undoManager = new Y.UndoManager(yLevelElements, { trackedOrigins: new Set(['local']) });
+        undoManagerRef.current = undoManager;
+
+        const syncUndoState = () => {
+            setCanUndo(undoManager.canUndo());
+            setCanRedo(undoManager.canRedo());
+        };
+        undoManager.on('stack-item-added', syncUndoState);
+        undoManager.on('stack-item-popped', syncUndoState);
+        undoManager.on('stack-cleared', syncUndoState);
+        syncUndoState();
+
+        setSelectedIds([]);
+        setEditingId(null);
+        setEditingConnectorId(null);
+        setOpenCommentId(null);
+        setPresentingIndex(null);
+        syncFromYDoc();
+
+        if (providerRef.current) {
+            providerRef.current.awareness.setLocalStateField('portalId', activePortalId || null);
+        }
+
+        const raf = requestAnimationFrame(() => {
+            const rect = containerRef.current?.getBoundingClientRect();
+            const curEls = readElementsFromYDoc(ydoc, activePortalId);
+            if (rect && curEls.length === 0) {
+                setViewport({ x: rect.width / 2, y: rect.height / 2, zoom: 1 });
+            } else if (rect && curEls.length > 0 && activePortalId) {
+                let minX = Infinity;
+                let minY = Infinity;
+                let maxX = -Infinity;
+                let maxY = -Infinity;
+                const map = new Map(curEls.map((it) => [it.id, it]));
+                for (const item of curEls) {
+                    const b = getElementBoundingBox(item, map);
+                    if (!b) continue;
+                    minX = Math.min(minX, b.x);
+                    minY = Math.min(minY, b.y);
+                    maxX = Math.max(maxX, b.x + b.width);
+                    maxY = Math.max(maxY, b.y + b.height);
+                }
+                if (Number.isFinite(minX)) {
+                    const bw = Math.max(200, maxX - minX);
+                    const bh = Math.max(160, maxY - minY);
+                    const z = clampZoom(Math.min(1, (rect.width - 140) / bw, (rect.height - 180) / bh));
+                    setViewport({ x: rect.width / 2 - ((minX + maxX) / 2) * z, y: rect.height / 2 - ((minY + maxY) / 2) * z, zoom: z });
+                }
+            }
+        });
+
+        return () => {
+            cancelAnimationFrame(raf);
+            undoManager.destroy();
+            if (undoManagerRef.current === undoManager) undoManagerRef.current = null;
+        };
+    }, [activePortalId, board.id, syncFromYDoc]);
+
+    useEffect(() => {
+        if (!ydocRef.current || !splitPortal?.portalId) {
+            setSplitElements([]);
+            return;
+        }
+        setSplitElements(readElementsFromYDoc(ydocRef.current, splitPortal.portalId));
+    }, [splitPortal]);
 
     // Capture globale window pour éviter qu'un drag/lasso/dessin reste bloqué hors zone
     useEffect(() => {
@@ -517,6 +639,9 @@ export default function WhiteboardCanvas({
             setFollowClientId(null);
             return;
         }
+        if ((target.portalId || null) !== (activePortalId || null)) {
+            return;
+        }
         const focus = target.viewportCenter || target.cursor;
         if (!focus) return;
         setViewport((prev) => ({
@@ -524,7 +649,7 @@ export default function WhiteboardCanvas({
             x: canvasSize.width / 2 - focus.x * prev.zoom,
             y: canvasSize.height / 2 - focus.y * prev.zoom,
         }));
-    }, [followClientId, remotePeers, canvasSize.width, canvasSize.height]);
+    }, [followClientId, remotePeers, canvasSize.width, canvasSize.height, activePortalId]);
 
     // Synchroniser champ editingId dans Awareness
     useEffect(() => {
@@ -538,7 +663,8 @@ export default function WhiteboardCanvas({
     const transactElements = useCallback((fn) => {
         if (!canEdit || !ydocRef.current) return;
         const ydoc = ydocRef.current;
-        const yElements = ydoc.getMap('elements');
+        const { elementsKey } = getPortalYMapNames(activePortalIdRef.current);
+        const yElements = ydoc.getMap(elementsKey);
         ydoc.transact(() => fn(yElements), 'local');
     }, [canEdit]);
 
@@ -761,8 +887,8 @@ export default function WhiteboardCanvas({
 
     const quickCreateAt = (type, worldPt, extra = {}) => {
         if (!canEdit) return;
-        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : 220;
-        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : 170;
+        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : type === 'portal' ? 260 : type === 'comment' ? 40 : 220;
+        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : type === 'portal' ? 148 : type === 'comment' ? 40 : 170;
         const stampPreset = type === 'stamp' ? STAMP_PRESETS.find((s) => s.id === (extra.stampKind || selectedStampKind)) : null;
         const el = makeDefaultElement(type, {
             x: Math.round(worldPt.x - w / 2),
@@ -774,17 +900,104 @@ export default function WhiteboardCanvas({
             stampKind: stampPreset?.id,
             label: stampPreset?.label,
             color: stampPreset?.color,
-            zIndex: type === 'frame' ? 1 : Date.now(),
+            zIndex: type === 'frame' ? 1 : type === 'comment' ? 600 : Date.now(),
             ...extra,
         });
         if (!el) return;
         addElement(el);
         setTool('select');
-        if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(type)) {
+        if (type === 'comment') {
+            setOpenCommentId(el.id);
+            setSelectedIds([el.id]);
+            setEditingId(null);
+        } else if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(type)) {
             setEditingId(el.id);
         } else {
             setEditingId(null);
         }
+    };
+
+    const toggleWorkshopLock = () => {
+        if (!isOwner || !ydocRef.current) return;
+        const nextLock = {
+            locked: !workshopLock?.locked,
+            by: userEmail,
+            allowVotes: true,
+        };
+        setWorkshopLock(nextLock);
+        const yMeta = ydocRef.current.getMap('meta');
+        ydocRef.current.transact(() => {
+            yMeta.set('workshopLock', nextLock);
+        }, 'local');
+    };
+
+    const handleCreateSnapshot = (e) => {
+        e?.preventDefault();
+        if (!canEdit || !ydocRef.current) return;
+        const entry = createBoardSnapshotEntry({
+            name: snapshotNameDraft,
+            elements,
+            bgStyle,
+            authorEmail: userEmail,
+        });
+        const scoped = { ...entry, portalId: activePortalId || null };
+        const nextList = [scoped, ...snapshots].slice(0, 20);
+        setSnapshots(nextList);
+        setSnapshotNameDraft('');
+        const yMeta = ydocRef.current.getMap('meta');
+        ydocRef.current.transact(() => {
+            yMeta.set('snapshots', nextList);
+        }, 'local');
+        setTemplateNotice(`Point de contrôle « ${scoped.name} » enregistré`);
+    };
+
+    const handleRestoreSnapshot = (snap) => {
+        if (!canEdit || !ydocRef.current || !snap) return;
+        const targetPortalId = snap.portalId || null;
+        if (targetPortalId !== (activePortalId || null)) {
+            if (!targetPortalId) setPortalStack([]);
+            else setPortalStack([{ portalId: targetPortalId, title: snap.name || 'Sous-toile' }]);
+        }
+        const { elementsKey, metaKey } = getPortalYMapNames(targetPortalId);
+        const ydoc = ydocRef.current;
+        const yEls = ydoc.getMap(elementsKey);
+        const yLevelMeta = ydoc.getMap(metaKey);
+        ydoc.transact(() => {
+            Array.from(yEls.keys()).forEach((k) => yEls.delete(k));
+            (snap.elements || []).forEach((item) => {
+                if (item && item.id) yEls.set(String(item.id), JSON.parse(JSON.stringify(item)));
+            });
+            if (snap.bgStyle) yLevelMeta.set('bgStyle', snap.bgStyle);
+        }, 'local');
+        setConfirmRestoreId(null);
+        setShowHistoryMenu(false);
+        setTemplateNotice(`Version « ${snap.name} » restaurée (Ctrl+Z pour annuler)`);
+    };
+
+    const handleDeleteSnapshot = (snapId) => {
+        if (!canEdit || !ydocRef.current) return;
+        const nextList = snapshots.filter((s) => s.id !== snapId);
+        setSnapshots(nextList);
+        const yMeta = ydocRef.current.getMap('meta');
+        ydocRef.current.transact(() => {
+            yMeta.set('snapshots', nextList);
+        }, 'local');
+    };
+
+    const enterPortal = (portalEl) => {
+        if (!portalEl?.portalId) return;
+        setSplitPortal((cur) => (cur?.portalId === portalEl.portalId ? null : cur));
+        setPortalStack((prev) => {
+            if (prev.some((p) => p.portalId === portalEl.portalId)) return prev;
+            return [...prev, { portalId: portalEl.portalId, title: portalEl.title || 'Sous-toile' }];
+        });
+    };
+
+    const mutatePortalElement = (portalId, fn) => {
+        if (!canEdit || !ydocRef.current || !portalId) return;
+        const { elementsKey } = getPortalYMapNames(portalId);
+        const yEls = ydocRef.current.getMap(elementsKey);
+        ydocRef.current.transact(() => fn(yEls), 'local');
     };
 
     const updateVoteSession = (nextVoteMeta) => {
@@ -809,8 +1022,10 @@ export default function WhiteboardCanvas({
     };
 
     const adjustVoteOnElement = useCallback((id, delta = 1) => {
-        if (!canEdit || !userEmail) return;
-        transactElements((yElements) => {
+        if (!canVote || !userEmail || !ydocRef.current) return;
+        const { elementsKey } = getPortalYMapNames(activePortalIdRef.current);
+        const yElements = ydocRef.current.getMap(elementsKey);
+        ydocRef.current.transact(() => {
             const cur = yElements.get(String(id));
             if (!cur || !['sticky', 'card', 'mindmap_node'].includes(cur.type)) return;
 
@@ -849,7 +1064,6 @@ export default function WhiteboardCanvas({
                     else nextCounts[userEmail] = curMine - 1;
                 }
             } else {
-                // Mode libre sans session : 1 clic ajoute/retire son vote (comme avant)
                 if (delta < 0 || curMine > 0) {
                     delete nextCounts[userEmail];
                 } else {
@@ -862,13 +1076,14 @@ export default function WhiteboardCanvas({
                 for (let i = 0; i < n; i++) flatVotes.push(em);
             }
             yElements.set(String(id), { ...cur, voteCounts: nextCounts, votes: flatVotes });
-        });
-    }, [canEdit, userEmail, voteSession, transactElements]);
+        }, 'local');
+    }, [canVote, userEmail, voteSession]);
 
     const changeBgStyle = (nextBg) => {
         if (!canEdit || !ydocRef.current) return;
         setBgStyle(nextBg);
-        const yMeta = ydocRef.current.getMap('meta');
+        const { metaKey } = getPortalYMapNames(activePortalIdRef.current);
+        const yMeta = ydocRef.current.getMap(metaKey);
         ydocRef.current.transact(() => {
             yMeta.set('bgStyle', nextBg);
         }, 'local');
@@ -885,14 +1100,15 @@ export default function WhiteboardCanvas({
         }
     };
 
-    // --- EXPORTS (SVG, PNG, JSON) ---
+    // --- EXPORTS (SVG, PNG, PDF MULTIPAGE, JSON) ---
     const handleExportJson = () => {
         setShowExportMenu(false);
+        const fullSnapshot = ydocRef.current ? exportBoardSnapshotFromYDoc(ydocRef.current) : null;
         const payload = {
             title: board?.title || 'Tableau Blanc',
-            bg_style: bgStyle,
+            bg_style: fullSnapshot?.bg_style || bgStyle,
             exported_at: new Date().toISOString(),
-            data: { version: 1, bgStyle, elements },
+            data: fullSnapshot?.data || { version: 1, bgStyle, elements },
         };
         const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -916,39 +1132,92 @@ export default function WhiteboardCanvas({
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
-    const handleExportPng = () => {
-        setShowExportMenu(false);
-        const isDark = document.documentElement.classList.contains('dark');
-        const svgStr = buildWhiteboardExportSvg(elements, isDark);
-        const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
-        const svgUrl = URL.createObjectURL(svgBlob);
-        const img = new Image();
-        img.onload = () => {
-            const scale = 2;
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(320, img.width * scale);
-            canvas.height = Math.max(240, img.height * scale);
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
+    const svgToRasterDataUrl = (svgStr, { mime = 'image/png', isDark = false, quality = 0.92 } = {}) => {
+        return new Promise((resolve, reject) => {
+            const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+            const svgUrl = URL.createObjectURL(svgBlob);
+            const img = new Image();
+            img.onload = () => {
+                const maxScale = Math.min(2, 1800 / Math.max(1, img.width), 1800 / Math.max(1, img.height));
+                const scale = Math.max(1, maxScale);
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(320, Math.round(img.width * scale));
+                canvas.height = Math.max(240, Math.round(img.height * scale));
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    URL.revokeObjectURL(svgUrl);
+                    reject(new Error('Canvas context unavailable'));
+                    return;
+                }
+                ctx.fillStyle = isDark ? '#09090b' : '#f4f4f5';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
                 ctx.scale(scale, scale);
                 ctx.drawImage(img, 0, 0);
-                canvas.toBlob((pngBlob) => {
-                    if (!pngBlob) return;
-                    const pngUrl = URL.createObjectURL(pngBlob);
-                    const a = document.createElement('a');
-                    a.href = pngUrl;
-                    a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}.png`;
-                    a.click();
-                    setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
-                }, 'image/png');
-            }
-            URL.revokeObjectURL(svgUrl);
-        };
-        img.onerror = () => {
-            URL.revokeObjectURL(svgUrl);
+                URL.revokeObjectURL(svgUrl);
+                resolve({
+                    dataUrl: canvas.toDataURL(mime, quality),
+                    widthPx: canvas.width,
+                    heightPx: canvas.height,
+                });
+            };
+            img.onerror = (err) => {
+                URL.revokeObjectURL(svgUrl);
+                reject(err);
+            };
+            img.src = svgUrl;
+        });
+    };
+
+    const handleExportPng = async (targetRect = null, customFileName = null) => {
+        setShowExportMenu(false);
+        const isDark = document.documentElement.classList.contains('dark');
+        const svgStr = buildWhiteboardExportSvg(elements, isDark, targetRect);
+        try {
+            const { dataUrl } = await svgToRasterDataUrl(svgStr, { mime: 'image/png', isDark });
+            const a = document.createElement('a');
+            a.href = dataUrl;
+            const suffix = customFileName ? `_${customFileName.replace(/[^a-z0-9_-]/gi, '_')}` : '';
+            a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}${suffix}.png`;
+            a.click();
+        } catch {
             handleExportSvg();
-        };
-        img.src = svgUrl;
+        }
+    };
+
+    const handleExportPdfSlides = async () => {
+        if (isExportingPdf) return;
+        setShowExportMenu(false);
+        setIsExportingPdf(true);
+        try {
+            const isDark = document.documentElement.classList.contains('dark');
+            const targets = presentationFrames.length > 0 ? presentationFrames : [null];
+            const pages = [];
+            for (const fr of targets) {
+                const svgStr = buildWhiteboardExportSvg(elements, isDark, fr);
+                const rendered = await svgToRasterDataUrl(svgStr, { mime: 'image/jpeg', isDark, quality: 0.92 });
+                pages.push({
+                    jpegDataUrl: rendered.dataUrl,
+                    widthPx: rendered.widthPx,
+                    heightPx: rendered.heightPx,
+                });
+            }
+            const pdfBytes = buildPdfFromJpegPages(pages);
+            if (pdfBytes.length > 0) {
+                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}_slides.pdf`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1500);
+                setTemplateNotice(`PDF exporté (${pages.length} page${pages.length > 1 ? 's' : ''})`);
+            }
+        } catch (err) {
+            console.error('Erreur export PDF:', err);
+            setTemplateNotice('Impossible de générer le PDF');
+        } finally {
+            setIsExportingPdf(false);
+        }
     };
 
     // --- RACCOURCIS CLAVIER & PASTE ---
@@ -1190,7 +1459,7 @@ export default function WhiteboardCanvas({
         let bestDist = 28 / Math.max(0.25, viewport.zoom);
         const anchors = ['top', 'right', 'bottom', 'left'];
         for (const el of elements) {
-            if (!el || el.type === 'connector' || el.type === 'frame' || el.type === 'path' || el.id === excludeId) continue;
+            if (!el || el.type === 'connector' || el.type === 'frame' || el.type === 'path' || el.type === 'comment' || el.id === excludeId) continue;
             for (const anchor of anchors) {
                 const pt = getElementAnchorPoint(el, anchor);
                 if (!pt) continue;
@@ -1254,6 +1523,9 @@ export default function WhiteboardCanvas({
         setShowExportMenu(false);
         setShowTimerMenu(false);
         setShowFramesMenu(false);
+        setShowVotesMenu(false);
+        setShowHistoryMenu(false);
+        setOpenCommentId(null);
 
         if (e.button === 1 || e.button === 2 || spacePressed || tool === 'hand' || !canEdit) {
             e.preventDefault();
@@ -1781,6 +2053,24 @@ export default function WhiteboardCanvas({
                     color: preset.color,
                     zIndex: Date.now(),
                 });
+            } else if (inter.tool === 'comment') {
+                newEl = makeDefaultElement('comment', {
+                    x: inter.startX - 20,
+                    y: inter.startY - 20,
+                    authorEmail: userEmail,
+                    zIndex: 600,
+                });
+            } else if (inter.tool === 'portal') {
+                const w = isClickDrop ? 260 : Math.max(200, draggedW);
+                const h = isClickDrop ? 148 : Math.max(120, draggedH);
+                newEl = makeDefaultElement('portal', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Sous-toile',
+                    zIndex: Date.now(),
+                });
             } else if (inter.tool === 'card') {
                 const w = isClickDrop ? 310 : Math.max(230, draggedW);
                 const h = isClickDrop ? 200 : Math.max(150, draggedH);
@@ -1835,7 +2125,11 @@ export default function WhiteboardCanvas({
             if (newEl) {
                 addElement(newEl);
                 setTool('select');
-                if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(newEl.type)) {
+                if (newEl.type === 'comment') {
+                    setOpenCommentId(newEl.id);
+                    setSelectedIds([newEl.id]);
+                    setEditingId(null);
+                } else if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(newEl.type)) {
                     setEditingId(newEl.id);
                 } else {
                     setEditingId(null);
@@ -1919,11 +2213,19 @@ export default function WhiteboardCanvas({
         }),
         [elements, mindmapVisibility]
     );
+    const hasResolvedComments = useMemo(
+        () => elements.some((e) => e.type === 'comment' && e.resolved),
+        [elements]
+    );
     const boxElements = useMemo(
         () => elements
-            .filter((e) => e.type !== 'connector' && !mindmapVisibility.hiddenIds.has(e.id))
+            .filter((e) => {
+                if (e.type === 'connector' || mindmapVisibility.hiddenIds.has(e.id)) return false;
+                if (hideResolvedComments && e.type === 'comment' && e.resolved) return false;
+                return true;
+            })
             .sort((a, b) => (Number(a.zIndex) || 10) - (Number(b.zIndex) || 10)),
-        [elements, mindmapVisibility]
+        [elements, mindmapVisibility, hideResolvedComments]
     );
 
     const handleAlign = (mode) => {
@@ -2034,14 +2336,44 @@ export default function WhiteboardCanvas({
                         BETA
                     </span>
 
-                    {!canEdit && (
+                    {portalStack.length > 0 && (
+                        <div className="flex items-center gap-1 pl-2 ml-1 border-l border-zinc-200 dark:border-zinc-800 text-[11px] font-mono max-w-[260px] overflow-x-auto">
+                            <button
+                                type="button"
+                                onClick={() => setPortalStack([])}
+                                className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white font-bold shrink-0"
+                            >
+                                Racine
+                            </button>
+                            {portalStack.map((item, idx) => {
+                                const isLast = idx === portalStack.length - 1;
+                                return (
+                                    <span key={item.portalId} className="flex items-center gap-1 shrink-0">
+                                        <span className="text-zinc-400">/</span>
+                                        <button
+                                            type="button"
+                                            disabled={isLast}
+                                            onClick={() => setPortalStack((prev) => prev.slice(0, idx + 1))}
+                                            className={`truncate max-w-[110px] ${
+                                                isLast ? 'font-bold text-zinc-900 dark:text-white' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                            }`}
+                                        >
+                                            {item.title || 'Sous-toile'}
+                                        </button>
+                                    </span>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    {!roleCanEdit && (
                         <div className="hidden lg:flex items-center pl-2 ml-1 border-l border-zinc-200 dark:border-zinc-800 text-[10px] font-mono text-zinc-500">
                             <span>LECTURE SEULE</span>
                         </div>
                     )}
                 </div>
 
-                {/* Centre / Droite : Zones + Présentation + Votes + Chrono + Export + Collaborateurs + Partage */}
+                {/* Centre / Droite : Zones + Présentation + Votes + Versions + Atelier + Chrono + Export + Collaborateurs + Partage */}
                 <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
                     {frames.length > 0 && (
                         <div className="relative flex items-center gap-1.5">
@@ -2052,6 +2384,7 @@ export default function WhiteboardCanvas({
                                     setShowExportMenu(false);
                                     setShowTimerMenu(false);
                                     setShowVotesMenu(false);
+                                    setShowHistoryMenu(false);
                                 }}
                                 className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
                             >
@@ -2096,6 +2429,7 @@ export default function WhiteboardCanvas({
                                 setShowExportMenu(false);
                                 setShowFramesMenu(false);
                                 setShowTimerMenu(false);
+                                setShowHistoryMenu(false);
                             }}
                             className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
                                 voteSession?.active
@@ -2302,7 +2636,149 @@ export default function WhiteboardCanvas({
                         )}
                     </div>
 
-                    {/* EXPORT SVG / PNG / JSON */}
+                    {hasResolvedComments && (
+                        <button
+                            type="button"
+                            onClick={() => setHideResolvedComments((v) => !v)}
+                            className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
+                                hideResolvedComments
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                    : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+                            }`}
+                            title="Masquer ou afficher les fils de commentaires résolus"
+                        >
+                            <MessageSquare size={13} /> {hideResolvedComments ? 'Résolus masqués' : 'Commentaires'}
+                        </button>
+                    )}
+
+                    {/* HISTORIQUE DES VERSIONS / SNAPSHOTS */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowHistoryMenu((v) => !v);
+                                setShowExportMenu(false);
+                                setShowFramesMenu(false);
+                                setShowTimerMenu(false);
+                                setShowVotesMenu(false);
+                                setConfirmRestoreId(null);
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
+                            title="Points de contrôle & historique des versions"
+                        >
+                            <History size={13} />
+                            <span>Versions{snapshots.length > 0 ? ` (${snapshots.length})` : ''}</span>
+                        </button>
+                        {showHistoryMenu && (
+                            <div className="absolute right-0 mt-1.5 w-72 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 z-50 space-y-2.5 text-xs font-mono">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                                        Points de contrôle
+                                    </span>
+                                    <span className="text-[10px] text-zinc-400">{elements.length} élém. actuels</span>
+                                </div>
+
+                                {canEdit && (
+                                    <form onSubmit={handleCreateSnapshot} className="flex items-center gap-1.5">
+                                        <input
+                                            type="text"
+                                            value={snapshotNameDraft}
+                                            onChange={(e) => setSnapshotNameDraft(e.target.value)}
+                                            placeholder="Nom du point (ex: Avant tri)..."
+                                            className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-900 dark:text-white outline-none"
+                                        />
+                                        <button
+                                            type="submit"
+                                            className="px-2 py-1 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-[10px] font-bold shrink-0"
+                                        >
+                                            Figer
+                                        </button>
+                                    </form>
+                                )}
+
+                                <div className="max-h-56 overflow-y-auto custom-scrollbar space-y-1.5">
+                                    {snapshots.length === 0 ? (
+                                        <p className="text-[11px] text-zinc-400 italic py-2 text-center">
+                                            Aucun point enregistré.
+                                        </p>
+                                    ) : (
+                                        snapshots.map((snap) => {
+                                            const diff = computeSnapshotDiff(snap.elements, elements);
+                                            const isConfirm = confirmRestoreId === snap.id;
+                                            return (
+                                                <div
+                                                    key={snap.id}
+                                                    className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/70 space-y-1"
+                                                >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="font-bold text-[11px] text-zinc-900 dark:text-white truncate">
+                                                            {snap.name}
+                                                        </span>
+                                                        <span className="text-[9px] text-zinc-400 shrink-0">
+                                                            {new Date(snap.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+                                                        <span>
+                                                            {snap.count} élém. · +{diff.addedSinceSnap}/-{diff.removedSinceSnap}
+                                                        </span>
+                                                        {canEdit && (
+                                                            <div className="flex items-center gap-1">
+                                                                {isConfirm ? (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleRestoreSnapshot(snap)}
+                                                                        className="px-2 py-0.5 rounded bg-blue-600 text-white font-bold text-[10px]"
+                                                                    >
+                                                                        Confirmer ?
+                                                                    </button>
+                                                                ) : (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setConfirmRestoreId(snap.id)}
+                                                                        className="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                                                                    >
+                                                                        Restaurer
+                                                                    </button>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleDeleteSnapshot(snap.id)}
+                                                                    className="p-0.5 rounded text-zinc-400 hover:text-rose-500"
+                                                                    title="Supprimer ce point"
+                                                                >
+                                                                    <Trash2 size={11} />
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* MODE ATELIER VERROUILLÉ (PROPRIÉTAIRE UNIQUEMENT) */}
+                    {isOwner && (
+                        <button
+                            type="button"
+                            onClick={toggleWorkshopLock}
+                            className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
+                                workshopLock?.locked
+                                    ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                    : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
+                            }`}
+                            title={workshopLock?.locked ? 'Déverrouiller la toile pour les invités' : 'Figer la toile pour les invités (curseurs et votes restent actifs)'}
+                        >
+                            {workshopLock?.locked ? <Lock size={13} /> : <Unlock size={13} />}
+                            <span className="hidden xl:inline">{workshopLock?.locked ? 'Atelier verrouillé' : 'Verrouiller'}</span>
+                        </button>
+                    )}
+
+                    {/* EXPORT SVG / PNG / PDF / JSON */}
                     <div className="relative">
                         <button
                             type="button"
@@ -2311,6 +2787,7 @@ export default function WhiteboardCanvas({
                                 setShowTimerMenu(false);
                                 setShowFramesMenu(false);
                                 setShowVotesMenu(false);
+                                setShowHistoryMenu(false);
                             }}
                             className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 shadow-lg hover:border-zinc-400 dark:hover:border-zinc-600"
                             title="Exporter ce tableau"
@@ -2318,12 +2795,25 @@ export default function WhiteboardCanvas({
                             <Download size={13} /> Exporter
                         </button>
                         {showExportMenu && (
-                            <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5 text-xs font-mono">
-                                <button type="button" onClick={handleExportPng} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                            <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-1.5 z-50 space-y-0.5 text-xs font-mono">
+                                <button type="button" onClick={() => handleExportPng()} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                                     Image PNG (2x)
                                 </button>
                                 <button type="button" onClick={handleExportSvg} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                                     Vectoriel SVG
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isExportingPdf}
+                                    onClick={handleExportPdfSlides}
+                                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1.5 disabled:opacity-40"
+                                >
+                                    <FileDown size={13} />
+                                    {isExportingPdf
+                                        ? 'Génération PDF...'
+                                        : presentationFrames.length > 0
+                                            ? `PDF Slides (${presentationFrames.length} p.)`
+                                            : 'Export PDF'}
                                 </button>
                                 <button type="button" onClick={handleExportJson} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                                     Sauvegarde JSON
@@ -2335,10 +2825,12 @@ export default function WhiteboardCanvas({
                                             type="button"
                                             onClick={() => {
                                                 setShowExportMenu(false);
+                                                const snap = ydocRef.current ? exportBoardSnapshotFromYDoc(ydocRef.current) : null;
                                                 onSaveAsTemplate({
                                                     name: board?.title || 'Modèle perso',
-                                                    elements,
-                                                    bgStyle,
+                                                    elements: snap?.data?.elements || elements,
+                                                    bgStyle: snap?.bg_style || bgStyle,
+                                                    portals: snap?.data?.portals || null,
                                                 });
                                                 setTemplateNotice(`Modèle « ${board?.title || 'Modèle perso'} » enregistré`);
                                             }}
@@ -2387,12 +2879,16 @@ export default function WhiteboardCanvas({
                 </div>
             </div>
 
-            {(followClientId || !canEdit) && (
+            {(followClientId || !canEdit || (workshopLock?.locked && isOwner)) && (
                 <div className="absolute top-[68px] left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-zinc-900/95 dark:bg-white/95 text-white dark:text-black text-[11px] font-mono font-bold shadow-xl flex items-center gap-2">
-                    <Eye size={12} />
+                    {isWorkshopLockedForMe || workshopLock?.locked ? <Lock size={12} /> : <Eye size={12} />}
                     {followClientId
                         ? 'Mode suivi actif · cliquez ou déplacez la toile pour arrêter'
-                        : 'Accès Lecteur seul · vous pouvez naviguer et consulter les modifications en direct'}
+                        : isWorkshopLockedForMe
+                            ? 'Atelier verrouillé par l’hôte · curseurs et votes actifs'
+                            : workshopLock?.locked && isOwner
+                                ? 'Atelier verrouillé pour les invités · vous gardez le contrôle'
+                                : 'Accès Lecteur seul · vous pouvez naviguer et consulter les modifications en direct'}
                 </div>
             )}
 
@@ -2545,6 +3041,38 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
+                    {primarySelected?.type === 'frame' && (
+                        <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
+                            <button
+                                type="button"
+                                onClick={() => handleExportPng(primarySelected, primarySelected.title || 'zone')}
+                                className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold flex items-center gap-1"
+                                title="Exporter uniquement le contenu de cette zone en PNG"
+                            >
+                                <Download size={11} /> PNG Zone
+                            </button>
+                        </div>
+                    )}
+
+                    {primarySelected?.type === 'portal' && (
+                        <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
+                            <button
+                                type="button"
+                                onClick={() => setSplitPortal(primarySelected)}
+                                className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold"
+                            >
+                                Vue Split
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => enterPortal(primarySelected)}
+                                className="px-2 py-0.5 rounded bg-zinc-900 dark:bg-white text-white dark:text-black font-bold"
+                            >
+                                Entrer
+                            </button>
+                        </div>
+                    )}
+
                     {primarySelected?.type === 'connector' && (
                         <div className="flex items-center gap-1.5 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
                             {[
@@ -2658,7 +3186,7 @@ export default function WhiteboardCanvas({
                     className="absolute top-0 left-0 w-0 h-0 overflow-visible"
                 >
                     {boxElements.map((el) => {
-                        const remoteEditor = remotePeers.find((p) => p.editingId === el.id) || null;
+                        const remoteEditor = remotePeers.find((p) => p.editingId === el.id && (p.portalId || null) === (activePortalId || null)) || null;
                         const isSelected = selectedIds.includes(el.id);
                         const hasKids = el.type === 'mindmap_node' && (mindmapVisibility.childrenByParent.get(el.id)?.length || 0) > 0;
                         const collapsedCount = el.type === 'mindmap_node' ? (mindmapVisibility.collapsedCounts.get(el.id) || 0) : 0;
@@ -2669,7 +3197,8 @@ export default function WhiteboardCanvas({
                                 isSelected={isSelected}
                                 isEditing={editingId === el.id}
                                 canEdit={canEdit}
-                                showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && isSelected)}
+                                canVote={canVote}
+                                showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && el.type !== 'comment' && isSelected)}
                                 highlightedAnchor={hoverAnchorHint?.elementId === el.id ? hoverAnchorHint.anchor : null}
                                 currentUserEmail={userEmail}
                                 remoteEditor={remoteEditor}
@@ -2690,6 +3219,13 @@ export default function WhiteboardCanvas({
                                 onAdjustVote={adjustVoteOnElement}
                                 voteSession={voteSession}
                                 voteRank={(!voteSession?.active || !voteSession?.secret || voteSession?.revealed) ? voteRankMap[String(el.id)] : null}
+                                isCommentOpen={openCommentId === el.id}
+                                onToggleCommentOpen={(cid) => setOpenCommentId((cur) => (cur === cid ? null : cid))}
+                                onCloseComment={() => setOpenCommentId(null)}
+                                portalItemCount={el.type === 'portal' ? (portalCounts[el.portalId] || 0) : 0}
+                                portalActivePeers={el.type === 'portal' ? remotePeers.filter((p) => p.portalId === el.portalId) : []}
+                                onOpenPortal={enterPortal}
+                                onSplitPortal={(portalEl) => setSplitPortal(portalEl)}
                                 onAddMindmapChild={handleAddMindmapChild}
                                 onToggleMindmapCollapse={handleToggleMindmapCollapse}
                             />
@@ -2915,7 +3451,7 @@ export default function WhiteboardCanvas({
                     )}
 
                     {remotePeers.map((peer) => {
-                        if (!peer.cursor) return null;
+                        if (!peer.cursor || (peer.portalId || null) !== (activePortalId || null)) return null;
                         return (
                             <div
                                 key={peer.clientId}
@@ -3061,6 +3597,12 @@ export default function WhiteboardCanvas({
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('stamp', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Stamp size={13} /> Tampon rapide
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('comment', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <MessageSquare size={13} /> Commentaire
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('portal', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Box size={13} /> Portail Sous-toile
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('mindmap_node', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Network size={13} /> Nœud Mindmap
@@ -3331,19 +3873,36 @@ export default function WhiteboardCanvas({
                 </button>
             </div>
 
-            {presentingIndex === null && (
+            {presentingIndex === null && !splitPortal && (
                 <WhiteboardMinimap
                     elements={elements}
                     elementsById={elementsById}
                     viewport={viewport}
                     canvasSize={canvasSize}
-                    remoteCursors={remotePeers.filter((p) => p.cursor).map((p) => ({
+                    remoteCursors={remotePeers.filter((p) => p.cursor && (p.portalId || null) === (activePortalId || null)).map((p) => ({
                         clientId: p.clientId,
                         x: p.cursor.x,
                         y: p.cursor.y,
                         color: p.color,
                     }))}
                     onJumpToWorld={jumpToWorldCenter}
+                />
+            )}
+
+            {splitPortal && (
+                <WhiteboardSplitPanel
+                    portal={splitPortal}
+                    elements={splitElements}
+                    canEdit={canEdit}
+                    userEmail={userEmail}
+                    onAddPortalElement={(pid, item) => mutatePortalElement(pid, (yEls) => yEls.set(String(item.id), item))}
+                    onUpdatePortalElement={(pid, itemId, patch) => mutatePortalElement(pid, (yEls) => {
+                        const cur = yEls.get(String(itemId));
+                        if (cur) yEls.set(String(itemId), { ...cur, ...patch });
+                    })}
+                    onDeletePortalElement={(pid, itemId) => mutatePortalElement(pid, (yEls) => yEls.delete(String(itemId)))}
+                    onEnterFullPortal={enterPortal}
+                    onClose={() => setSplitPortal(null)}
                 />
             )}
 
