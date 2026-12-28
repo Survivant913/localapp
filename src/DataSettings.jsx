@@ -21,6 +21,7 @@ import {
   normalizeSessionSecuritySettings,
   syncSessionStoragePreference,
 } from './utils/sessionSecurity';
+import { SIDEBAR_MODES, normalizeSidebarMode } from './utils/sidebarConfig';
 
 export default function DataSettings({ data, loadExternalData, toggleTheme, darkMode }) {
     // --- ETATS LOCAUX ---
@@ -44,6 +45,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     
     const [showDashboard, setShowDashboard] = useState(data.settings?.showDashboard ?? true);
     const [showHome, setShowHome] = useState(data.settings?.showHome ?? true);
+    const [sidebarMode, setSidebarMode] = useState(() => normalizeSidebarMode(data.settings));
     const [showWorkspace, setShowWorkspace] = useState(data.settings?.showWorkspace ?? true);
     const [showWhiteboard, setShowWhiteboard] = useState(data.settings?.showWhiteboard ?? true);
     const [showChat, setShowChat] = useState(data.settings?.showChat ?? true);
@@ -101,6 +103,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             
             setShowDashboard(data.settings.showDashboard ?? true);
             setShowHome(data.settings.showHome ?? true);
+            setSidebarMode(normalizeSidebarMode(data.settings));
             setShowWorkspace(data.settings.showWorkspace ?? true);
             setShowWhiteboard(data.settings.showWhiteboard ?? true);
             setShowChat(data.settings.showChat ?? true);
@@ -191,6 +194,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             showHabits,
             showDashboard,
             showHome,
+            sidebar_mode: sidebarMode,
             showWorkspace,
             showWhiteboard,
             showChat,
@@ -418,6 +422,72 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                     <div>
                         <label className="text-xs font-bold text-zinc-500 block mb-2">Nom de l'application (Barre latérale)</label>
                         <input type="text" value={appName} onChange={(e) => setAppName(e.target.value)} className="w-full max-w-md px-4 py-2 bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 rounded-lg outline-none dark:text-white text-sm" />
+                    </div>
+
+                    <hr className="border-slate-100 dark:border-zinc-800 my-6"/>
+
+                    {/* Style d'affichage de la Barre Latérale */}
+                    <div>
+                        <div className="mb-3">
+                            <h4 className="font-bold text-slate-700 dark:text-slate-200">Affichage de la Barre Latérale</h4>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Choisissez comment se comporte le menu latéral lorsqu’il est replié.</p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
+                            {SIDEBAR_MODES.map((m) => {
+                                const active = sidebarMode === m.id;
+                                return (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => setSidebarMode(m.id)}
+                                        className={`text-left p-3.5 rounded-xl border transition-all flex flex-col gap-2.5 ${
+                                            active
+                                                ? 'border-zinc-900 dark:border-white bg-zinc-900/[0.04] dark:bg-white/[0.06] ring-1 ring-zinc-900/20 dark:ring-white/25'
+                                                : 'border-zinc-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-[#09090b]/70 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                        }`}
+                                    >
+                                        {/* Aperçu visuel miniature */}
+                                        <div className="h-12 w-full rounded-lg bg-zinc-200/75 dark:bg-[#141416] border border-zinc-300/70 dark:border-zinc-800 relative overflow-hidden flex items-center">
+                                            {m.id === 'compact' && (
+                                                <>
+                                                    <div className="h-full w-3.5 bg-zinc-900 dark:bg-zinc-950 border-r border-zinc-700/60 flex flex-col items-center justify-center gap-1">
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-white/80" />
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-white/40" />
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-white/40" />
+                                                    </div>
+                                                    <div className="flex-1 h-full p-2 flex flex-col justify-center gap-1">
+                                                        <span className="h-1.5 w-10 rounded bg-zinc-400/40" />
+                                                        <span className="h-1.5 w-14 rounded bg-zinc-400/25" />
+                                                    </div>
+                                                </>
+                                            )}
+                                            {m.id === 'floating' && (
+                                                <div className="w-full h-full p-2 flex items-start gap-2">
+                                                    <div className="w-3.5 h-3.5 rounded bg-zinc-900 dark:bg-white shrink-0" />
+                                                    <div className="flex-1 pt-0.5 space-y-1">
+                                                        <span className="block h-1.5 w-12 rounded bg-zinc-400/40" />
+                                                        <span className="block h-1.5 w-16 rounded bg-zinc-400/25" />
+                                                    </div>
+                                                </div>
+                                            )}
+                                            {m.id === 'edge' && (
+                                                <div className="w-full h-full flex items-center">
+                                                    <div className="w-1.5 h-6 rounded-r bg-zinc-900 dark:bg-white shrink-0" />
+                                                    <div className="flex-1 px-3 space-y-1">
+                                                        <span className="block h-1.5 w-14 rounded bg-zinc-400/40" />
+                                                        <span className="block h-1.5 w-20 rounded bg-zinc-400/25" />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div>
+                                            <div className="text-xs font-bold text-zinc-900 dark:text-white">{m.label}</div>
+                                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">{m.desc}</div>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
 
                     <hr className="border-slate-100 dark:border-zinc-800 my-6"/>
