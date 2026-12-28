@@ -252,20 +252,25 @@ export default function HabitTracker({ data, updateData }) {
     const deleteCategory = async (id) => {
         if (!window.confirm("⚠️ ATTENTION : Supprimer cette catégorie effacera DÉFINITIVEMENT toutes les habitudes et l'historique associés. Continuer ?")) return;
 
-        // Suppression locale
+        // Suppression DB (Logs d'abord, puis habitudes, puis catégorie)
+        const habitsToDelete = habits.filter(h => h.category_id === id).map(h => h.id);
+        if (habitsToDelete.length > 0) {
+            const { error: logsErr } = await supabase.from('habit_logs').delete().in('habit_id', habitsToDelete);
+            if (logsErr) { alert(`Erreur suppression historique : ${logsErr.message}`); return; }
+            const { error: habsErr } = await supabase.from('habits').delete().eq('category_id', id);
+            if (habsErr) { alert(`Erreur suppression habitudes : ${habsErr.message}`); return; }
+        }
+        const { error: catErr } = await supabase.from('habit_categories').delete().eq('id', id);
+        if (catErr) { alert(`Erreur suppression catégorie : ${catErr.message}`); return; }
+
+        // Suppression locale une fois persistée
+        const deletedHabitSet = new Set(habitsToDelete.map(String));
         const nextCategories = categories.filter(c => c.id !== id);
         const nextHabits = habits.filter(h => h.category_id !== id);
         setCategories(nextCategories);
         setHabits(nextHabits);
+        setLogs(logs.filter(l => !deletedHabitSet.has(String(l.habit_id))));
         syncAppHabits(nextHabits);
-
-        // Suppression DB (Logs d'abord, puis habitudes, puis catégorie)
-        const habitsToDelete = habits.filter(h => h.category_id === id).map(h => h.id);
-        if (habitsToDelete.length > 0) {
-            await supabase.from('habit_logs').delete().in('habit_id', habitsToDelete);
-            await supabase.from('habits').delete().eq('category_id', id);
-        }
-        await supabase.from('habit_categories').delete().eq('id', id);
     };
 
     // --- LOGIQUE AMÉLIORÉE : AJOUT / MODIFICATION ---
@@ -322,26 +327,28 @@ export default function HabitTracker({ data, updateData }) {
     const deleteHabit = async (id) => {
         if (!window.confirm("Supprimer DÉFINITIVEMENT cette habitude et tout son historique ?")) return;
 
-        // Mise à jour de l'interface immédiatement
+        // Suppression en base de données
+        const { error: logsErr } = await supabase.from('habit_logs').delete().eq('habit_id', id);
+        if (logsErr) { alert(`Erreur suppression historique : ${logsErr.message}`); return; }
+        const { error: habErr } = await supabase.from('habits').delete().eq('id', id);
+        if (habErr) { alert(`Erreur suppression habitude : ${habErr.message}`); return; }
+
+        // Mise à jour de l'interface une fois supprimée en DB
         const nextHabits = habits.filter(h => h.id !== id);
         setHabits(nextHabits);
         syncAppHabits(nextHabits);
-        setLogs(logs.filter(l => l.habit_id !== id)); // On enlève aussi les logs de la mémoire locale
-
-        // Suppression en base de données
-        await supabase.from('habit_logs').delete().eq('habit_id', id);
-        await supabase.from('habits').delete().eq('id', id);
+        setLogs(logs.filter(l => l.habit_id !== id));
         if (editingHabit && editingHabit.id === id) setEditingHabit(null);
     };
 
     const resetHabitHistory = async (id) => {
         if (!window.confirm("Voulez-vous vraiment remettre l'historique de cette habitude à ZÉRO ? Cela effacera tous les jours cochés, mais l'habitude restera.")) return;
+        const { error } = await supabase.from('habit_logs').delete().eq('habit_id', id);
+        if (error) { alert(`Erreur réinitialisation historique : ${error.message}`); return; }
         setLogs(logs.filter(l => l.habit_id !== id));
         const nextHabits = habits.map(h => h.id === id ? { ...h, history: [] } : h);
         setHabits(nextHabits);
         syncAppHabits(nextHabits);
-        await supabase.from('habit_logs').delete().eq('habit_id', id);
-        await supabase.from('habits').update({ history: [] }).eq('id', id);
     };
 
     const stats = useMemo(() => {

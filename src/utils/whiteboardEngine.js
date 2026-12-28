@@ -299,8 +299,8 @@ export const makeDefaultElement = (type, partial = {}) => {
             type: 'mindmap_node',
             x: Number(partial.x ?? 0),
             y: Number(partial.y ?? 0),
-            width: Math.max(130, Number(partial.width ?? 196)),
-            height: Math.max(52, Number(partial.height ?? 68)),
+            width: Math.max(150, Number(partial.width ?? 224)),
+            height: Math.max(58, Number(partial.height ?? 78)),
             text: String(partial.text ?? (partial.parentId ? 'Nouvelle branche' : 'Idée centrale')),
             parentId: partial.parentId || null,
             isRoot: Boolean(partial.isRoot ?? !partial.parentId),
@@ -366,18 +366,21 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
-    if (type === 'code') {
+    if (type === 'card') {
+        const rawProgress = Number(partial.progress ?? 0);
+        const progress = Math.max(0, Math.min(100, Number.isFinite(rawProgress) ? rawProgress : 0));
         return {
             id,
-            type: 'code',
+            type: 'card',
             x: Number(partial.x ?? 0),
             y: Number(partial.y ?? 0),
-            width: Math.max(240, Number(partial.width ?? 360)),
-            height: Math.max(150, Number(partial.height ?? 220)),
-            title: String(partial.title ?? 'Snippet / Notes tech'),
-            language: String(partial.language ?? 'text'),
-            code: String(partial.code ?? ''),
-            color: partial.color || 'zinc',
+            width: Math.max(230, Number(partial.width ?? 310)),
+            height: Math.max(150, Number(partial.height ?? 200)),
+            title: String(partial.title ?? 'Carte Fiche'),
+            status: String(partial.status ?? 'Idée'),
+            progress,
+            description: String(partial.description ?? ''),
+            color: partial.color || 'blue',
             locked: Boolean(partial.locked),
             zIndex,
         };
@@ -585,8 +588,9 @@ export const extractSearchableWhiteboardText = (board) => {
         if (el.caption) parts.push(el.caption);
         if (el.note) parts.push(el.note);
         if (el.url) parts.push(el.url);
+        if (el.status) parts.push(el.status);
+        if (el.description) parts.push(el.description);
         if (el.code) parts.push(el.code);
-        if (el.language) parts.push(el.language);
         if (el.type === 'checklist' && Array.isArray(el.items)) {
             for (const it of el.items) {
                 if (it?.text) parts.push(it.text);
@@ -734,15 +738,15 @@ export const pathIntersectsPoint = (pathEl, worldPt, eraserRadius = 14) => {
 // --- MINDMAP SUR TOILE (PLACEMENT & REPLI DE BRANCHES) ---
 
 export const computeMindmapChildPlacement = (parentEl, direction = 'right', elements = []) => {
-    const childW = 188;
-    const childH = 64;
-    const gapX = 92;
-    const gapY = 74;
+    const childW = 208;
+    const childH = 70;
+    const gapX = 112;
+    const gapY = 86;
 
     const px = Number(parentEl?.x || 0);
     const py = Number(parentEl?.y || 0);
-    const pw = Number(parentEl?.width || 196);
-    const ph = Number(parentEl?.height || 68);
+    const pw = Number(parentEl?.width || 224);
+    const ph = Number(parentEl?.height || 78);
 
     let baseX = px + pw + gapX;
     let baseY = py + ph / 2 - childH / 2;
@@ -768,14 +772,14 @@ export const computeMindmapChildPlacement = (parentEl, direction = 'right', elem
 
     const others = (elements || []).filter((e) => e && e.id !== parentEl?.id && e.type !== 'connector' && e.type !== 'frame' && e.type !== 'path');
     const horizontalAxis = direction === 'right' || direction === 'left';
-    const stepOffsets = [0, 88, -88, 176, -176, 264, -264, 352, -352, 440, -440];
+    const stepOffsets = [0, 96, -96, 192, -192, 288, -288, 384, -384, 480, -480];
 
     for (const off of stepOffsets) {
         const cx = Math.round(horizontalAxis ? baseX : baseX + off);
         const cy = Math.round(horizontalAxis ? baseY + off : baseY);
-        const probe = { x: cx - 10, y: cy - 10, width: childW + 20, height: childH + 20 };
+        const probe = { x: cx - 14, y: cy - 14, width: childW + 28, height: childH + 28 };
         const collides = others.some((o) =>
-            rectsIntersect(probe, { x: Number(o.x || 0), y: Number(o.y || 0), width: Number(o.width || 160), height: Number(o.height || 68) })
+            rectsIntersect(probe, { x: Number(o.x || 0), y: Number(o.y || 0), width: Number(o.width || 208), height: Number(o.height || 70) })
         );
         if (!collides) {
             return { x: cx, y: cy, width: childW, height: childH, fromAnchor, toAnchor };
@@ -1105,7 +1109,9 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false) => {
             ? (el.items || []).slice(0, 5).map((i) => `${i.done ? '[x]' : '[ ]'} ${i.text}`).join(' | ')
             : (el.type === 'table'
                 ? `${(el.columns || []).length} col · ${(el.rows || []).length} lignes`
-                : (el.title && el.text ? el.text : (el.code || el.note || '')));
+                : (el.type === 'card'
+                    ? `${el.status || 'Idée'} · ${Number(el.progress || 0)}%${el.description ? ' — ' + el.description : ''}`
+                    : (el.title && el.text ? el.text : (el.description || el.code || el.note || ''))));
         chunks.push(`<text x="${x + 14}" y="${y + 28}" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkHex}">${escapeXml(String(header).slice(0, 48))}</text>`);
         if (body) {
             chunks.push(`<text x="${x + 14}" y="${y + 50}" font-family="sans-serif" font-size="11" fill="${c.swatch}">${escapeXml(String(body).slice(0, 62))}</text>`);

@@ -1,7 +1,7 @@
 import { Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import { getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
 import WhiteboardTableBlock from './WhiteboardTableBlock';
-import { WhiteboardChecklistBlock, WhiteboardCodeBlock } from './WhiteboardExtraBlocks';
+import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtraBlocks';
 
 const sanitizeHttpUrl = (raw) => {
     const str = String(raw || '').trim();
@@ -38,21 +38,23 @@ const TEXT_ALIGN_CLASSES = {
 };
 
 const HANDLES = [
-    { id: 'nw', cursor: 'nwse-resize', style: { top: -5, left: -5 } },
+    { id: 'nw', cursor: 'nwse-resize', style: { top: -6, left: -6 } },
     { id: 'n', cursor: 'ns-resize', style: { top: -5, left: '50%', transform: 'translateX(-50%)' } },
-    { id: 'ne', cursor: 'nesw-resize', style: { top: -5, right: -5 } },
+    { id: 'ne', cursor: 'nesw-resize', style: { top: -6, right: -6 } },
     { id: 'e', cursor: 'ew-resize', style: { top: '50%', right: -5, transform: 'translateY(-50%)' } },
-    { id: 'se', cursor: 'nwse-resize', style: { bottom: -5, right: -5 } },
+    { id: 'se', cursor: 'nwse-resize', style: { bottom: -6, right: -6 } },
     { id: 's', cursor: 'ns-resize', style: { bottom: -5, left: '50%', transform: 'translateX(-50%)' } },
-    { id: 'sw', cursor: 'nesw-resize', style: { bottom: -5, left: -5 } },
+    { id: 'sw', cursor: 'nesw-resize', style: { bottom: -6, left: -6 } },
     { id: 'w', cursor: 'ew-resize', style: { top: '50%', left: -5, transform: 'translateY(-50%)' } },
 ];
 
+const CORNER_HANDLES = HANDLES.filter((h) => h.id.length === 2);
+
 const ANCHORS = [
-    { id: 'top', style: { top: -14, left: '50%', transform: 'translateX(-50%)' } },
-    { id: 'right', style: { top: '50%', right: -14, transform: 'translateY(-50%)' } },
-    { id: 'bottom', style: { bottom: -14, left: '50%', transform: 'translateX(-50%)' } },
-    { id: 'left', style: { top: '50%', left: -14, transform: 'translateY(-50%)' } },
+    { id: 'top', style: { top: -20, left: '50%', transform: 'translateX(-50%)' } },
+    { id: 'right', style: { top: '50%', right: -20, transform: 'translateY(-50%)' } },
+    { id: 'bottom', style: { bottom: -20, left: '50%', transform: 'translateX(-50%)' } },
+    { id: 'left', style: { top: '50%', left: -20, transform: 'translateY(-50%)' } },
 ];
 
 export default function WhiteboardElementCard({
@@ -326,9 +328,9 @@ export default function WhiteboardElementCard({
             );
         }
 
-        if (el.type === 'code') {
+        if (el.type === 'card' || el.type === 'code') {
             return (
-                <WhiteboardCodeBlock
+                <WhiteboardCardBlock
                     el={el}
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
@@ -384,7 +386,7 @@ export default function WhiteboardElementCard({
                                 onToggleMindmapCollapse?.(el.id);
                             }}
                             disabled={!canEdit}
-                            className="absolute -bottom-3 right-2 px-1.5 py-0.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black border border-zinc-700 dark:border-zinc-300 text-[9px] font-mono font-bold shadow flex items-center gap-0.5 z-40"
+                            className="absolute -bottom-4 right-7 px-2 py-0.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black border border-zinc-700 dark:border-zinc-300 text-[9px] font-mono font-bold shadow flex items-center gap-0.5 z-40"
                             title={el.collapsed ? 'Déplier la branche' : 'Replier les enfants'}
                         >
                             {el.collapsed ? <ChevronRight size={10} /> : <ChevronDown size={10} />}
@@ -392,14 +394,14 @@ export default function WhiteboardElementCard({
                         </button>
                     )}
 
-                    {/* Boutons + rapides pour ramifier la Mindmap */}
-                    {canEdit && !el.locked && !isEditing && (
+                    {/* Boutons + rapides pour ramifier la Mindmap (éloignés des coins et masqués en mode Connecteur) */}
+                    {canEdit && !el.locked && !isEditing && !showAnchors && (
                         <>
                             {[
-                                { dir: 'right', pos: { top: '50%', right: -26, transform: 'translateY(-50%)' }, label: 'Ajouter enfant à droite' },
-                                { dir: 'bottom', pos: { bottom: -26, left: '50%', transform: 'translateX(-50%)' }, label: 'Ajouter enfant en bas' },
-                                { dir: 'left', pos: { top: '50%', left: -26, transform: 'translateY(-50%)' }, label: 'Ajouter enfant à gauche' },
-                                { dir: 'top', pos: { top: -26, left: '50%', transform: 'translateX(-50%)' }, label: 'Ajouter enfant en haut' },
+                                { dir: 'right', pos: { top: '50%', right: -38, transform: 'translateY(-50%)' }, label: 'Ajouter enfant à droite' },
+                                { dir: 'bottom', pos: { bottom: -38, left: '50%', transform: 'translateX(-50%)' }, label: 'Ajouter enfant en bas' },
+                                { dir: 'left', pos: { top: '50%', left: -38, transform: 'translateY(-50%)' }, label: 'Ajouter enfant à gauche' },
+                                { dir: 'top', pos: { top: -38, left: '50%', transform: 'translateX(-50%)' }, label: 'Ajouter enfant en haut' },
                             ].map((btn) => (
                                 <button
                                     key={btn.dir}
@@ -411,11 +413,11 @@ export default function WhiteboardElementCard({
                                     }}
                                     style={btn.pos}
                                     title={btn.label}
-                                    className={`absolute w-5 h-5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black shadow-md flex items-center justify-center transition-all hover:scale-125 z-40 ${
+                                    className={`absolute w-6 h-6 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black border-2 border-white dark:border-zinc-900 shadow-lg flex items-center justify-center transition-all hover:scale-115 z-40 ${
                                         isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-95'
                                     }`}
                                 >
-                                    <Plus size={12} strokeWidth={2.5} />
+                                    <Plus size={13} strokeWidth={2.5} />
                                 </button>
                             ))}
                         </>
@@ -636,10 +638,10 @@ export default function WhiteboardElementCard({
 
             {renderContent()}
 
-            {/* Poignées de redimensionnement */}
+            {/* Poignées de redimensionnement (coins uniquement sur Mindmap ou petits blocs) */}
             {isSelected && canEdit && !el.locked && !isEditing && (
                 <>
-                    {HANDLES.map((h) => (
+                    {(el.type === 'mindmap_node' || Number(el.width) < 180 || Number(el.height) < 140 ? CORNER_HANDLES : HANDLES).map((h) => (
                         <div
                             key={h.id}
                             onPointerDown={(e) => {
@@ -647,7 +649,7 @@ export default function WhiteboardElementCard({
                                 onStartResize(e, el, h.id);
                             }}
                             style={{ ...h.style, cursor: h.cursor }}
-                            className="absolute w-2.5 h-2.5 bg-white dark:bg-zinc-900 border-2 border-blue-500 rounded-sm z-50 shadow-sm hover:scale-125 transition-transform"
+                            className="absolute w-3 h-3 bg-white dark:bg-zinc-900 border-2 border-blue-500 rounded-sm z-50 shadow-sm hover:scale-125 transition-transform"
                         />
                     ))}
                 </>

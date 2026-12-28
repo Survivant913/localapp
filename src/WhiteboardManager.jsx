@@ -124,7 +124,8 @@ export default function WhiteboardManager({ currentUser, data }) {
     const [ownershipFilter, setOwnershipFilter] = useState('all'); // all | owned | shared
     const [editingId, setEditingId] = useState(null);
     const [editingTitle, setEditingTitle] = useState('');
-    const [confirmAction, setConfirmAction] = useState(null); // { id, kind: 'delete' | 'leave' }
+    const [pendingAction, setPendingAction] = useState(null); // { board, kind: 'delete' | 'leave' }
+    const [actionError, setActionError] = useState('');
     const [busyBoardId, setBusyBoardId] = useState(null);
 
     const ctrlChannelRef = useRef(null);
@@ -360,12 +361,6 @@ export default function WhiteboardManager({ currentUser, data }) {
         await supabase.from('whiteboards').update({ title: clean, updated_at: new Date().toISOString() }).eq('id', boardId);
     };
 
-    useEffect(() => {
-        if (!confirmAction) return;
-        const timer = setTimeout(() => setConfirmAction(null), 3500);
-        return () => clearTimeout(timer);
-    }, [confirmAction]);
-
     const handleImportJsonFile = async (e) => {
         const file = e.target.files?.[0];
         e.target.value = '';
@@ -402,7 +397,7 @@ export default function WhiteboardManager({ currentUser, data }) {
     const deleteBoard = async (board) => {
         if (!board?.id || busyBoardId === board.id) return;
         setBusyBoardId(board.id);
-        setConfirmAction(null);
+        setActionError('');
         try {
             const { error: shareErr } = await supabase
                 .from('whiteboard_shares')
@@ -419,37 +414,36 @@ export default function WhiteboardManager({ currentUser, data }) {
                 .select('id');
 
             if (error) {
-                alert(`Suppression impossible : ${error.message}`);
+                setActionError(`Suppression impossible : ${error.message}`);
                 fetchWhiteboards();
                 return;
             }
             if (!removed || removed.length === 0) {
-                alert('Suppression refusée : seul le propriétaire du tableau peut le supprimer.');
+                setActionError('Suppression refusée : seul le propriétaire du tableau peut le supprimer.');
                 fetchWhiteboards();
                 return;
             }
 
+            setPendingAction(null);
             sendControlBroadcast({ boardId: board.id, type: 'deleted' });
             setShares((prev) => prev.filter((s) => String(s.board_id) !== String(board.id)));
             setBoards((prev) => prev.filter((b) => String(b.id) !== String(board.id)));
             if (String(activeBoardId) === String(board.id)) setActiveBoardId(null);
             if (String(sharingBoardId) === String(board.id)) setSharingBoardId(null);
+        } catch (err) {
+            setActionError(`Suppression impossible : ${err?.message || 'Erreur inconnue'}`);
         } finally {
             setBusyBoardId(null);
         }
     };
 
-    const leaveBoard = async (boardId, skipConfirm = false) => {
+    const leaveBoard = async (boardId) => {
         const myShare = shares.find(
             (s) => String(s.board_id) === String(boardId) && normalizeEmail(s.user_email) === currentEmail
         );
-        if (!myShare) return;
-        if (!skipConfirm && confirmAction?.id !== boardId) {
-            setConfirmAction({ id: boardId, kind: 'leave' });
-            return;
-        }
-        setConfirmAction(null);
+        if (!myShare || busyBoardId === boardId) return;
         setBusyBoardId(boardId);
+        setActionError('');
 
         try {
             let delError = null;
@@ -471,16 +465,19 @@ export default function WhiteboardManager({ currentUser, data }) {
             }
 
             if (delError) {
-                alert(`Impossible de quitter : ${delError.message}`);
+                setActionError(`Impossible de quitter : ${delError.message}`);
                 return;
             }
 
+            setPendingAction(null);
             setShares((prev) => prev.filter(
                 (s) => !(String(s.board_id) === String(boardId) && normalizeEmail(s.user_email) === currentEmail)
             ));
             setBoards((prev) => prev.filter((b) => String(b.id) !== String(boardId)));
             if (String(activeBoardId) === String(boardId)) setActiveBoardId(null);
             if (String(sharingBoardId) === String(boardId)) setSharingBoardId(null);
+        } catch (err) {
+            setActionError(`Impossible de quitter : ${err?.message || 'Erreur inconnue'}`);
         } finally {
             setBusyBoardId(null);
         }
@@ -542,7 +539,7 @@ export default function WhiteboardManager({ currentUser, data }) {
                         data={data}
                         onClose={() => setSharingBoardId(null)}
                         onSharesChanged={handleSharesChanged}
-                        onLeaveBoard={(id) => leaveBoard(id, true)}
+                        onLeaveBoard={(id) => leaveBoard(id)}
                         onBroadcastControl={sendControlBroadcast}
                     />
                 )}
@@ -849,57 +846,33 @@ export default function WhiteboardManager({ currentUser, data }) {
                                                 <Copy size={14} />
                                             </button>
                                             {isOwner ? (
-                                                confirmAction?.id === board.id && confirmAction?.kind === 'delete' ? (
-                                                    <div className="flex items-center gap-1">
-                                                        <button
-                                                            type="button"
-                                                            disabled={busyBoardId === board.id}
-                                                            onClick={() => deleteBoard(board)}
-                                                            className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-mono font-bold hover:bg-rose-500"
-                                                        >
-                                                            Confirmer
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setConfirmAction(null)}
-                                                            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                                                            title="Annuler"
-                                                        >
-                                                            <X size={13} />
-                                                        </button>
-                                                    </div>
-                                                ) : (
-                                                    <button
-                                                        type="button"
-                                                        disabled={busyBoardId === board.id}
-                                                        onClick={() => setConfirmAction({ id: board.id, kind: 'delete' })}
-                                                        className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
-                                                        title="Supprimer ce tableau"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
-                                                )
+                                                <button
+                                                    type="button"
+                                                    disabled={busyBoardId === board.id}
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setActionError('');
+                                                        setPendingAction({ board, kind: 'delete' });
+                                                    }}
+                                                    className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                                                    title="Supprimer ce tableau"
+                                                >
+                                                    <Trash2 size={14} />
+                                                </button>
                                             ) : (
-                                                confirmAction?.id === board.id && confirmAction?.kind === 'leave' ? (
-                                                    <button
-                                                        type="button"
-                                                        disabled={busyBoardId === board.id}
-                                                        onClick={() => leaveBoard(board.id, true)}
-                                                        className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-mono font-bold hover:bg-rose-500"
-                                                    >
-                                                        Quitter ?
-                                                    </button>
-                                                ) : (
-                                                    <button
-                                                        type="button"
-                                                        disabled={busyBoardId === board.id}
-                                                        onClick={() => leaveBoard(board.id)}
-                                                        className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
-                                                        title="Quitter ce tableau partagé"
-                                                    >
-                                                        <LogOut size={14} />
-                                                    </button>
-                                                )
+                                                <button
+                                                    type="button"
+                                                    disabled={busyBoardId === board.id}
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setActionError('');
+                                                        setPendingAction({ board, kind: 'leave' });
+                                                    }}
+                                                    className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                                                    title="Quitter ce tableau partagé"
+                                                >
+                                                    <LogOut size={14} />
+                                                </button>
                                             )}
                                         </div>
 
@@ -918,6 +891,69 @@ export default function WhiteboardManager({ currentUser, data }) {
                 )}
             </div>
 
+            {pendingAction && (
+                <div
+                    className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+                    onClick={() => {
+                        if (!busyBoardId) {
+                            setPendingAction(null);
+                            setActionError('');
+                        }
+                    }}
+                >
+                    <div
+                        className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] p-5 shadow-2xl space-y-4"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="space-y-1">
+                            <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
+                                {pendingAction.kind === 'delete' ? 'Supprimer ce tableau blanc ?' : 'Quitter ce tableau partagé ?'}
+                            </h3>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                                {pendingAction.kind === 'delete'
+                                    ? `Le tableau « ${pendingAction.board?.title || 'Sans titre'} » et tous ses éléments seront définitivement supprimés pour vous et tous les invités.`
+                                    : `Vous n'aurez plus accès au tableau « ${pendingAction.board?.title || 'Sans titre'} ».`}
+                            </p>
+                        </div>
+
+                        {actionError && (
+                            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400 font-mono">
+                                {actionError}
+                            </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                disabled={Boolean(busyBoardId)}
+                                onClick={() => {
+                                    setPendingAction(null);
+                                    setActionError('');
+                                }}
+                                className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40"
+                            >
+                                Annuler
+                            </button>
+                            <button
+                                type="button"
+                                disabled={Boolean(busyBoardId)}
+                                onClick={() => {
+                                    if (pendingAction.kind === 'delete') deleteBoard(pendingAction.board);
+                                    else leaveBoard(pendingAction.board.id);
+                                }}
+                                className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-mono font-bold hover:bg-rose-500 disabled:opacity-50"
+                            >
+                                {busyBoardId
+                                    ? 'En cours...'
+                                    : pendingAction.kind === 'delete'
+                                        ? 'Supprimer définitivement'
+                                        : 'Quitter le tableau'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {sharingBoard && (
                 <ShareWhiteboardModal
                     board={sharingBoard}
@@ -926,7 +962,7 @@ export default function WhiteboardManager({ currentUser, data }) {
                     data={data}
                     onClose={() => setSharingBoardId(null)}
                     onSharesChanged={handleSharesChanged}
-                    onLeaveBoard={(id) => leaveBoard(id, true)}
+                    onLeaveBoard={(id) => leaveBoard(id)}
                     onBroadcastControl={sendControlBroadcast}
                 />
             )}

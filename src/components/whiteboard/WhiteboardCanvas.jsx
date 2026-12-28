@@ -9,7 +9,7 @@ import {
     PenTool, Highlighter, Eraser, Table2, Network, Image as ImageIcon,
     AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-    AlignLeft, AlignCenter, AlignRight, ListChecks, Code2,
+    AlignLeft, AlignCenter, AlignRight, ListChecks, Layers,
     Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
@@ -55,7 +55,7 @@ const TOOLS = [
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
     { id: 'checklist', label: 'Checklist (L)', icon: ListChecks, key: 'l' },
-    { id: 'code', label: 'Code / Snippet (U)', icon: Code2, key: 'u' },
+    { id: 'card', label: 'Carte Fiche / Étape (U)', icon: Layers, key: 'u' },
     { id: 'mindmap_node', label: 'Mindmap / Branche (K)', icon: Network, key: 'k' },
     { id: 'shape_rounded', label: 'Rectangle (R)', icon: Square, key: 'r' },
     { id: 'shape_circle', label: 'Cercle (O)', icon: Circle, key: 'o' },
@@ -69,8 +69,8 @@ const getMinSizeForElement = (el) => {
         case 'frame': return { minW: 240, minH: 160 };
         case 'table': return { minW: 280, minH: 180 };
         case 'checklist': return { minW: 220, minH: 150 };
-        case 'code': return { minW: 240, minH: 150 };
-        case 'mindmap_node': return { minW: 130, minH: 52 };
+        case 'card': return { minW: 230, minH: 150 };
+        case 'mindmap_node': return { minW: 150, minH: 58 };
         case 'image': return { minW: 100, minH: 80 };
         case 'link': return { minW: 210, minH: 96 };
         case 'path': return { minW: 24, minH: 24 };
@@ -154,6 +154,13 @@ export default function WhiteboardCanvas({
     const [penStrokeSize, setPenStrokeSize] = useState(3.5);
     const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
     const [contextMenu, setContextMenu] = useState(null); // { screenX, screenY, worldX, worldY, targetId }
+    const [deleteToast, setDeleteToast] = useState(null); // { count, at }
+
+    useEffect(() => {
+        if (!deleteToast) return;
+        const t = setTimeout(() => setDeleteToast(null), 4000);
+        return () => clearTimeout(t);
+    }, [deleteToast]);
     const [hasCopiedItems, setHasCopiedItems] = useState(false);
     const interactionRef = useRef(null);
     const pointerHandlersRef = useRef({ move: () => {}, up: () => {} });
@@ -505,6 +512,7 @@ export default function WhiteboardCanvas({
     const deleteSelection = useCallback((idsToDelete = selectedIds) => {
         if (!canEdit || !idsToDelete.length) return;
         const delSet = new Set(idsToDelete.map(String));
+        let deletedCount = 0;
         transactElements((yElements) => {
             const snapshotMap = new Map();
             yElements.forEach((val, key) => snapshotMap.set(key, val));
@@ -517,6 +525,7 @@ export default function WhiteboardCanvas({
                     actuallyDeleted.add(id);
                 }
             });
+            deletedCount = actuallyDeleted.size;
 
             snapshotMap.forEach((el, key) => {
                 if (el?.type === 'connector' && !actuallyDeleted.has(key)) {
@@ -531,6 +540,9 @@ export default function WhiteboardCanvas({
         });
         setSelectedIds((prev) => prev.filter((id) => !delSet.has(String(id))));
         setEditingId((cur) => (cur && delSet.has(String(cur)) ? null : cur));
+        if (deletedCount > 0) {
+            setDeleteToast({ count: deletedCount, at: Date.now() });
+        }
     }, [canEdit, selectedIds, transactElements]);
 
     const duplicateSelection = useCallback((overrideIds = null, customOffset = null) => {
@@ -691,8 +703,8 @@ export default function WhiteboardCanvas({
 
     const quickCreateAt = (type, worldPt, extra = {}) => {
         if (!canEdit) return;
-        const w = type === 'table' ? 480 : type === 'frame' ? 640 : type === 'code' ? 360 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 196 : 220;
-        const h = type === 'table' ? 250 : type === 'frame' ? 420 : type === 'code' ? 220 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 68 : type === 'text' ? 120 : 170;
+        const w = type === 'table' ? 480 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : 220;
+        const h = type === 'table' ? 250 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : 170;
         const el = makeDefaultElement(type, {
             x: Math.round(worldPt.x - w / 2),
             y: Math.round(worldPt.y - h / 2),
@@ -881,10 +893,16 @@ export default function WhiteboardCanvas({
             }
             if (e.key === 'Escape') {
                 setContextMenu(null);
-                setEditingId(null);
-                setSelectedIds([]);
-                setTool(canEdit ? 'select' : 'hand');
                 setFollowClientId(null);
+                if (editingId) {
+                    setEditingId(null);
+                    return;
+                }
+                if (tool !== (canEdit ? 'select' : 'hand')) {
+                    setTool(canEdit ? 'select' : 'hand');
+                    return;
+                }
+                setSelectedIds([]);
                 return;
             }
             if (!canEdit || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1612,20 +1630,20 @@ export default function WhiteboardCanvas({
                     title: 'Checklist',
                     zIndex: Date.now(),
                 });
-            } else if (inter.tool === 'code') {
-                const w = isClickDrop ? 360 : Math.max(240, draggedW);
-                const h = isClickDrop ? 220 : Math.max(150, draggedH);
-                newEl = makeDefaultElement('code', {
+            } else if (inter.tool === 'card') {
+                const w = isClickDrop ? 310 : Math.max(230, draggedW);
+                const h = isClickDrop ? 200 : Math.max(150, draggedH);
+                newEl = makeDefaultElement('card', {
                     x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
                     y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
                     width: w,
                     height: h,
-                    title: 'Snippet',
+                    title: 'Carte Fiche',
                     zIndex: Date.now(),
                 });
             } else if (inter.tool === 'mindmap_node') {
-                const w = 196;
-                const h = 68;
+                const w = 224;
+                const h = 78;
                 newEl = makeDefaultElement('mindmap_node', {
                     x: inter.startX - w / 2,
                     y: inter.startY - h / 2,
@@ -2039,7 +2057,7 @@ export default function WhiteboardCanvas({
             </div>
 
             {(followClientId || !canEdit) && (
-                <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-zinc-900/95 dark:bg-white/95 text-white dark:text-black text-[11px] font-mono font-bold shadow-xl flex items-center gap-2">
+                <div className="absolute top-[68px] left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-zinc-900/95 dark:bg-white/95 text-white dark:text-black text-[11px] font-mono font-bold shadow-xl flex items-center gap-2">
                     <Eye size={12} />
                     {followClientId
                         ? 'Mode suivi actif · cliquez ou déplacez la toile pour arrêter'
@@ -2051,7 +2069,7 @@ export default function WhiteboardCanvas({
             {canEdit && selectedElements.length > 0 && (
                 <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute top-16 left-1/2 -translate-x-1/2 z-40 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl flex flex-wrap items-center gap-2 max-w-[95vw]"
+                    className="absolute top-[68px] left-1/2 -translate-x-1/2 z-40 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl flex flex-wrap items-center gap-2 max-w-[95vw]"
                 >
                     <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800">
                         {WHITEBOARD_COLORS.map((c) => (
@@ -2248,7 +2266,7 @@ export default function WhiteboardCanvas({
                         <button type="button" onClick={() => bringToFrontOrBack('back')} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Arrière-plan"><ArrowDownToLine size={13} /></button>
                         <button type="button" onClick={() => applyPatchToSelection({ locked: !allSelectedLocked })} className={`p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 ${allSelectedLocked ? 'text-amber-500' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`} title={allSelectedLocked ? 'Déverrouiller' : 'Verrouiller'}>{allSelectedLocked ? <Lock size={13} /> : <Unlock size={13} />}</button>
                         <button type="button" onClick={() => duplicateSelection()} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Dupliquer (Ctrl+D)"><Copy size={13} /></button>
-                        <button type="button" onClick={() => deleteSelection()} disabled={allSelectedLocked} className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30" title="Supprimer (Suppr)"><Trash2 size={13} /></button>
+                        <button type="button" onClick={() => deleteSelection()} disabled={allSelectedLocked} className="px-2 py-1 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 flex items-center gap-1 text-[10px] font-mono font-bold" title="Supprimer (Suppr)"><Trash2 size={13} /> Suppr</button>
                     </div>
                 </div>
             )}
@@ -2301,7 +2319,7 @@ export default function WhiteboardCanvas({
                                 isSelected={isSelected}
                                 isEditing={editingId === el.id}
                                 canEdit={canEdit}
-                                showAnchors={isSelected || tool === 'connector' || hoverAnchorHint?.elementId === el.id}
+                                showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && isSelected)}
                                 highlightedAnchor={hoverAnchorHint?.elementId === el.id ? hoverAnchorHint.anchor : null}
                                 currentUserEmail={userEmail}
                                 remoteEditor={remoteEditor}
@@ -2635,8 +2653,8 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => { quickCreateAt('checklist', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <ListChecks size={13} /> Checklist
                                     </button>
-                                    <button type="button" onClick={() => { quickCreateAt('code', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
-                                        <Code2 size={13} /> Code / Snippet
+                                    <button type="button" onClick={() => { quickCreateAt('card', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Layers size={13} /> Carte Fiche
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('mindmap_node', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Network size={13} /> Nœud Mindmap
@@ -2783,6 +2801,27 @@ export default function WhiteboardCanvas({
                         className="p-2 rounded-xl text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
                     >
                         {bgStyle === 'grid' ? <Grid size={15} /> : bgStyle === 'dots' ? <CircleDot size={15} /> : <Square size={15} />}
+                    </button>
+                </div>
+            )}
+
+            {deleteToast && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-mono font-bold shadow-2xl border border-zinc-700 dark:border-zinc-300 flex items-center gap-3"
+                >
+                    <span>
+                        {deleteToast.count > 1 ? `${deleteToast.count} éléments supprimés` : 'Élément supprimé'}
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            handleUndo();
+                            setDeleteToast(null);
+                        }}
+                        className="px-2 py-0.5 rounded-md bg-blue-500 text-white hover:bg-blue-400 transition-colors"
+                    >
+                        Annuler
                     </button>
                 </div>
             )}

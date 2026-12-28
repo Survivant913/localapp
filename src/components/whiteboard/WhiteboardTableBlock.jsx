@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import {
     Plus, Trash2, CheckSquare, Type, Tag, GripVertical,
     ArrowUpDown, Download
@@ -25,7 +25,6 @@ export default function WhiteboardTableBlock({
     onDeleteElement,
     onSelectElement,
 }) {
-    const [confirmDelete, setConfirmDelete] = useState(false);
     const [sortState, setSortState] = useState(null); // { colId, dir: 'asc' | 'desc' }
 
     const color = getWhiteboardColor(el.color);
@@ -33,11 +32,13 @@ export default function WhiteboardTableBlock({
     const rows = Array.isArray(el.rows) ? el.rows : [];
     const isLocked = Boolean(el.locked) || !canEdit;
 
-    useEffect(() => {
-        if (!confirmDelete) return;
-        const t = setTimeout(() => setConfirmDelete(false), 3000);
-        return () => clearTimeout(t);
-    }, [confirmDelete]);
+    const handleInputKeyDown = (e) => {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.currentTarget.blur();
+        }
+        e.stopPropagation();
+    };
 
     const keepSelectNoDrag = (e) => {
         onSelectElement?.(el.id);
@@ -178,7 +179,7 @@ export default function WhiteboardTableBlock({
                         disabled={isLocked}
                         onPointerDown={keepSelectNoDrag}
                         onChange={(e) => onUpdateElement(el.id, { title: e.target.value })}
-                        onKeyDown={(e) => e.stopPropagation()}
+                        onKeyDown={handleInputKeyDown}
                         placeholder="Titre du tableau..."
                         className="bg-transparent text-xs font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white outline-none min-w-0 flex-1 truncate"
                     />
@@ -217,24 +218,14 @@ export default function WhiteboardTableBlock({
                                 <Plus size={10} /> Ligne
                             </button>
                             {onDeleteElement && (
-                                confirmDelete ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => onDeleteElement(el.id)}
-                                        className="px-1.5 py-1 rounded-md bg-rose-600 text-white text-[10px] font-mono font-bold hover:bg-rose-500"
-                                    >
-                                        Suppr ?
-                                    </button>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        onClick={() => setConfirmDelete(true)}
-                                        className="p-1 rounded-md text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10"
-                                        title="Supprimer ce tableau"
-                                    >
-                                        <Trash2 size={12} />
-                                    </button>
-                                )
+                                <button
+                                    type="button"
+                                    onClick={() => onDeleteElement(el.id)}
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                                    title="Supprimer ce tableau"
+                                >
+                                    <Trash2 size={13} />
+                                </button>
                             )}
                         </>
                     )}
@@ -264,7 +255,7 @@ export default function WhiteboardTableBlock({
                                                 type="text"
                                                 value={col.label || ''}
                                                 disabled={isLocked}
-                                                onKeyDown={(e) => e.stopPropagation()}
+                                                onKeyDown={handleInputKeyDown}
                                                 onChange={(e) => handleRenameColumn(col.id, e.target.value)}
                                                 className={`bg-transparent outline-none font-bold w-full min-w-0 ${col.type === 'check' ? 'text-center' : ''}`}
                                             />
@@ -347,7 +338,7 @@ export default function WhiteboardTableBlock({
                                                 type="text"
                                                 value={val ?? ''}
                                                 disabled={isLocked}
-                                                onKeyDown={(e) => e.stopPropagation()}
+                                                onKeyDown={handleInputKeyDown}
                                                 onChange={(e) => handleCellChange(row.id, col.id, e.target.value)}
                                                 placeholder="..."
                                                 className="w-full bg-transparent outline-none text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 py-0.5"

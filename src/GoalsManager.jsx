@@ -81,7 +81,13 @@ export default function GoalsManager({ data, updateData }) {
         if (!window.confirm("Supprimer cet objectif et ses jalons ?")) return;
         const updatedGoals = goals.filter(g => g.id !== id);
         const updatedMilestones = milestones.filter(m => String(m.goal_id) !== String(id));
-        updateData({ ...data, goals: updatedGoals, goal_milestones: updatedMilestones }, { table: 'goals', id: id });
+        updateData(
+            { ...data, goals: updatedGoals, goal_milestones: updatedMilestones },
+            [
+                { table: 'goal_milestones', action: 'delete', filter: { column: 'goal_id', value: id } },
+                { table: 'goals', id: id, action: 'delete' },
+            ]
+        );
     };
 
     const toggleFavorite = (goal) => {
