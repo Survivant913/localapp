@@ -19,7 +19,7 @@ import WorkspaceChat from './components/WorkspaceChat';
 
 // --- MODULES ---
 const MODULES = [
-    { id: 'editor', label: 'Carnet', menuTitle: 'Carnet & Dossiers', icon: FileText },
+    { id: 'editor', label: 'Carnet', menuTitle: 'Carnet', icon: FileText },
     { id: 'business', label: 'Stratégie', menuTitle: 'Stratégie', icon: Users },
     { id: 'mindmap', label: 'Mindmap', menuTitle: 'Mindmap', icon: Activity },
     { id: 'finance', label: 'Finance', menuTitle: 'Finance', icon: DollarSign },
