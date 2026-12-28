@@ -46,6 +46,12 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
 
     const ctrlChannelRef = useRef(null);
     const clientIdRef = useRef(`wbcli_${Math.random().toString(36).slice(2, 10)}`);
+    const activeBoardIdRef = useRef(activeBoardId);
+    const lastLocalSaveTsRef = useRef({});
+
+    useEffect(() => {
+        activeBoardIdRef.current = activeBoardId;
+    }, [activeBoardId]);
 
     const currentUserId = currentUser?.id;
     const currentEmail = normalizeEmail(currentUser?.email || data?.profile?.email);
@@ -197,7 +203,12 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                 if (payload.eventType === 'INSERT') {
                     setBoards((prev) => prev.some((b) => String(b.id) === String(payload.new.id)) ? prev : [payload.new, ...prev]);
                 } else if (payload.eventType === 'UPDATE') {
-                    setBoards((prev) => prev.map((b) => String(b.id) === String(payload.new.id) ? payload.new : b));
+                    const incomingId = String(payload.new?.id);
+                    const lastLocalTs = lastLocalSaveTsRef.current[incomingId] || 0;
+                    if (incomingId === String(activeBoardIdRef.current) && Date.now() - lastLocalTs < 5000) {
+                        return;
+                    }
+                    setBoards((prev) => prev.map((b) => String(b.id) === incomingId ? payload.new : b));
                 } else if (payload.eventType === 'DELETE') {
                     const delId = payload.old?.id;
                     setBoards((prev) => prev.filter((b) => String(b.id) !== String(delId)));
@@ -608,8 +619,10 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                     onRenameBoard={(title) => renameBoard(activeBoard.id, title)}
                     onOpenShare={() => setSharingBoardId(activeBoard.id)}
                     onBoardSaved={(updatedFields) => {
+                        const savedId = String(activeBoard.id);
+                        lastLocalSaveTsRef.current[savedId] = Date.now();
                         setBoards((prev) => prev.map((b) =>
-                            String(b.id) === String(activeBoard.id) ? { ...b, ...updatedFields } : b
+                            String(b.id) === savedId ? { ...b, ...updatedFields } : b
                         ));
                     }}
                     onSaveAsTemplate={saveCustomTemplate}

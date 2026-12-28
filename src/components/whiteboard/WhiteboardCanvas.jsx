@@ -128,6 +128,9 @@ const getMinSizeForElement = (el) => {
 
 const clampZoom = (z) => Math.max(0.15, Math.min(2.5, Number(z) || 1));
 
+const EMPTY_ELEMENTS = [];
+const EMPTY_PEERS = [];
+
 const formatTimerDisplay = (sec) => {
     const s = Math.max(0, Math.floor(sec));
     const mm = Math.floor(s / 60);
@@ -170,8 +173,20 @@ export default function WhiteboardCanvas({
     const pasteCountRef = useRef(0);
     const clipboardSigRef = useRef('');
     const lastRightDragDistRef = useRef(0);
+    const scheduleSaveRef = useRef(() => {});
+    const onBoardSavedRef = useRef(onBoardSaved);
+    const isSavingDbRef = useRef(false);
+    const pendingSaveRef = useRef(false);
+    const prevPortalCountsRef = useRef({});
+    const prevTableElementsRef = useRef([]);
+    const prevMetaSigRef = useRef({ timer: '', lock: '', snaps: '' });
+    const dragRafRef = useRef(null);
+    const pendingLiveBoxesRef = useRef(null);
+    const actionsRef = useRef({});
 
     const [elements, setElements] = useState([]);
+    const [tableElements, setTableElements] = useState([]);
+    const [liveBoxes, setLiveBoxes] = useState(null);
     const [bgStyle, setBgStyle] = useState(board?.bg_style || board?.data?.bgStyle || 'dots');
     const [isDarkTheme, setIsDarkTheme] = useState(() =>
         typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
@@ -497,17 +512,26 @@ export default function WhiteboardCanvas({
     }, [board?.id]);
 
     // --- SAUVEGARDE VERS SUPABASE ---
+    useEffect(() => {
+        onBoardSavedRef.current = onBoardSaved;
+    }, [onBoardSaved]);
+
     const flushSaveToDb = useCallback(async () => {
         if (!roleCanEdit || !ydocRef.current || !board.id) return;
         if (saveTimerRef.current) {
             clearTimeout(saveTimerRef.current);
             saveTimerRef.current = null;
         }
+        if (isSavingDbRef.current) {
+            pendingSaveRef.current = true;
+            return;
+        }
         if (!dirtyRef.current) return;
         dirtyRef.current = false;
+        isSavingDbRef.current = true;
 
         try {
-            const snapshot = exportBoardSnapshotFromYDoc(ydocRef.current);
+            const snapshot = exportBoardSnapshotFromYDoc(ydocRef.current, { includeYjsState: false });
             const payload = {
                 ...snapshot,
                 updated_at: new Date().toISOString(),
@@ -518,13 +542,23 @@ export default function WhiteboardCanvas({
                 .eq('id', board.id);
             if (error) {
                 console.error('Erreur sauvegarde whiteboard:', error);
+                dirtyRef.current = true;
             } else {
-                onBoardSaved?.(payload);
+                onBoardSavedRef.current?.(payload);
             }
         } catch (err) {
             console.error('Erreur flush whiteboard:', err);
+            dirtyRef.current = true;
+        } finally {
+            isSavingDbRef.current = false;
+            if (pendingSaveRef.current && dirtyRef.current) {
+                pendingSaveRef.current = false;
+                scheduleSaveRef.current();
+            } else {
+                pendingSaveRef.current = false;
+            }
         }
-    }, [roleCanEdit, board.id, onBoardSaved]);
+    }, [roleCanEdit, board.id]);
 
     useEffect(() => {
         flushSaveRef.current = flushSaveToDb;
@@ -536,8 +570,12 @@ export default function WhiteboardCanvas({
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveTimerRef.current = setTimeout(() => {
             flushSaveRef.current();
-        }, 700);
+        }, 1000);
     }, [roleCanEdit]);
+
+    useEffect(() => {
+        scheduleSaveRef.current = scheduleSaveToDb;
+    }, [scheduleSaveToDb]);
 
     const syncFromYDoc = useCallback(() => {
         const ydoc = ydocRef.current;
@@ -547,18 +585,48 @@ export default function WhiteboardCanvas({
         const levelMeta = ydoc.getMap(metaKey);
         const rootMeta = ydoc.getMap('meta');
 
-        setElements(readElementsFromYDoc(ydoc, curPortalId));
+        const nextEls = readElementsFromYDoc(ydoc, curPortalId);
+        setElements(nextEls);
+
+        const nextTables = nextEls.filter((item) => item.type === 'table');
+        const prevTables = prevTableElementsRef.current;
+        if (
+            prevTables.length !== nextTables.length ||
+            nextTables.some((item, idx) => item !== prevTables[idx])
+        ) {
+            prevTableElementsRef.current = nextTables;
+            setTableElements(nextTables);
+        }
+
         const nextBg = levelMeta.get('bgStyle');
         setBgStyle(nextBg || (curPortalId ? 'dots' : (boardBgFallbackRef.current || 'dots')));
 
         const nextTimer = rootMeta.get('timer');
-        if (nextTimer && typeof nextTimer === 'object') setTimerMeta(nextTimer);
+        if (nextTimer && typeof nextTimer === 'object') {
+            const sig = JSON.stringify(nextTimer);
+            if (sig !== prevMetaSigRef.current.timer) {
+                prevMetaSigRef.current.timer = sig;
+                setTimerMeta(nextTimer);
+            }
+        }
 
         const nextLock = rootMeta.get('workshopLock');
-        if (nextLock && typeof nextLock === 'object') setWorkshopLock(nextLock);
+        if (nextLock && typeof nextLock === 'object') {
+            const sig = JSON.stringify(nextLock);
+            if (sig !== prevMetaSigRef.current.lock) {
+                prevMetaSigRef.current.lock = sig;
+                setWorkshopLock(nextLock);
+            }
+        }
 
         const nextSnaps = rootMeta.get('snapshots');
-        if (Array.isArray(nextSnaps)) setSnapshots(nextSnaps);
+        if (Array.isArray(nextSnaps)) {
+            const sig = JSON.stringify(nextSnaps);
+            if (sig !== prevMetaSigRef.current.snaps) {
+                prevMetaSigRef.current.snaps = sig;
+                setSnapshots(nextSnaps);
+            }
+        }
 
         const counts = {};
         if (ydoc.share && typeof ydoc.share.forEach === 'function') {
@@ -569,7 +637,16 @@ export default function WhiteboardCanvas({
                 }
             });
         }
-        setPortalCounts(counts);
+        const prevCounts = prevPortalCountsRef.current;
+        const nextKeys = Object.keys(counts);
+        const prevKeys = Object.keys(prevCounts);
+        if (
+            nextKeys.length !== prevKeys.length ||
+            nextKeys.some((k) => counts[k] !== prevCounts[k])
+        ) {
+            prevPortalCountsRef.current = counts;
+            setPortalCounts(counts);
+        }
 
         if (splitPortalRef.current?.portalId) {
             setSplitElements(readElementsFromYDoc(ydoc, splitPortalRef.current.portalId));
@@ -660,6 +737,11 @@ export default function WhiteboardCanvas({
                 flushSaveRef.current();
             }
             if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+            if (dragRafRef.current) {
+                cancelAnimationFrame(dragRafRef.current);
+                dragRafRef.current = null;
+            }
+            pendingLiveBoxesRef.current = null;
             try {
                 awarenessProtocol.removeAwarenessStates(provider.awareness, [ydoc.clientID], 'local');
             } catch (_) {}
@@ -2090,10 +2172,6 @@ export default function WhiteboardCanvas({
             if (!inter.moved && Math.hypot(rawDx, rawDy) < 2) return;
             inter.moved = true;
 
-            const nowTs = Date.now();
-            if (nowTs - inter.lastBroadcastTs < 16) return;
-            inter.lastBroadcastTs = nowTs;
-
             let finalDx = rawDx;
             let finalDy = rawDy;
             if (!snapEnabled && !e.altKey && inter.groupStartBox && inter.neighborBoxes?.length > 0) {
@@ -2109,22 +2187,33 @@ export default function WhiteboardCanvas({
                 });
                 finalDx += snapRes.dx;
                 finalDy += snapRes.dy;
-                setSmartGuides(snapRes.guides);
+                inter.pendingGuides = snapRes.guides;
             } else {
-                setSmartGuides((cur) => (cur.length > 0 ? [] : cur));
+                inter.pendingGuides = null;
             }
             inter.lastFinalDx = finalDx;
             inter.lastFinalDy = finalDy;
 
-            transactElements((yElements) => {
-                inter.startPositions.forEach((orig, id) => {
-                    const cur = yElements.get(String(id));
-                    if (!cur) return;
-                    const nx = snapToGrid(orig.x + finalDx, GRID_SIZE, snapEnabled);
-                    const ny = snapToGrid(orig.y + finalDy, GRID_SIZE, snapEnabled);
-                    yElements.set(String(id), { ...cur, x: nx, y: ny });
-                });
+            const patchMap = {};
+            inter.startPositions.forEach((orig, id) => {
+                const nx = snapToGrid(orig.x + finalDx, GRID_SIZE, snapEnabled);
+                const ny = snapToGrid(orig.y + finalDy, GRID_SIZE, snapEnabled);
+                patchMap[id] = { x: nx, y: ny };
             });
+            pendingLiveBoxesRef.current = patchMap;
+            if (!dragRafRef.current) {
+                dragRafRef.current = requestAnimationFrame(() => {
+                    dragRafRef.current = null;
+                    if (pendingLiveBoxesRef.current) {
+                        setLiveBoxes(pendingLiveBoxesRef.current);
+                    }
+                    const curInter = interactionRef.current;
+                    if (curInter?.mode === 'drag_elements') {
+                        if (curInter.pendingGuides) setSmartGuides(curInter.pendingGuides);
+                        else setSmartGuides((cur) => (cur.length > 0 ? [] : cur));
+                    }
+                });
+            }
             return;
         }
 
@@ -2162,7 +2251,22 @@ export default function WhiteboardCanvas({
                 nh = Math.max(o.minH, snapToGrid(nh, GRID_SIZE, true));
             }
 
-            updateElement(inter.elementId, { x: Math.round(nx), y: Math.round(ny), width: Math.round(nw), height: Math.round(nh) });
+            const rectPatch = {
+                x: Math.round(nx),
+                y: Math.round(ny),
+                width: Math.round(nw),
+                height: Math.round(nh),
+            };
+            inter.lastRect = rectPatch;
+            pendingLiveBoxesRef.current = { [inter.elementId]: rectPatch };
+            if (!dragRafRef.current) {
+                dragRafRef.current = requestAnimationFrame(() => {
+                    dragRafRef.current = null;
+                    if (pendingLiveBoxesRef.current) {
+                        setLiveBoxes(pendingLiveBoxesRef.current);
+                    }
+                });
+            }
             return;
         }
 
@@ -2234,6 +2338,12 @@ export default function WhiteboardCanvas({
     const handlePointerUp = (e) => {
         const inter = interactionRef.current;
         interactionRef.current = null;
+        if (dragRafRef.current) {
+            cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = null;
+        }
+        pendingLiveBoxesRef.current = null;
+        setLiveBoxes((cur) => (cur ? null : cur));
         setMarqueeRect(null);
         setSmartGuides([]);
 
@@ -2252,6 +2362,13 @@ export default function WhiteboardCanvas({
                     yElements.set(String(id), { ...cur, x: nx, y: ny });
                 });
             });
+            return;
+        }
+
+        if (inter.mode === 'resize') {
+            if (inter.lastRect) {
+                updateElement(inter.elementId, inter.lastRect);
+            }
             return;
         }
 
@@ -2567,6 +2684,37 @@ export default function WhiteboardCanvas({
         pointerHandlersRef.current = { move: handlePointerMove, up: handlePointerUp };
     });
 
+    useEffect(() => {
+        actionsRef.current = {
+            selectCapture: handleSelectCapture,
+            elementPointerDown: handleElementPointerDown,
+            contextMenu: handleCanvasContextMenu,
+            startResize: handleStartResize,
+            startConnector: handleStartConnectorFromAnchor,
+            deleteSingle: (id) => deleteSelection([id]),
+            enterPortal,
+            addMindmapChild: handleAddMindmapChild,
+        };
+    });
+
+    const stableSelectCapture = useCallback((el) => actionsRef.current.selectCapture?.(el), []);
+    const stableElementPointerDown = useCallback((e, el) => actionsRef.current.elementPointerDown?.(e, el), []);
+    const stableContextMenu = useCallback((e, el) => actionsRef.current.contextMenu?.(e, el), []);
+    const stableStartResize = useCallback((e, el, h) => actionsRef.current.startResize?.(e, el, h), []);
+    const stableStartConnector = useCallback((e, el, a) => actionsRef.current.startConnector?.(e, el, a), []);
+    const stableDeleteSingle = useCallback((id) => actionsRef.current.deleteSingle?.(id), []);
+    const stableEnterPortal = useCallback((portalEl) => actionsRef.current.enterPortal?.(portalEl), []);
+    const stableAddMindmapChild = useCallback((parentEl, dir) => actionsRef.current.addMindmapChild?.(parentEl, dir), []);
+    const handleCardDoubleClick = useCallback((id) => {
+        setSelectedIds([id]);
+        setEditingId(id);
+    }, []);
+    const handleFinishEdit = useCallback(() => setEditingId(null), []);
+    const handleToggleCommentOpen = useCallback((cid) => setOpenCommentId((cur) => (cur === cid ? null : cid)), []);
+    const handleCloseComment = useCallback(() => setOpenCommentId(null), []);
+    const handleSplitPortal = useCallback((portalEl) => setSplitPortal(portalEl), []);
+    const handleOpenFocus = useCallback((id) => setFocusedElementId(id), []);
+
     const handleCanvasContextMenu = (e, targetEl = null) => {
         e.preventDefault();
         e.stopPropagation();
@@ -2618,7 +2766,63 @@ export default function WhiteboardCanvas({
         return {};
     }, [bgStyle, isDarkTheme, viewport.x, viewport.y, viewport.zoom]);
 
-    const mindmapVisibility = useMemo(() => getMindmapVisibilityState(elements), [elements]);
+    const renderElements = useMemo(() => {
+        if (!liveBoxes) return elements;
+        let changed = false;
+        const next = elements.map((el) => {
+            const ov = liveBoxes[el.id];
+            if (!ov) return el;
+            changed = true;
+            return { ...el, ...ov };
+        });
+        return changed ? next : elements;
+    }, [elements, liveBoxes]);
+
+    const renderElementsById = useMemo(() => {
+        if (!liveBoxes) return elementsById;
+        const map = new Map();
+        for (const el of renderElements) map.set(el.id, el);
+        return map;
+    }, [renderElements, elementsById, liveBoxes]);
+
+    const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+    const remoteEditorById = useMemo(() => {
+        const map = new Map();
+        const curPortal = activePortalId || null;
+        for (const p of remotePeers) {
+            if (p.editingId && (p.portalId || null) === curPortal) {
+                map.set(p.editingId, p);
+            }
+        }
+        return map;
+    }, [remotePeers, activePortalId]);
+
+    const portalPeersById = useMemo(() => {
+        const map = new Map();
+        for (const p of remotePeers) {
+            if (p.portalId) {
+                const list = map.get(p.portalId);
+                if (list) list.push(p);
+                else map.set(p.portalId, [p]);
+            }
+        }
+        return map;
+    }, [remotePeers]);
+
+    const minimapCursors = useMemo(() => {
+        if (remotePeers.length === 0) return EMPTY_PEERS;
+        const curPortal = activePortalId || null;
+        const out = [];
+        for (const p of remotePeers) {
+            if (p.cursor && (p.portalId || null) === curPortal) {
+                out.push({ clientId: p.clientId, x: p.cursor.x, y: p.cursor.y, color: p.color });
+            }
+        }
+        return out.length > 0 ? out : EMPTY_PEERS;
+    }, [remotePeers, activePortalId]);
+
+    const mindmapVisibility = useMemo(() => getMindmapVisibilityState(renderElements), [renderElements]);
 
     const selectedElements = useMemo(
         () => selectedIds.map((id) => elementsById.get(id)).filter(Boolean),
@@ -2632,27 +2836,27 @@ export default function WhiteboardCanvas({
     const allSelectedLocked = selectedElements.length > 0 && selectedElements.every((e) => e.locked);
 
     const connectors = useMemo(
-        () => elements.filter((e) => {
+        () => renderElements.filter((e) => {
             if (e.type !== 'connector') return false;
             if (e.fromId && mindmapVisibility.hiddenIds.has(e.fromId)) return false;
             if (e.toId && mindmapVisibility.hiddenIds.has(e.toId)) return false;
             return true;
         }),
-        [elements, mindmapVisibility]
+        [renderElements, mindmapVisibility]
     );
     const hasResolvedComments = useMemo(
         () => elements.some((e) => e.type === 'comment' && e.resolved),
         [elements]
     );
     const boxElements = useMemo(
-        () => elements
+        () => renderElements
             .filter((e) => {
                 if (e.type === 'connector' || mindmapVisibility.hiddenIds.has(e.id)) return false;
                 if (hideResolvedComments && e.type === 'comment' && e.resolved) return false;
                 return true;
             })
             .sort((a, b) => (Number(a.zIndex) || 10) - (Number(b.zIndex) || 10)),
-        [elements, mindmapVisibility, hideResolvedComments]
+        [renderElements, mindmapVisibility, hideResolvedComments]
     );
 
     const levelSnapshots = useMemo(
@@ -3672,15 +3876,16 @@ export default function WhiteboardCanvas({
                     className="absolute top-0 left-0 w-0 h-0 overflow-visible"
                 >
                     {boxElements.map((el) => {
-                        const remoteEditor = remotePeers.find((p) => p.editingId === el.id && (p.portalId || null) === (activePortalId || null)) || null;
-                        const isSelected = selectedIds.includes(el.id);
+                        const remoteEditor = remoteEditorById.get(el.id) || null;
+                        const isSelected = selectedIdSet.has(el.id);
                         const hasKids = el.type === 'mindmap_node' && (mindmapVisibility.childrenByParent.get(el.id)?.length || 0) > 0;
                         const collapsedCount = el.type === 'mindmap_node' ? (mindmapVisibility.collapsedCounts.get(el.id) || 0) : 0;
+                        const needsTables = el.type === 'chart' || el.type === 'kpi';
                         return (
                             <WhiteboardElementCard
                                 key={el.id}
                                 el={el}
-                                allElements={elements}
+                                allElements={needsTables ? tableElements : EMPTY_ELEMENTS}
                                 isSelected={isSelected}
                                 isSearchHighlight={searchHighlightId === el.id}
                                 isEditing={editingId === el.id}
@@ -3691,27 +3896,24 @@ export default function WhiteboardCanvas({
                                 remoteEditor={remoteEditor}
                                 mindmapHasChildren={hasKids}
                                 mindmapCollapsedCount={collapsedCount}
-                                onSelectCapture={handleSelectCapture}
-                                onPointerDown={handleElementPointerDown}
-                                onContextMenu={handleCanvasContextMenu}
-                                onDoubleClick={(id) => {
-                                    setSelectedIds([id]);
-                                    setEditingId(id);
-                                }}
-                                onStartResize={handleStartResize}
-                                onStartConnector={handleStartConnectorFromAnchor}
+                                onSelectCapture={stableSelectCapture}
+                                onPointerDown={stableElementPointerDown}
+                                onContextMenu={stableContextMenu}
+                                onDoubleClick={handleCardDoubleClick}
+                                onStartResize={stableStartResize}
+                                onStartConnector={stableStartConnector}
                                 onUpdateElement={updateElement}
-                                onDeleteElement={(id) => deleteSelection([id])}
-                                onFinishEdit={() => setEditingId(null)}
+                                onDeleteElement={stableDeleteSingle}
+                                onFinishEdit={handleFinishEdit}
                                 isCommentOpen={openCommentId === el.id}
-                                onToggleCommentOpen={(cid) => setOpenCommentId((cur) => (cur === cid ? null : cid))}
-                                onCloseComment={() => setOpenCommentId(null)}
+                                onToggleCommentOpen={handleToggleCommentOpen}
+                                onCloseComment={handleCloseComment}
                                 portalItemCount={el.type === 'portal' ? (portalCounts[el.portalId] || 0) : 0}
-                                portalActivePeers={el.type === 'portal' ? remotePeers.filter((p) => p.portalId === el.portalId) : []}
-                                onOpenPortal={enterPortal}
-                                onSplitPortal={(portalEl) => setSplitPortal(portalEl)}
-                                onOpenFocus={(id) => setFocusedElementId(id)}
-                                onAddMindmapChild={handleAddMindmapChild}
+                                portalActivePeers={(el.type === 'portal' && portalPeersById.get(el.portalId)) || EMPTY_PEERS}
+                                onOpenPortal={stableEnterPortal}
+                                onSplitPortal={handleSplitPortal}
+                                onOpenFocus={handleOpenFocus}
+                                onAddMindmapChild={stableAddMindmapChild}
                                 onToggleMindmapCollapse={handleToggleMindmapCollapse}
                             />
                         );
@@ -3751,7 +3953,7 @@ export default function WhiteboardCanvas({
                         </defs>
 
                         {connectors.map((conn) => {
-                            const { p1, p2, a1, a2 } = getConnectorEndpoints(conn, elementsById);
+                            const { p1, p2, a1, a2 } = getConnectorEndpoints(conn, renderElementsById);
                             const { d, labelPos } = buildConnectorSvgPath(p1, a1, p2, a2, conn.style || 'curved');
                             const c = getWhiteboardColor(conn.color);
                             const isSel = selectedIds.includes(conn.id);
@@ -4672,16 +4874,11 @@ export default function WhiteboardCanvas({
 
             {presentingIndex === null && !splitPortal && (
                 <WhiteboardMinimap
-                    elements={elements}
-                    elementsById={elementsById}
+                    elements={renderElements}
+                    elementsById={renderElementsById}
                     viewport={viewport}
                     canvasSize={canvasSize}
-                    remoteCursors={remotePeers.filter((p) => p.cursor && (p.portalId || null) === (activePortalId || null)).map((p) => ({
-                        clientId: p.clientId,
-                        x: p.cursor.x,
-                        y: p.cursor.y,
-                        color: p.color,
-                    }))}
+                    remoteCursors={minimapCursors}
                     onJumpToWorld={jumpToWorldCenter}
                 />
             )}

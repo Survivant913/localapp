@@ -1,3 +1,4 @@
+import { memo, useCallback } from 'react';
 import {
     Lock, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon,
     CheckCircle2, RotateCcw, AlertTriangle, HelpCircle, Zap, Ban, Maximize2
@@ -84,7 +85,7 @@ const ANCHORS = [
     { id: 'left', style: { top: '50%', left: -20, transform: 'translateY(-50%)' } },
 ];
 
-export default function WhiteboardElementCard({
+function WhiteboardElementCard({
     el,
     allElements = [],
     isSelected,
@@ -120,6 +121,9 @@ export default function WhiteboardElementCard({
     const color = getWhiteboardColor(el.color);
 
     const stopPropagation = (e) => e.stopPropagation();
+    const handleSelectChild = useCallback(() => {
+        onSelectCapture?.(el);
+    }, [onSelectCapture, el]);
 
     const renderContent = () => {
         if (el.type === 'frame') {
@@ -429,7 +433,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -441,7 +445,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -453,7 +457,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -465,7 +469,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -512,7 +516,7 @@ export default function WhiteboardElementCard({
                     onClose={onCloseComment}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -526,7 +530,7 @@ export default function WhiteboardElementCard({
                     activePeersInPortal={portalActivePeers || []}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                     onOpenPortal={onOpenPortal}
                     onSplitPortal={onSplitPortal}
                 />
@@ -540,7 +544,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -552,7 +556,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -564,7 +568,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -577,7 +581,7 @@ export default function WhiteboardElementCard({
                     allElements={allElements}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -589,7 +593,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -602,7 +606,7 @@ export default function WhiteboardElementCard({
                     allElements={allElements}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -614,7 +618,7 @@ export default function WhiteboardElementCard({
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}
                     onDeleteElement={onDeleteElement}
-                    onSelectElement={() => onSelectCapture?.(el)}
+                    onSelectElement={handleSelectChild}
                 />
             );
         }
@@ -981,3 +985,5 @@ export default function WhiteboardElementCard({
         </div>
     );
 }
+
+export default memo(WhiteboardElementCard);

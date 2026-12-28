@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { getElementBoundingBox, getWhiteboardColor } from '../../utils/whiteboardEngine';
 
-export default function WhiteboardMinimap({
+function WhiteboardMinimap({
     elements = [],
     elementsById,
     viewport,
@@ -131,3 +131,5 @@ export default function WhiteboardMinimap({
         </div>
     );
 }
+
+export default memo(WhiteboardMinimap);

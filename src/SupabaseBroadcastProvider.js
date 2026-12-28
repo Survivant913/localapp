@@ -13,6 +13,7 @@ export class SupabaseBroadcastProvider {
       },
     });
 
+    this.destroyed = false;
     this.onUpdate = this.onUpdate.bind(this);
     this.onAwarenessUpdate = this.onAwarenessUpdate.bind(this);
     this.listeners = { status: [] };
@@ -22,6 +23,7 @@ export class SupabaseBroadcastProvider {
 
     this.channel
       .on('broadcast', { event: 'request_state' }, () => {
+        if (this.destroyed || this.channel?.state !== 'joined') return;
         // Someone joined and needs the state. Send our full state.
         const state = Y.encodeStateAsUpdate(this.doc);
         this.channel.send({
@@ -81,7 +83,7 @@ export class SupabaseBroadcastProvider {
   }
 
   onUpdate(update, origin) {
-    if (origin !== this) {
+    if (origin !== this && !this.destroyed && this.channel?.state === 'joined') {
       this.channel.send({
         type: 'broadcast',
         event: 'update',
@@ -91,7 +93,7 @@ export class SupabaseBroadcastProvider {
   }
 
   onAwarenessUpdate({ added, updated, removed }, origin) {
-    if (origin !== this) {
+    if (origin !== this && !this.destroyed && this.channel?.state === 'joined') {
       const changedClients = added.concat(updated).concat(removed);
       const update = awarenessProtocol.encodeAwarenessUpdate(this.awareness, changedClients);
       this.channel.send({
@@ -103,6 +105,7 @@ export class SupabaseBroadcastProvider {
   }
 
   destroy() {
+    this.destroyed = true;
     this.doc.off('update', this.onUpdate);
     this.awareness.off('update', this.onAwarenessUpdate);
     if (this.supabase?.removeChannel) {

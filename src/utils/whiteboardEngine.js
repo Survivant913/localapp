@@ -1019,11 +1019,18 @@ export const normalizeWhiteboardData = (raw) => {
             };
         }
     }
+    const meta = {};
+    if (src.meta && typeof src.meta === 'object') {
+        if (src.meta.timer && typeof src.meta.timer === 'object') meta.timer = src.meta.timer;
+        if (src.meta.workshopLock && typeof src.meta.workshopLock === 'object') meta.workshopLock = src.meta.workshopLock;
+        if (Array.isArray(src.meta.snapshots)) meta.snapshots = src.meta.snapshots;
+    }
     return {
         version: 1,
         bgStyle: ['dots', 'grid', 'plain'].includes(src.bgStyle) ? src.bgStyle : 'dots',
         elements: list,
         ...(Object.keys(portals).length > 0 ? { portals } : {}),
+        ...(Object.keys(meta).length > 0 ? { meta } : {}),
     };
 };
 
@@ -1057,6 +1064,11 @@ export const hydrateYDocFromBoard = (ydoc, board) => {
         if (!yMeta.get('bgStyle')) {
             yMeta.set('bgStyle', board.bg_style || norm.bgStyle || 'dots');
         }
+        if (norm.meta) {
+            if (norm.meta.timer && !yMeta.get('timer')) yMeta.set('timer', norm.meta.timer);
+            if (norm.meta.workshopLock && !yMeta.get('workshopLock')) yMeta.set('workshopLock', norm.meta.workshopLock);
+            if (Array.isArray(norm.meta.snapshots) && !yMeta.get('snapshots')) yMeta.set('snapshots', norm.meta.snapshots);
+        }
         if (yElements.size === 0 && norm.elements.length > 0) {
             for (const el of norm.elements) {
                 yElements.set(String(el.id), el);
@@ -1078,10 +1090,18 @@ export const hydrateYDocFromBoard = (ydoc, board) => {
     }, 'db-hydrate');
 };
 
-export const exportBoardSnapshotFromYDoc = (ydoc) => {
+export const exportBoardSnapshotFromYDoc = (ydoc, options = {}) => {
+    const includeYjsState = options?.includeYjsState !== false;
     const elements = readElementsFromYDoc(ydoc, null);
     const yMeta = ydoc.getMap('meta');
     const bgStyle = yMeta.get('bgStyle') || 'dots';
+    const metaOut = {};
+    const timerMeta = yMeta.get('timer');
+    if (timerMeta && typeof timerMeta === 'object') metaOut.timer = timerMeta;
+    const lockMeta = yMeta.get('workshopLock');
+    if (lockMeta && typeof lockMeta === 'object') metaOut.workshopLock = lockMeta;
+    const snapsMeta = yMeta.get('snapshots');
+    if (Array.isArray(snapsMeta) && snapsMeta.length > 0) metaOut.snapshots = snapsMeta;
 
     const portals = {};
     if (ydoc?.share && typeof ydoc.share.forEach === 'function') {
@@ -1104,8 +1124,9 @@ export const exportBoardSnapshotFromYDoc = (ydoc) => {
             bgStyle,
             elements,
             ...(Object.keys(portals).length > 0 ? { portals } : {}),
+            ...(Object.keys(metaOut).length > 0 ? { meta: metaOut } : {}),
         },
-        yjs_state: Array.from(Y.encodeStateAsUpdate(ydoc)),
+        yjs_state: includeYjsState ? Array.from(Y.encodeStateAsUpdate(ydoc)) : null,
         bg_style: bgStyle,
     };
 };
