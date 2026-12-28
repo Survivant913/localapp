@@ -25,6 +25,8 @@ export default function WhiteboardKpiBlock({
     const kpi = resolveKpiMetrics(el, allElements);
     const tables = (allElements || []).filter((e) => e && e.type === 'table');
 
+    const isLargeKpi = isFocusMode || Number(el.width || 290) >= 360 || Number(el.height || 175) >= 240;
+
     const keepSelectNoDrag = (e) => {
         onSelectElement?.(el.id);
         e.stopPropagation();
@@ -95,20 +97,20 @@ export default function WhiteboardKpiBlock({
                 </div>
             </div>
 
-            <div className="flex-1 min-h-0 p-3 flex flex-col justify-between gap-2 overflow-y-auto custom-scrollbar">
+            <div className={`flex-1 min-h-0 ${isLargeKpi ? 'p-4' : 'p-3'} flex flex-col justify-between gap-2 overflow-y-auto custom-scrollbar`}>
                 <div className="flex items-baseline justify-between gap-2 flex-wrap">
                     <div className="flex items-baseline gap-1 min-w-0">
-                        <span className="text-2xl sm:text-3xl font-mono font-extrabold tracking-tight text-zinc-900 dark:text-white truncate">
+                        <span className={`${isLargeKpi ? 'text-4xl sm:text-5xl' : 'text-2xl sm:text-3xl'} font-mono font-extrabold tracking-tight text-zinc-900 dark:text-white truncate`}>
                             {kpi.formattedValue || '0'}
                         </span>
                         {kpi.unit && (
-                            <span className="text-sm font-mono font-bold" style={{ color: color.swatch }}>
+                            <span className={`${isLargeKpi ? 'text-base sm:text-lg' : 'text-sm'} font-mono font-bold`} style={{ color: color.swatch }}>
                                 {kpi.unit}
                             </span>
                         )}
                     </div>
                     {trendTrim && (
-                        <span className={`px-2 py-0.5 rounded-full border text-[10px] font-mono font-bold shrink-0 ${trendStyle}`}>
+                        <span className={`px-2 py-0.5 rounded-full border ${isLargeKpi ? 'text-xs px-2.5 py-1' : 'text-[10px]'} font-mono font-bold shrink-0 ${trendStyle}`}>
                             {trendTrim}
                         </span>
                     )}

@@ -124,14 +124,14 @@ export default function WhiteboardFunnelBlock({
             <div
                 onPointerDown={keepSelectNoDrag}
                 onWheel={(e) => e.stopPropagation()}
-                className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-3 space-y-2.5"
+                className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-3 flex flex-col justify-evenly gap-2.5"
             >
                 {steps.map((st, idx) => {
                     const sc = getWhiteboardColor(st.color);
                     const barPct = Math.max(10, Math.min(100, st.pctFromFirst));
                     return (
-                        <div key={st.id} className="group/fst space-y-1">
-                            <div className="flex items-center justify-between gap-2 text-xs">
+                        <div key={st.id} className="group/fst flex-1 min-h-[42px] max-h-[88px] flex flex-col justify-center gap-1">
+                            <div className="flex items-center justify-between gap-2 text-xs shrink-0">
                                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                     <button
                                         type="button"
@@ -184,9 +184,9 @@ export default function WhiteboardFunnelBlock({
                                 </div>
                             </div>
 
-                            <div className="h-4 w-full bg-zinc-100 dark:bg-zinc-900 rounded-md flex items-center justify-center overflow-hidden px-1">
+                            <div className="flex-1 min-h-[16px] max-h-9 w-full bg-zinc-100 dark:bg-zinc-900 rounded-md flex items-center justify-center overflow-hidden p-0.5">
                                 <div
-                                    className="h-3 rounded transition-all duration-300 flex items-center justify-center text-[9px] font-mono font-bold text-white"
+                                    className="h-full rounded transition-all duration-300 flex items-center justify-center text-[10px] font-mono font-bold text-white"
                                     style={{ width: `${barPct}%`, backgroundColor: sc.swatch }}
                                 >
                                     {st.pctFromFirst >= 18 ? `${st.pctFromFirst}%` : ''}

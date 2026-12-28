@@ -287,7 +287,7 @@ export default function WhiteboardMoodboardBlock({
                                 key={it.id}
                                 className="group/mbimg relative rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] overflow-hidden flex flex-col"
                             >
-                                <div className={`w-full ${isFocusMode ? 'h-48' : 'h-28'} overflow-hidden bg-zinc-100 dark:bg-zinc-900`}>
+                                <div className={`w-full ${isFocusMode ? 'aspect-[4/3] min-h-[140px]' : 'aspect-[4/3] min-h-[88px]'} overflow-hidden bg-zinc-100 dark:bg-zinc-900`}>
                                     <img
                                         src={it.src}
                                         alt={it.caption || 'Moodboard'}

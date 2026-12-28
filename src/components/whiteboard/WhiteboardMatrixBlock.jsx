@@ -204,7 +204,7 @@ export default function WhiteboardMatrixBlock({
                                 e.stopPropagation();
                             }}
                             onChange={(e) => onUpdateElement(el.id, { yAxisLabel: e.target.value })}
-                            className="w-24 -rotate-90 bg-white dark:bg-[#141417] border border-zinc-300 dark:border-zinc-700 rounded px-1 text-center text-[9px] font-mono font-bold uppercase text-zinc-900 dark:text-white outline-none"
+                            className={`${isFocusMode || Number(el.height || 420) >= 480 ? 'w-36' : 'w-28'} -rotate-90 bg-white dark:bg-[#141417] border border-zinc-300 dark:border-zinc-700 rounded px-1 text-center text-[9px] font-mono font-bold uppercase text-zinc-900 dark:text-white outline-none`}
                         />
                     ) : (
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-zinc-500 -rotate-90 whitespace-nowrap">

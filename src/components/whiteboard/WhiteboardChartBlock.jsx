@@ -10,7 +10,7 @@ import {
 const CHART_TYPES = [
     { id: 'bar', label: 'Barres', icon: BarChart3 },
     { id: 'line', label: 'Courbe', icon: TrendingUp },
-    { id: 'donut', label: 'Donut', icon: PieChart },
+    { id: 'donut', label: 'Secteurs', icon: PieChart },
 ];
 
 const handleFieldKeyDown = (e) => {
@@ -110,66 +110,87 @@ export default function WhiteboardChartBlock({
 
         if (chartType === 'donut') {
             const total = points.reduce((acc, p) => acc + Math.max(0, Number(p.value) || 0), 0);
+            const isCompact = !isFocusMode && Number(el.width || 430) < 350 && !showConfig;
             const r = 46;
             const cx = 62;
             const cy = 62;
             let angle = -Math.PI / 2;
 
             return (
-                <div className="w-full h-full flex items-center justify-center gap-4 px-2">
-                    <svg viewBox="0 0 124 124" className="w-32 h-32 shrink-0 overflow-visible">
-                        {total <= 0 ? (
-                            <circle cx={cx} cy={cy} r={r} fill="none" stroke="currentColor" strokeWidth={18} className="text-zinc-200 dark:text-zinc-800" />
-                        ) : (
-                            points.map((pt, idx) => {
-                                const val = Math.max(0, Number(pt.value) || 0);
-                                const slice = (val / total) * Math.PI * 2;
-                                const pc = getWhiteboardColor(pt.color);
-                                const startAng = angle;
-                                angle += slice;
-                                if (slice <= 0.005) return null;
-                                if (slice >= Math.PI * 2 - 0.001) {
+                <div
+                    className={`w-full h-full min-h-0 flex items-center justify-center ${
+                        isCompact ? 'flex-col gap-2 px-2 py-1' : 'flex-row gap-4 sm:gap-6 px-3'
+                    }`}
+                >
+                    <div
+                        className={
+                            isCompact
+                                ? 'flex-1 min-h-[100px] w-full max-w-[200px] flex items-center justify-center'
+                                : 'h-full max-w-[54%] aspect-square min-w-[96px] min-h-[96px] flex items-center justify-center shrink-0'
+                        }
+                    >
+                        <svg viewBox="0 0 124 124" preserveAspectRatio="xMidYMid meet" className="w-full h-full overflow-visible">
+                            {total <= 0 ? (
+                                <circle cx={cx} cy={cy} r={r} fill="none" stroke="currentColor" strokeWidth={18} className="text-zinc-200 dark:text-zinc-800" />
+                            ) : (
+                                points.map((pt, idx) => {
+                                    const val = Math.max(0, Number(pt.value) || 0);
+                                    const slice = (val / total) * Math.PI * 2;
+                                    const pc = getWhiteboardColor(pt.color);
+                                    const startAng = angle;
+                                    angle += slice;
+                                    if (slice <= 0.005) return null;
+                                    if (slice >= Math.PI * 2 - 0.001) {
+                                        return (
+                                            <circle
+                                                key={pt.id}
+                                                cx={cx}
+                                                cy={cy}
+                                                r={r}
+                                                fill="none"
+                                                stroke={pc.swatch}
+                                                strokeWidth={22}
+                                                onMouseEnter={() => setHoverIdx(idx)}
+                                                onMouseLeave={() => setHoverIdx(null)}
+                                            />
+                                        );
+                                    }
+                                    const x1 = cx + r * Math.cos(startAng);
+                                    const y1 = cy + r * Math.sin(startAng);
+                                    const x2 = cx + r * Math.cos(startAng + slice);
+                                    const y2 = cy + r * Math.sin(startAng + slice);
+                                    const large = slice > Math.PI ? 1 : 0;
                                     return (
-                                        <circle
+                                        <path
                                             key={pt.id}
-                                            cx={cx}
-                                            cy={cy}
-                                            r={r}
-                                            fill="none"
-                                            stroke={pc.swatch}
-                                            strokeWidth={22}
+                                            d={`M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`}
+                                            fill={pc.swatch}
+                                            opacity={hoverIdx === null || hoverIdx === idx ? 0.92 : 0.45}
+                                            className="transition-opacity cursor-pointer"
                                             onMouseEnter={() => setHoverIdx(idx)}
                                             onMouseLeave={() => setHoverIdx(null)}
                                         />
                                     );
-                                }
-                                const x1 = cx + r * Math.cos(startAng);
-                                const y1 = cy + r * Math.sin(startAng);
-                                const x2 = cx + r * Math.cos(startAng + slice);
-                                const y2 = cy + r * Math.sin(startAng + slice);
-                                const large = slice > Math.PI ? 1 : 0;
-                                return (
-                                    <path
-                                        key={pt.id}
-                                        d={`M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`}
-                                        fill={pc.swatch}
-                                        opacity={hoverIdx === null || hoverIdx === idx ? 0.92 : 0.45}
-                                        className="transition-opacity cursor-pointer"
-                                        onMouseEnter={() => setHoverIdx(idx)}
-                                        onMouseLeave={() => setHoverIdx(null)}
-                                    />
-                                );
-                            })
-                        )}
-                        <circle cx={cx} cy={cy} r={26} className="fill-white dark:fill-[#141417]" />
-                        <text x={cx} y={cy + 3} textAnchor="middle" className="fill-zinc-900 dark:fill-white text-[10px] font-mono font-bold">
-                            {hoverIdx !== null && points[hoverIdx]
-                                ? formatCompact(points[hoverIdx].value, resolved.unit)
-                                : formatCompact(total, resolved.unit)}
-                        </text>
-                    </svg>
+                                })
+                            )}
+                            <circle cx={cx} cy={cy} r={26} className="fill-white dark:fill-[#141417]" />
+                            <text x={cx} y={cy + 3} textAnchor="middle" className="fill-zinc-900 dark:fill-white text-[10px] font-mono font-bold">
+                                {hoverIdx !== null && points[hoverIdx]
+                                    ? formatCompact(points[hoverIdx].value, resolved.unit)
+                                    : formatCompact(total, resolved.unit)}
+                            </text>
+                        </svg>
+                    </div>
 
-                    <div className="flex-1 min-w-0 max-h-full overflow-y-auto custom-scrollbar space-y-1 text-[10px] font-mono">
+                    <div
+                        className={`${
+                            isCompact
+                                ? 'w-full max-h-[42%] text-[10px] space-y-1'
+                                : isFocusMode
+                                    ? 'flex-1 min-w-0 max-w-[340px] max-h-full text-xs space-y-1.5'
+                                    : 'flex-1 min-w-0 max-w-[300px] max-h-full text-[10px] sm:text-[11px] space-y-1'
+                        } overflow-y-auto custom-scrollbar font-mono`}
+                    >
                         {points.map((pt, idx) => {
                             const val = Math.max(0, Number(pt.value) || 0);
                             const pct = total > 0 ? Math.round((val / total) * 100) : 0;
@@ -386,7 +407,7 @@ export default function WhiteboardChartBlock({
             </div>
 
             <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2">
-                <div className={`${showConfig ? 'h-44 shrink-0' : 'flex-1 min-h-0'} w-full`}>
+                <div className={`${showConfig ? (isFocusMode ? 'h-[48%] min-h-[210px] max-h-[380px] shrink-0' : 'h-44 shrink-0') : 'flex-1 min-h-0'} w-full`}>
                     {renderSvgChart()}
                 </div>
 
