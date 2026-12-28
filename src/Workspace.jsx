@@ -5,8 +5,9 @@ import {
   Plus, FileText, Users, ArrowLeft, Trash2,
   Activity, DollarSign, Share2, X,
   Maximize, Minimize, Swords, Printer, Loader2, LogOut,
-  LayoutList, MessageSquare, LayoutDashboard
+  LayoutList, MessageSquare, LayoutDashboard, LayoutGrid, ArrowRight, Folder
 } from 'lucide-react';
+import { isWorkspaceFolderRecord, parseWorkspaceRecord } from './utils/workspaceTree';
 import WorkspaceEditor from './components/WorkspaceEditor';
 import WorkspaceStrategy from './components/WorkspaceStrategy';
 import WorkspaceMindmap from './components/WorkspaceMindmap';
@@ -18,14 +19,14 @@ import WorkspaceChat from './components/WorkspaceChat';
 
 // --- MODULES ---
 const MODULES = [
-    { id: 'editor', label: 'Carnet', icon: FileText },
-    { id: 'business', label: 'Stratégie', icon: Users },
-    { id: 'mindmap', label: 'Mindmap', icon: Activity },
-    { id: 'finance', label: 'Finance', icon: DollarSign },
-    { id: 'competitors', label: 'Concurrence', icon: Swords },
-    { id: 'kanban', label: 'Tâches', icon: LayoutList },
-    { id: 'analytics', label: 'Analyses', icon: LayoutDashboard },
-    { id: 'chat', label: 'Discussion', icon: MessageSquare },
+    { id: 'editor', label: 'Carnet', menuTitle: 'Carnet & Dossiers', desc: 'Dossiers, sous-dossiers et documents structurés', icon: FileText },
+    { id: 'business', label: 'Stratégie', menuTitle: 'Stratégie', desc: 'Business Model Canvas et analyse SWOT', icon: Users },
+    { id: 'mindmap', label: 'Mindmap', menuTitle: 'Mindmap', desc: 'Arborescence d’idées et structure visuelle', icon: Activity },
+    { id: 'finance', label: 'Finance', menuTitle: 'Finance', desc: 'Scénarios financiers et rentabilité', icon: DollarSign },
+    { id: 'competitors', label: 'Concurrence', menuTitle: 'Concurrence', desc: 'Radar comparatif, forces et faiblesses', icon: Swords },
+    { id: 'kanban', label: 'Tâches', menuTitle: 'Tâches', desc: 'Tableau Kanban et suivi d’équipe', icon: LayoutList },
+    { id: 'analytics', label: 'Analyses', menuTitle: 'Analyses', desc: 'Graphiques, métriques et objectifs', icon: LayoutDashboard },
+    { id: 'chat', label: 'Discussion', menuTitle: 'Discussion', desc: 'Messagerie dédiée à cet espace', icon: MessageSquare },
 ];
 
 // ==========================================
@@ -145,10 +146,26 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
     const [activeVenture, setActiveVenture] = useState(null);
     const loading = false;
     const [newVentureTitle, setNewVentureTitle] = useState("");
-    const [activeModuleId, setActiveModuleId] = useState('editor');
+    const [activeModuleId, setActiveModuleId] = useState('menu');
+    const [hubStats, setHubStats] = useState(null);
     const [isExporting, setIsExporting] = useState(false);
     const [showShareModal, setShowShareModal] = useState(false);
     const [currentUserEmail, setCurrentUserEmail] = useState('');
+
+    useEffect(() => {
+        if (!activeVenture) setWorkspaceFocus?.(false);
+    }, [activeVenture, setWorkspaceFocus]);
+
+    const openVenture = (venture, targetModule = 'menu') => {
+        setActiveVenture(venture);
+        setActiveModuleId(targetModule);
+    };
+
+    const closeVenture = () => {
+        setActiveVenture(null);
+        setWorkspaceFocus?.(false);
+        setActiveModuleId('menu');
+    };
 
     useEffect(() => {
         if (data?.profile?.email) {
@@ -161,6 +178,7 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
             const v = ventures.find(ven => String(ven.id) === String(navigationId));
             if (v) {
                 setActiveVenture(v);
+                setActiveModuleId('menu');
                 if (setNavigationId) setNavigationId(null);
             }
         }
@@ -181,9 +199,7 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                     const v = ventures.find(ven => String(ven.id) === String(dl.itemId));
                     if (v) {
                         setActiveVenture(v);
-                        if (dl.subTab && MODULES.some(m => m.id === dl.subTab)) {
-                            setActiveModuleId(dl.subTab);
-                        }
+                        setActiveModuleId(dl.subTab && MODULES.some(m => m.id === dl.subTab) ? dl.subTab : 'menu');
                         localStorage.removeItem('pendingDeepLink');
                         if (setNavigationId) setNavigationId(null);
                     }
@@ -202,13 +218,54 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
         return () => window.removeEventListener('alife:deeplink', onDeepLinkEvt);
     }, [ventures, setNavigationId]);
 
-    // --- NOUVEAU : EJECTION AUTOMATIQUE GHOST KILLER ---
+    // --- GHOST KILLER + STATS HUB MENU ---
     useEffect(() => {
         if (activeVenture && !ventures.find(v => String(v.id) === String(activeVenture.id))) {
             setActiveVenture(null);
             setWorkspaceFocus(false);
         }
     }, [ventures, activeVenture, setWorkspaceFocus]);
+
+    useEffect(() => {
+        if (!activeVenture?.id || activeModuleId !== 'menu') return;
+        let cancelled = false;
+        const vid = activeVenture.id;
+
+        Promise.allSettled([
+            supabase.from('venture_pages').select('id, content').eq('venture_id', vid),
+            supabase.from('venture_strategies').select('id').eq('venture_id', vid),
+            supabase.from('venture_mindmaps').select('content').eq('venture_id', vid).maybeSingle(),
+            supabase.from('venture_competitors').select('id', { count: 'exact', head: true }).eq('venture_id', vid),
+            supabase.from('venture_kanban').select('content').eq('venture_id', vid).maybeSingle(),
+            supabase.from('venture_analytics').select('id', { count: 'exact', head: true }).eq('venture_id', vid),
+            supabase.from('venture_chats').select('id', { count: 'exact', head: true }).eq('venture_id', vid),
+        ]).then(([pagesRes, stratRes, mindRes, compRes, kanbanRes, analyticsRes, chatRes]) => {
+            if (cancelled) return;
+            const rawPages = pagesRes.status === 'fulfilled' ? (pagesRes.value.data || []) : [];
+            const foldersCount = rawPages.filter((r) => isWorkspaceFolderRecord(r)).length;
+            const docsCount = rawPages.length - foldersCount;
+            const stratCount = stratRes.status === 'fulfilled' ? (stratRes.value.data || []).length : 0;
+            const mindNodes = mindRes.status === 'fulfilled' && Array.isArray(mindRes.value.data?.content) ? mindRes.value.data.content.length : 0;
+            const compCount = compRes.status === 'fulfilled' ? (compRes.value.count || 0) : 0;
+            const kanbanContent = kanbanRes.status === 'fulfilled' ? kanbanRes.value.data?.content : null;
+            const kanbanCount = Array.isArray(kanbanContent?.tasks) ? kanbanContent.tasks.length : (Array.isArray(kanbanContent) ? kanbanContent.length : 0);
+            const chartsCount = analyticsRes.status === 'fulfilled' ? (analyticsRes.value.count || 0) : 0;
+            const msgCount = chatRes.status === 'fulfilled' ? (chatRes.value.count || 0) : 0;
+
+            setHubStats({
+                editor: `${foldersCount} dossier${foldersCount > 1 ? 's' : ''} · ${docsCount} doc${docsCount > 1 ? 's' : ''}`,
+                business: stratCount > 0 ? `${stratCount} section${stratCount > 1 ? 's' : ''} active${stratCount > 1 ? 's' : ''}` : 'Canvas & SWOT',
+                mindmap: mindNodes > 0 ? `${mindNodes} nœud${mindNodes > 1 ? 's' : ''}` : 'Carte mentale',
+                finance: '3 scénarios',
+                competitors: compCount > 0 ? `${compCount} concurrent${compCount > 1 ? 's' : ''}` : 'Analyse marché',
+                kanban: kanbanCount > 0 ? `${kanbanCount} tâche${kanbanCount > 1 ? 's' : ''}` : 'Tableau Kanban',
+                analytics: chartsCount > 0 ? `${chartsCount} graphique${chartsCount > 1 ? 's' : ''}` : 'Suivi KPI',
+                chat: msgCount > 0 ? `${msgCount} message${msgCount > 1 ? 's' : ''}` : 'Échanges équipe',
+            });
+        });
+
+        return () => { cancelled = true; };
+    }, [activeVenture?.id, activeModuleId]);
 
     const createVenture = async () => {
         if (!newVentureTitle.trim()) return;
@@ -319,7 +376,9 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                 supabase.from('venture_analytics').select('*').eq('venture_id', activeVenture.id)
             ]);
 
-            const pagesData = pages.data || [];
+            const pagesData = (pages.data || [])
+                .filter(p => !isWorkspaceFolderRecord(p))
+                .map(p => ({ ...p, content: parseWorkspaceRecord(p).cleanHtml }));
             const stratData = strat.data || [];
             const f = fin.data?.scenarios || { realistic: {}, optimistic: {}, pessimistic: {} };
             const compData = comps.data || [];
@@ -614,30 +673,38 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
             <div className="fade-in p-6 max-w-6xl mx-auto space-y-8">
                 <div className="flex justify-between items-center">
                     <h2 className="text-2xl font-bold text-zinc-900 dark:text-white tracking-tight">Workspace</h2>
-                    <button 
-                        onClick={() => setWorkspaceFocus(!workspaceFocus)}
-                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold border transition-colors ${workspaceFocus ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'}`}
-                    >
-                        <Maximize size={15} className={workspaceFocus ? 'hidden' : 'block'}/>
-                        <Minimize size={15} className={workspaceFocus ? 'block' : 'hidden'}/>
-                        {workspaceFocus ? "Quitter Focus" : "Focus"}
-                    </button>
                 </div>
-                <div className="bg-white dark:bg-[#111113] p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 flex gap-2"><input type="text" value={newVentureTitle} onChange={(e) => setNewVentureTitle(e.target.value)} placeholder="Nouveau projet..." className="flex-1 bg-transparent px-4 outline-none text-zinc-900 dark:text-white text-sm" onKeyDown={(e) => e.key === 'Enter' && createVenture()} /><button onClick={createVenture} className="bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] px-5 py-2 rounded-lg font-semibold hover:opacity-90 transition-all"><Plus size={18}/></button></div>{loading ? <div className="text-center py-20 text-zinc-500">Chargement...</div> : (<div className="grid grid-cols-1 md:grid-cols-3 gap-5">{ventures.map(v => (<div key={v.id} onClick={() => setActiveVenture(v)} className="group bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer relative transition-all"><button onClick={(e) => deleteVenture(v, e)} className="absolute top-4 right-4 text-zinc-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity" title={v.isShared ? "Quitter le projet" : "Supprimer le projet"}>{v.isShared ? <LogOut size={16}/> : <Trash2 size={16}/>}</button><h3 className="text-lg font-bold text-zinc-900 dark:text-white mb-2">{v.title}</h3><div className="text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-white text-xs font-mono uppercase tracking-wider mt-4 flex items-center gap-2 transition-colors">Ouvrir <ArrowLeft size={14} className="rotate-180"/></div></div>))}</div>)}</div>
+                <div className="bg-white dark:bg-[#111113] p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 flex gap-2"><input type="text" value={newVentureTitle} onChange={(e) => setNewVentureTitle(e.target.value)} placeholder="Nouveau projet..." className="flex-1 bg-transparent px-4 outline-none text-zinc-900 dark:text-white text-sm" onKeyDown={(e) => e.key === 'Enter' && createVenture()} /><button onClick={createVenture} className="bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] px-5 py-2 rounded-lg font-semibold hover:opacity-90 transition-all"><Plus size={18}/></button></div>{loading ? <div className="text-center py-20 text-zinc-500">Chargement...</div> : (<div className="grid grid-cols-1 md:grid-cols-3 gap-5">{ventures.map(v => (<div key={v.id} onClick={() => openVenture(v)} className="group bg-white dark:bg-[#111113] p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer relative transition-all"><button onClick={(e) => deleteVenture(v, e)} className="absolute top-4 right-4 text-zinc-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity" title={v.isShared ? "Quitter le projet" : "Supprimer le projet"}>{v.isShared ? <LogOut size={16}/> : <Trash2 size={16}/>}</button><h3 className="text-lg font-bold text-zinc-900 dark:text-white mb-2">{v.title}</h3><div className="text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-white text-xs font-mono uppercase tracking-wider mt-4 flex items-center gap-2 transition-colors">Ouvrir <ArrowLeft size={14} className="rotate-180"/></div></div>))}</div>)}</div>
         );
     }
+
+    const activeModuleObj = MODULES.find(m => m.id === activeModuleId) || null;
 
     return (
         <div className="h-full flex flex-col bg-zinc-50 dark:bg-[#09090b]">
             <header className="h-12 bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between px-4 shrink-0 z-20">
-                <div className="flex items-center gap-4">
-                    <button onClick={() => setActiveVenture(null)} className="p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white"><ArrowLeft size={18}/></button>
-                    <h2 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-                        {activeVenture.title}
-                        {activeVenture.isShared && <span className="bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-[10px] px-2 py-0.5 rounded font-mono uppercase">Partagé</span>}
+                <div className="flex items-center gap-3 min-w-0">
+                    <button onClick={closeVenture} className="p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white" title="Retour aux workspaces"><ArrowLeft size={18}/></button>
+                    <h2
+                        onClick={() => setActiveModuleId('menu')}
+                        className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-2 cursor-pointer hover:opacity-80 truncate"
+                        title="Revenir au menu du workspace"
+                    >
+                        <span className="truncate">{activeVenture.title}</span>
+                        {activeVenture.isShared && <span className="bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-[10px] px-2 py-0.5 rounded font-mono uppercase shrink-0">Partagé</span>}
                     </h2>
+                    {activeModuleObj && (
+                        <button
+                            type="button"
+                            onClick={() => setActiveModuleId('menu')}
+                            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 shrink-0"
+                            title="Revenir au menu des modules"
+                        >
+                            <LayoutGrid size={12} /> Menu <span className="opacity-40">/</span> <span className="font-bold text-zinc-900 dark:text-white">{activeModuleObj.label}</span>
+                        </button>
+                    )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                     {!activeVenture.isShared && (
                         <button 
                             onClick={() => setShowShareModal(true)}
@@ -648,10 +715,10 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                     )}
                     <button 
                         onClick={() => setWorkspaceFocus(!workspaceFocus)}
-                        className="flex items-center gap-2 px-3 py-1.5 bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-lg text-xs font-semibold hover:border-zinc-400 dark:hover:border-zinc-600 transition-colors"
+                        className={`flex items-center gap-2 px-3 py-1.5 border rounded-lg text-xs font-semibold transition-colors ${workspaceFocus ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white' : 'bg-zinc-100 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'}`}
                         title={workspaceFocus ? "Quitter le mode focus" : "Mode focus"}
                     >
-                        <Maximize size={13}/>
+                        {workspaceFocus ? <Minimize size={13}/> : <Maximize size={13}/>}
                         {workspaceFocus ? "Quitter Focus" : "Focus"}
                     </button>
                     <button 
@@ -665,7 +732,95 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                 </div>
             </header>
             {showShareModal && <ShareModal venture={activeVenture} data={data} updateData={updateData} onClose={() => setShowShareModal(false)} />}
-            <div className="flex-1 flex overflow-hidden"><nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">{MODULES.map(module => (<button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}><module.icon size={18}/></button>))}</nav><main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">{activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}{activeModuleId === 'analytics' && <WorkspaceAnalytics venture={activeVenture} currentUserEmail={currentUserEmail} />}{activeModuleId === 'chat' && <WorkspaceChat venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}</main></div>
+            <div className="flex-1 flex overflow-hidden">
+                <nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">
+                    <button
+                        onClick={() => setActiveModuleId('menu')}
+                        className={`p-2.5 rounded-xl transition-all ${activeModuleId === 'menu' ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`}
+                        title="Menu du Workspace"
+                    >
+                        <LayoutGrid size={18}/>
+                    </button>
+                    <div className="w-6 h-px bg-zinc-800 my-1" />
+                    {MODULES.map(module => (
+                        <button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}>
+                            <module.icon size={18}/>
+                        </button>
+                    ))}
+                </nav>
+                <main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">
+                    {activeModuleId === 'menu' && (
+                        <div className="h-full overflow-y-auto custom-scrollbar p-6 md:p-10 bg-zinc-50/60 dark:bg-[#09090b]">
+                            <div className="max-w-5xl mx-auto space-y-6">
+                                <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
+                                    <div>
+                                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-400">
+                                            Espace de travail
+                                        </span>
+                                        <h1 className="text-2xl sm:text-3xl font-black text-zinc-900 dark:text-white tracking-tight mt-0.5">
+                                            {activeVenture.title}
+                                        </h1>
+                                        <p className="text-xs text-zinc-500 mt-1">
+                                            Choisissez l’outil dans lequel vous souhaitez travailler.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setActiveModuleId('editor')}
+                                        className="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90 flex items-center gap-2"
+                                    >
+                                        <Folder size={14} /> Ouvrir le Carnet
+                                    </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                                    {MODULES.map((m) => {
+                                        const IconComp = m.icon;
+                                        const stat = hubStats?.[m.id];
+                                        return (
+                                            <button
+                                                key={m.id}
+                                                type="button"
+                                                onClick={() => setActiveModuleId(m.id)}
+                                                className="group text-left p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] hover:border-zinc-400 dark:hover:border-zinc-600 transition-all flex flex-col justify-between gap-4 shadow-sm hover:shadow-md"
+                                            >
+                                                <div className="space-y-3">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-[#09090b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-100 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b] transition-colors">
+                                                            <IconComp size={18} />
+                                                        </div>
+                                                        <ArrowRight size={15} className="text-zinc-300 dark:text-zinc-700 group-hover:text-zinc-900 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
+                                                    </div>
+                                                    <div>
+                                                        <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
+                                                            {m.menuTitle || m.label}
+                                                        </h3>
+                                                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
+                                                            {m.desc}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-[10px] font-mono text-zinc-400 flex items-center justify-between">
+                                                    <span>{stat || 'Ouvrir'}</span>
+                                                    <span className="uppercase tracking-wider text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-white font-bold">Accéder</span>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                    {activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                    {activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                    {activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                    {activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                    {activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                    {activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}
+                    {activeModuleId === 'analytics' && <WorkspaceAnalytics venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                    {activeModuleId === 'chat' && <WorkspaceChat venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}
+                </main>
+            </div>
         </div>
     );
 }
