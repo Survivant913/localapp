@@ -563,6 +563,7 @@ export default function WhiteboardCanvas({
         setEditingId(null);
         setEditingConnectorId(null);
         setOpenCommentId(null);
+        setConfirmRestoreId(null);
         setPresentingIndex(null);
         syncFromYDoc();
 
@@ -610,8 +611,13 @@ export default function WhiteboardCanvas({
             setSplitElements([]);
             return;
         }
+        if (!elementsById.has(splitPortal.id)) {
+            setSplitPortal(null);
+            setSplitElements([]);
+            return;
+        }
         setSplitElements(readElementsFromYDoc(ydocRef.current, splitPortal.portalId));
-    }, [splitPortal]);
+    }, [splitPortal, elementsById]);
 
     // Capture globale window pour éviter qu'un drag/lasso/dessin reste bloqué hors zone
     useEffect(() => {
@@ -1306,6 +1312,10 @@ export default function WhiteboardCanvas({
             if (e.key === 'Escape') {
                 setContextMenu(null);
                 setFollowClientId(null);
+                if (openCommentId) {
+                    setOpenCommentId(null);
+                    return;
+                }
                 if (editingId) {
                     setEditingId(null);
                     return;
@@ -1385,7 +1395,7 @@ export default function WhiteboardCanvas({
             window.removeEventListener('keyup', onKeyUp);
             window.removeEventListener('paste', onPaste);
         };
-    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail, presentingIndex, goToPresentationSlide, tool]);
+    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail, presentingIndex, goToPresentationSlide, tool, openCommentId]);
 
     // --- ZOOM & PAN CAMÉRA ---
     const zoomByFactor = (factor, anchorClientX = null, anchorClientY = null) => {
@@ -2228,6 +2238,11 @@ export default function WhiteboardCanvas({
         [elements, mindmapVisibility, hideResolvedComments]
     );
 
+    const levelSnapshots = useMemo(
+        () => snapshots.filter((s) => (s.portalId || null) === (activePortalId || null)),
+        [snapshots, activePortalId]
+    );
+
     const handleAlign = (mode) => {
         const patches = alignElements(selectedBoxElements, mode);
         if (patches.length === 0) return;
@@ -2667,7 +2682,7 @@ export default function WhiteboardCanvas({
                             title="Points de contrôle & historique des versions"
                         >
                             <History size={13} />
-                            <span>Versions{snapshots.length > 0 ? ` (${snapshots.length})` : ''}</span>
+                            <span>Versions{levelSnapshots.length > 0 ? ` (${levelSnapshots.length})` : ''}</span>
                         </button>
                         {showHistoryMenu && (
                             <div className="absolute right-0 mt-1.5 w-72 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 z-50 space-y-2.5 text-xs font-mono">
@@ -2697,12 +2712,12 @@ export default function WhiteboardCanvas({
                                 )}
 
                                 <div className="max-h-56 overflow-y-auto custom-scrollbar space-y-1.5">
-                                    {snapshots.length === 0 ? (
+                                    {levelSnapshots.length === 0 ? (
                                         <p className="text-[11px] text-zinc-400 italic py-2 text-center">
-                                            Aucun point enregistré.
+                                            Aucun point enregistré sur ce niveau.
                                         </p>
                                     ) : (
-                                        snapshots.map((snap) => {
+                                        levelSnapshots.map((snap) => {
                                             const diff = computeSnapshotDiff(snap.elements, elements);
                                             const isConfirm = confirmRestoreId === snap.id;
                                             return (
@@ -2879,7 +2894,7 @@ export default function WhiteboardCanvas({
                 </div>
             </div>
 
-            {(followClientId || !canEdit || (workshopLock?.locked && isOwner)) && (
+            {(followClientId || !canEdit || (workshopLock?.locked && isOwner && selectedElements.length === 0)) && (
                 <div className="absolute top-[68px] left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-zinc-900/95 dark:bg-white/95 text-white dark:text-black text-[11px] font-mono font-bold shadow-xl flex items-center gap-2">
                     {isWorkshopLockedForMe || workshopLock?.locked ? <Lock size={12} /> : <Eye size={12} />}
                     {followClientId
@@ -3891,7 +3906,7 @@ export default function WhiteboardCanvas({
 
             {splitPortal && (
                 <WhiteboardSplitPanel
-                    portal={splitPortal}
+                    portal={elementsById.get(splitPortal.id) || splitPortal}
                     elements={splitElements}
                     canEdit={canEdit}
                     userEmail={userEmail}

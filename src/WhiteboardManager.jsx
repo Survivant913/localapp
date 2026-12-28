@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     PenTool, Plus, Search, Users, Trash2, Edit3, Check, X, LogOut,
     Copy, RefreshCw, AlertTriangle, Grid, CircleDot, Square, ArrowRight,
-    Layers, Eye, Upload, BookmarkPlus, Shield
+    Layers, Eye, Upload, BookmarkPlus
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import {
@@ -18,127 +18,12 @@ import {
 import ShareWhiteboardModal from './components/whiteboard/ShareWhiteboardModal';
 import WhiteboardCanvas from './components/whiteboard/WhiteboardCanvas';
 
-export const WHITEBOARD_SETUP_SQL = `-- Script SQL à coller dans Supabase -> SQL Editor (idempotent)
-CREATE TABLE IF NOT EXISTS public.whiteboards (
-  id text NOT NULL PRIMARY KEY,
-  user_id uuid NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
-  title text NOT NULL DEFAULT 'Nouveau Tableau Blanc',
-  bg_style text NOT NULL DEFAULT 'dots',
-  data jsonb NOT NULL DEFAULT '{"version":1,"bgStyle":"dots","elements":[]}'::jsonb,
-  yjs_state jsonb,
-  created_at timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now()),
-  updated_at timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
-CREATE TABLE IF NOT EXISTS public.whiteboard_shares (
-  id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
-  board_id text NOT NULL REFERENCES public.whiteboards(id) ON DELETE CASCADE,
-  user_email text NOT NULL,
-  owner_id uuid NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
-  role text NOT NULL DEFAULT 'editor',
-  created_at timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now()),
-  CONSTRAINT whiteboard_shares_unique UNIQUE (board_id, user_email)
-);
-
-CREATE OR REPLACE FUNCTION public.has_whiteboard_share_access(target_board_id text, require_editor boolean DEFAULT false)
-RETURNS boolean
-LANGUAGE sql
-SECURITY DEFINER
-STABLE
-SET search_path = public
-AS $$
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.whiteboard_shares ws
-    WHERE ws.board_id = target_board_id
-      AND lower(trim(ws.user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-      AND (NOT require_editor OR coalesce(lower(ws.role), 'editor') <> 'viewer')
-  );
-$$;
-GRANT EXECUTE ON FUNCTION public.has_whiteboard_share_access(text, boolean) TO authenticated;
-
-ALTER TABLE public.whiteboards ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.whiteboard_shares ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.whiteboards REPLICA IDENTITY FULL;
-ALTER TABLE public.whiteboard_shares REPLICA IDENTITY FULL;
-
-DROP POLICY IF EXISTS "whiteboards_select" ON public.whiteboards;
-CREATE POLICY "whiteboards_select" ON public.whiteboards FOR SELECT
-  USING (
-    user_id = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM public.whiteboard_shares ws
-      WHERE ws.board_id = whiteboards.id
-        AND lower(trim(ws.user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-    )
-  );
-
-DROP POLICY IF EXISTS "whiteboards_insert" ON public.whiteboards;
-CREATE POLICY "whiteboards_insert" ON public.whiteboards FOR INSERT
-  WITH CHECK (user_id = auth.uid());
-
-DROP POLICY IF EXISTS "whiteboards_update" ON public.whiteboards;
-CREATE POLICY "whiteboards_update" ON public.whiteboards FOR UPDATE
-  USING (
-    user_id = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM public.whiteboard_shares ws
-      WHERE ws.board_id = whiteboards.id
-        AND lower(trim(ws.user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-        AND coalesce(lower(ws.role), 'editor') <> 'viewer'
-    )
-  );
-
-DROP POLICY IF EXISTS "whiteboards_delete" ON public.whiteboards;
-CREATE POLICY "whiteboards_delete" ON public.whiteboards FOR DELETE
-  USING (user_id = auth.uid());
-
-DROP POLICY IF EXISTS "whiteboard_shares_select" ON public.whiteboard_shares;
-CREATE POLICY "whiteboard_shares_select" ON public.whiteboard_shares FOR SELECT
-  USING (
-    owner_id = auth.uid()
-    OR lower(trim(user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-  );
-
-DROP POLICY IF EXISTS "whiteboard_shares_insert" ON public.whiteboard_shares;
-CREATE POLICY "whiteboard_shares_insert" ON public.whiteboard_shares FOR INSERT
-  WITH CHECK (owner_id = auth.uid());
-
-DROP POLICY IF EXISTS "whiteboard_shares_update" ON public.whiteboard_shares;
-CREATE POLICY "whiteboard_shares_update" ON public.whiteboard_shares FOR UPDATE
-  USING (owner_id = auth.uid());
-
-DROP POLICY IF EXISTS "whiteboard_shares_delete" ON public.whiteboard_shares;
-CREATE POLICY "whiteboard_shares_delete" ON public.whiteboard_shares FOR DELETE
-  USING (
-    owner_id = auth.uid()
-    OR lower(trim(user_email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-  );
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'whiteboards') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.whiteboards;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'whiteboard_shares') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.whiteboard_shares;
-  END IF;
-  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'notifications') THEN
-    ALTER TABLE public.notifications REPLICA IDENTITY FULL;
-    IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'notifications') THEN
-      ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
-    END IF;
-  END IF;
-END $$;`;
-
 export default function WhiteboardManager({ currentUser, data, updateData }) {
     const [boards, setBoards] = useState([]);
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
     const [schemaMissing, setSchemaMissing] = useState(false);
-    const [showSqlPanel, setShowSqlPanel] = useState(false);
     const [dbErrorMsg, setDbErrorMsg] = useState('');
-    const [copiedSql, setCopiedSql] = useState(false);
     const [isDraggingJson, setIsDraggingJson] = useState(false);
     const [hubToast, setHubToast] = useState('');
 
@@ -203,8 +88,8 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
         }
     };
 
-    const saveCustomTemplate = ({ name, elements, bgStyle }) => {
-        const tpl = buildCustomTemplateFromBoard({ name, elements, bgStyle });
+    const saveCustomTemplate = ({ name, elements, bgStyle, portals = null }) => {
+        const tpl = buildCustomTemplateFromBoard({ name, elements, bgStyle, portals });
         const nextList = [tpl, ...customTemplates.filter((t) => String(t.id) !== String(tpl.id))];
         persistCustomTemplates(nextList);
         setHubToast(`Modèle « ${tpl.name} » enregistré`);
@@ -762,19 +647,6 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                         </div>
                         <button
                             type="button"
-                            onClick={() => setShowSqlPanel((v) => !v)}
-                            className={`px-2.5 py-2 rounded-xl border transition-colors inline-flex items-center gap-1.5 text-[11px] font-bold ${
-                                showSqlPanel || dbErrorMsg
-                                    ? 'bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400'
-                                    : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
-                            }`}
-                            title="Script SQL & permissions collaboratives Supabase"
-                        >
-                            <Shield size={14} />
-                            <span>Config SQL</span>
-                        </button>
-                        <button
-                            type="button"
                             onClick={fetchWhiteboards}
                             className="p-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
                             title="Actualiser"
@@ -791,51 +663,26 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                     </div>
                 </div>
 
-                {/* MIGRATION / RÉPARATION SQL COLLABORATIVE */}
-                {(schemaMissing || showSqlPanel || dbErrorMsg) && (
-                    <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 space-y-3">
-                        <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-3">
-                                <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
-                                <div>
-                                    <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
-                                        {schemaMissing
-                                            ? 'Initialisation requise dans Supabase (1 seule fois)'
-                                            : dbErrorMsg
-                                                ? 'Erreur permissions / RLS collaboratif Supabase'
-                                                : 'Script SQL Collaboratif & Temps Réel Supabase'}
-                                    </h3>
-                                    <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
-                                        {dbErrorMsg
-                                            ? `Détail : ${dbErrorMsg}. Exécutez ce script SQL idempotent dans Supabase SQL Editor puis cliquez sur Vérifier.`
-                                            : 'Copiez et exécutez ce script SQL dans votre Supabase SQL Editor pour activer les tables, politiques d’accès invités (RLS) et la diffusion temps réel.'}
-                                    </p>
-                                </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        navigator.clipboard?.writeText(WHITEBOARD_SETUP_SQL);
-                                        setCopiedSql(true);
-                                        setTimeout(() => setCopiedSql(false), 2000);
-                                    }}
-                                    className="px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-mono font-bold flex items-center gap-1.5"
-                                >
-                                    <Copy size={13} /> {copiedSql ? 'Copié !' : 'Copier le SQL'}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={fetchWhiteboards}
-                                    className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-zinc-800"
-                                >
-                                    Vérifier
-                                </button>
+                {(schemaMissing || dbErrorMsg) && (
+                    <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <AlertTriangle size={18} className="text-amber-500 shrink-0" />
+                            <div className="min-w-0">
+                                <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
+                                    Synchronisation momentanément indisponible
+                                </h3>
+                                <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
+                                    {dbErrorMsg || 'Impossible de charger ou sauvegarder vos tableaux pour le moment.'}
+                                </p>
                             </div>
                         </div>
-                        <pre className="p-3 rounded-xl bg-zinc-950 text-zinc-300 text-[10px] font-mono overflow-x-auto max-h-48 border border-zinc-800">
-                            {WHITEBOARD_SETUP_SQL}
-                        </pre>
+                        <button
+                            type="button"
+                            onClick={fetchWhiteboards}
+                            className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-zinc-800 shrink-0"
+                        >
+                            Réessayer
+                        </button>
                     </div>
                 )}
 

@@ -1225,17 +1225,18 @@ const escapeXml = (str) =>
 
 export const buildWhiteboardExportSvg = (elements = [], dark = false, targetViewportRect = null) => {
     const map = new Map((elements || []).map((e) => [e.id, e]));
+    const rect = targetViewportRect?.targetViewportRect || targetViewportRect;
     let vx;
     let vy;
     let vw;
     let vh;
 
-    if (targetViewportRect && Number.isFinite(targetViewportRect.width) && Number.isFinite(targetViewportRect.height)) {
+    if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
         const pad = 28;
-        vx = Math.round(Number(targetViewportRect.x || 0) - pad);
-        vy = Math.round(Number(targetViewportRect.y || 0) - pad);
-        vw = Math.max(320, Math.round(Number(targetViewportRect.width) + pad * 2));
-        vh = Math.max(240, Math.round(Number(targetViewportRect.height) + pad * 2));
+        vx = Math.round(Number(rect.x || 0) - pad);
+        vy = Math.round(Number(rect.y || 0) - pad);
+        vw = Math.max(320, Math.round(Number(rect.width) + pad * 2));
+        vh = Math.max(240, Math.round(Number(rect.height) + pad * 2));
     } else {
         let minX = Infinity;
         let minY = Infinity;
