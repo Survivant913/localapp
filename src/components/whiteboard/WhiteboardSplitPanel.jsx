@@ -161,6 +161,12 @@ export default function WhiteboardSplitPanel({
                                         Frise · {(item.milestones || []).length} jalon(s)
                                     </div>
                                 )}
+
+                                {item.type === 'doc' && (
+                                    <div className="text-[11px] text-zinc-600 dark:text-zinc-400 line-clamp-2">
+                                        {(item.blocks || []).filter((b) => b?.text).map((b) => b.text).slice(0, 2).join(' — ') || `${(item.blocks || []).length} bloc(s)`}
+                                    </div>
+                                )}
                             </div>
                         );
                     })

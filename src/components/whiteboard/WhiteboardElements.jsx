@@ -1,6 +1,6 @@
 import {
     Lock, ThumbsUp, Plus, ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon,
-    CheckCircle2, RotateCcw, AlertTriangle, HelpCircle, Zap, Ban
+    CheckCircle2, RotateCcw, AlertTriangle, HelpCircle, Zap, Ban, Maximize2
 } from 'lucide-react';
 import { getElementVoteStats, getWhiteboardColor, normalizeEmail, pointsToSmoothSvgPath } from '../../utils/whiteboardEngine';
 import WhiteboardTableBlock from './WhiteboardTableBlock';
@@ -10,6 +10,9 @@ import WhiteboardCommentPin from './WhiteboardCommentPin';
 import WhiteboardPortalBlock from './WhiteboardPortalBlock';
 import WhiteboardMatrixBlock from './WhiteboardMatrixBlock';
 import WhiteboardTimelineBlock from './WhiteboardTimelineBlock';
+import WhiteboardDocBlock from './WhiteboardDocBlock';
+
+const FOCUSABLE_TYPES = new Set(['doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card', 'sticky', 'text']);
 
 const STAMP_ICON_MAP = {
     'VALIDÉ': CheckCircle2,
@@ -104,6 +107,7 @@ export default function WhiteboardElementCard({
     portalActivePeers,
     onOpenPortal,
     onSplitPortal,
+    onOpenFocus,
     onAddMindmapChild,
     onToggleMindmapCollapse,
     mindmapHasChildren,
@@ -508,6 +512,18 @@ export default function WhiteboardElementCard({
             );
         }
 
+        if (el.type === 'doc') {
+            return (
+                <WhiteboardDocBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                />
+            );
+        }
+
         if (el.type === 'mindmap_node') {
             const isRoot = Boolean(el.isRoot || !el.parentId);
             return (
@@ -802,6 +818,23 @@ export default function WhiteboardElementCard({
                 >
                     {remoteEditor.name}
                 </div>
+            )}
+
+            {onOpenFocus && !isEditing && FOCUSABLE_TYPES.has(el.type) && (
+                <button
+                    type="button"
+                    onPointerDown={stopPropagation}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenFocus(el.id);
+                    }}
+                    className={`absolute -top-7 left-0 px-2 py-0.5 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-black text-[10px] font-mono font-bold shadow-md flex items-center gap-1 transition-opacity z-50 hover:opacity-90 ${
+                        isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                    title="Ouvrir en Mode Focus"
+                >
+                    <Maximize2 size={10} /> Focus
+                </button>
             )}
 
             {el.locked && el.type !== 'frame' && (

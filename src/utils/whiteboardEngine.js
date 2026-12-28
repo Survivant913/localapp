@@ -642,6 +642,37 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'doc') {
+        const validKinds = ['h1', 'h2', 'p', 'bullet', 'todo', 'quote', 'divider'];
+        const blocks = Array.isArray(partial.blocks) && partial.blocks.length > 0
+            ? partial.blocks
+                .filter((b) => b && typeof b === 'object')
+                .map((b) => ({
+                    id: String(b.id || createElementId('blk')),
+                    kind: validKinds.includes(b.kind) ? b.kind : 'p',
+                    text: b.kind === 'divider' ? '' : String(b.text ?? ''),
+                    ...(b.kind === 'todo' ? { done: Boolean(b.done) } : {}),
+                }))
+            : [
+                { id: createElementId('blk'), kind: 'h1', text: 'Objectif & Contexte' },
+                { id: createElementId('blk'), kind: 'p', text: 'Rédigez une note détaillée, des spécifications ou un plan d’action...' },
+                { id: createElementId('blk'), kind: 'bullet', text: 'Point clé à retenir' },
+            ];
+        return {
+            id,
+            type: 'doc',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(300, Number(partial.width ?? 420)),
+            height: Math.max(220, Number(partial.height ?? 340)),
+            title: String(partial.title ?? 'Carte Document'),
+            blocks,
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -925,13 +956,24 @@ const collectSearchableFromList = (list = [], parts = []) => {
                 }
             }
             if (Array.isArray(el.rows)) {
-                for (const row of el.rows) {
-                    if (row?.cells && typeof row.cells === 'object') {
-                        for (const val of Object.values(row.cells)) {
-                            if (typeof val === 'string' && val.trim()) parts.push(val);
+                el.rows.forEach((row, rIdx) => {
+                    if (!row?.cells || typeof row.cells !== 'object') return;
+                    for (const [colId, val] of Object.entries(row.cells)) {
+                        if (typeof val === 'string' && val.trim()) {
+                            if (val.trim().startsWith('=')) {
+                                const ev = evaluateTableCell(el, rIdx, colId);
+                                if (ev?.display) parts.push(ev.display);
+                            } else {
+                                parts.push(val);
+                            }
                         }
                     }
-                }
+                });
+            }
+        }
+        if (el.type === 'doc' && Array.isArray(el.blocks)) {
+            for (const blk of el.blocks) {
+                if (blk?.text) parts.push(blk.text);
             }
         }
         if (el.type === 'matrix') {
@@ -1187,15 +1229,368 @@ export const getMindmapVisibilityState = (elements = []) => {
     return { hiddenIds, collapsedCounts, childrenByParent };
 };
 
-// --- TOTAUX NUMÉRIQUES TABLEAUX ---
+// --- TOTAUX & FORMULES MINI-TABLEUR ---
+
+export const columnIndexToLetters = (index = 0) => {
+    let n = Math.max(0, Math.floor(Number(index) || 0));
+    let out = '';
+    while (n >= 0) {
+        out = String.fromCharCode(65 + (n % 26)) + out;
+        n = Math.floor(n / 26) - 1;
+    }
+    return out;
+};
+
+export const lettersToColumnIndex = (letters = '') => {
+    const clean = String(letters || '').trim().toUpperCase();
+    if (!/^[A-Z]+$/.test(clean)) return -1;
+    let idx = 0;
+    for (let i = 0; i < clean.length; i++) {
+        idx = idx * 26 + (clean.charCodeAt(i) - 64);
+    }
+    return idx - 1;
+};
+
+export const parseCellRef = (token = '') => {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(String(token || '').trim());
+    if (!m) return null;
+    const colIdx = lettersToColumnIndex(m[1]);
+    const rowIdx = Number(m[2]) - 1;
+    if (colIdx < 0 || rowIdx < 0) return null;
+    return { colIdx, rowIdx };
+};
 
 export const parseStrictNumericCell = (raw) => {
     if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
     if (typeof raw !== 'string') return null;
-    const cleaned = raw.trim().replace(/\s+/g, '').replace(/€/g, '').replace(',', '.');
+    let cleaned = raw.trim();
+    if (!cleaned || cleaned.startsWith('=')) return null;
+    const hasPercent = cleaned.endsWith('%');
+    cleaned = cleaned.replace(/\s+/g, '').replace(/€/g, '').replace(/%$/g, '').replace(',', '.');
     if (!cleaned || !/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
     const n = Number(cleaned);
-    return Number.isFinite(n) ? n : null;
+    if (!Number.isFinite(n)) return null;
+    return hasPercent ? n / 100 : n;
+};
+
+export const formatTableNumber = (num, colType = 'text') => {
+    if (!Number.isFinite(num)) return '#ERR!';
+    const rounded = Math.round(num * 100) / 100;
+    const formatted = rounded.toLocaleString('fr-FR', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+    });
+    if (colType === 'currency') return `${formatted} €`;
+    if (colType === 'percent') return `${formatted} %`;
+    return formatted;
+};
+
+const evaluateFormulaExpression = (expr, tableEl, visited) => {
+    const cols = Array.isArray(tableEl?.columns) ? tableEl.columns : [];
+    const rows = Array.isArray(tableEl?.rows) ? tableEl.rows : [];
+    const hasSemicolon = expr.includes(';');
+
+    // Tokenizer
+    const tokens = [];
+    let i = 0;
+    let openCallParens = 0;
+    const parenIsCallStack = [];
+    while (i < expr.length) {
+        const ch = expr[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if ('+-*/();,:'.includes(ch)) {
+            if (ch === '(') {
+                const isCall = tokens.length > 0 && tokens[tokens.length - 1].type === 'id';
+                parenIsCallStack.push(isCall);
+                if (isCall) openCallParens++;
+            } else if (ch === ')') {
+                const wasCall = parenIsCallStack.pop();
+                if (wasCall) openCallParens = Math.max(0, openCallParens - 1);
+            }
+            tokens.push({ type: ch, val: ch });
+            i++;
+            continue;
+        }
+        if (/[0-9.]/.test(ch)) {
+            let numStr = '';
+            while (i < expr.length) {
+                const c = expr[i];
+                if (/[0-9.]/.test(c)) {
+                    numStr += c;
+                    i++;
+                } else if (c === ',' && (hasSemicolon || openCallParens === 0) && /[0-9]/.test(expr[i + 1] || '')) {
+                    numStr += '.';
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            if (numStr.split('.').length > 2 || numStr === '.') return { error: 'ERR' };
+            let pct = false;
+            if (expr[i] === '%') {
+                pct = true;
+                i++;
+            }
+            const v = Number(numStr);
+            if (!Number.isFinite(v)) return { error: 'ERR' };
+            tokens.push({ type: 'num', val: pct ? v / 100 : v });
+            continue;
+        }
+        if (/[A-Za-zÀ-ÿ_]/.test(ch)) {
+            let ident = '';
+            while (i < expr.length && /[A-Za-zÀ-ÿ0-9_]/.test(expr[i])) {
+                ident += expr[i++];
+            }
+            tokens.push({ type: 'id', val: ident });
+            continue;
+        }
+        return { error: 'ERR' };
+    }
+
+    let pos = 0;
+    const peek = () => tokens[pos] || null;
+    const consume = () => tokens[pos++] || null;
+
+    const getCellNumeric = (colIdx, rowIdx) => {
+        if (colIdx < 0 || colIdx >= cols.length || rowIdx < 0 || rowIdx >= rows.length) {
+            return { error: 'REF' };
+        }
+        const ev = evaluateTableCell(tableEl, rowIdx, cols[colIdx].id, visited);
+        if (ev.error) return { error: ev.error };
+        return { value: ev.numeric ?? 0, hasValue: ev.numeric !== null };
+    };
+
+    const collectArgValues = () => {
+        const nums = [];
+        while (peek() && peek().type !== ')') {
+            const first = peek();
+            const second = tokens[pos + 1];
+            const third = tokens[pos + 2];
+            if (
+                first?.type === 'id' &&
+                second?.type === ':' &&
+                third?.type === 'id'
+            ) {
+                const start = parseCellRef(first.val);
+                const end = parseCellRef(third.val);
+                if (!start || !end) return { error: 'REF' };
+                pos += 3;
+                const cMin = Math.min(start.colIdx, end.colIdx);
+                const cMax = Math.max(start.colIdx, end.colIdx);
+                const rMin = Math.min(start.rowIdx, end.rowIdx);
+                const rMax = Math.max(start.rowIdx, end.rowIdx);
+                if (cMax >= cols.length || rMax >= rows.length) return { error: 'REF' };
+                for (let r = rMin; r <= rMax; r++) {
+                    for (let c = cMin; c <= cMax; c++) {
+                        const res = getCellNumeric(c, r);
+                        if (res.error) return { error: res.error };
+                        if (res.hasValue) nums.push(res.value);
+                    }
+                }
+            } else {
+                const valRes = parseAddSub();
+                if (valRes.error) return valRes;
+                nums.push(valRes.value);
+            }
+            if (peek()?.type === ';' || peek()?.type === ',') {
+                consume();
+            } else {
+                break;
+            }
+        }
+        return { nums };
+    };
+
+    const parsePrimary = () => {
+        const tok = peek();
+        if (!tok) return { error: 'ERR' };
+        if (tok.type === 'num') {
+            consume();
+            return { value: tok.val };
+        }
+        if (tok.type === '(') {
+            consume();
+            const inner = parseAddSub();
+            if (inner.error) return inner;
+            if (peek()?.type !== ')') return { error: 'ERR' };
+            consume();
+            return inner;
+        }
+        if (tok.type === 'id') {
+            consume();
+            if (peek()?.type === '(') {
+                consume();
+                const argsRes = collectArgValues();
+                if (argsRes.error) return argsRes;
+                if (peek()?.type !== ')') return { error: 'ERR' };
+                consume();
+                const fn = tok.val.toUpperCase();
+                const arr = argsRes.nums;
+                if (fn === 'SOMME' || fn === 'SUM') {
+                    return { value: arr.reduce((a, b) => a + b, 0) };
+                }
+                if (fn === 'MOY' || fn === 'MOYENNE' || fn === 'AVG' || fn === 'AVERAGE') {
+                    return { value: arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0 };
+                }
+                if (fn === 'MIN') {
+                    return { value: arr.length > 0 ? Math.min(...arr) : 0 };
+                }
+                if (fn === 'MAX') {
+                    return { value: arr.length > 0 ? Math.max(...arr) : 0 };
+                }
+                if (fn === 'NB' || fn === 'COUNT') {
+                    return { value: arr.length };
+                }
+                if (fn === 'ABS') {
+                    return { value: Math.abs(arr[0] ?? 0) };
+                }
+                if (fn === 'ARR' || fn === 'ROUND') {
+                    const decimals = Math.max(0, Math.min(6, Math.round(arr[1] ?? 0)));
+                    const factor = 10 ** decimals;
+                    return { value: Math.round((arr[0] ?? 0) * factor) / factor };
+                }
+                return { error: 'NAME' };
+            }
+            const ref = parseCellRef(tok.val);
+            if (!ref) return { error: 'NAME' };
+            const cellRes = getCellNumeric(ref.colIdx, ref.rowIdx);
+            if (cellRes.error) return { error: cellRes.error };
+            return { value: cellRes.value };
+        }
+        return { error: 'ERR' };
+    };
+
+    const parseUnary = () => {
+        const tok = peek();
+        if (tok?.type === '-') {
+            consume();
+            const r = parseUnary();
+            return r.error ? r : { value: -r.value };
+        }
+        if (tok?.type === '+') {
+            consume();
+            return parseUnary();
+        }
+        return parsePrimary();
+    };
+
+    const parseMulDiv = () => {
+        let left = parseUnary();
+        if (left.error) return left;
+        while (peek()?.type === '*' || peek()?.type === '/') {
+            const op = consume().type;
+            const right = parseUnary();
+            if (right.error) return right;
+            if (op === '/') {
+                if (Math.abs(right.value) < 1e-12) return { error: 'DIV/0' };
+                left = { value: left.value / right.value };
+            } else {
+                left = { value: left.value * right.value };
+            }
+        }
+        return left;
+    };
+
+    function parseAddSub() {
+        let left = parseMulDiv();
+        if (left.error) return left;
+        while (peek()?.type === '+' || peek()?.type === '-') {
+            const op = consume().type;
+            const right = parseMulDiv();
+            if (right.error) return right;
+            left = { value: op === '+' ? left.value + right.value : left.value - right.value };
+        }
+        return left;
+    }
+
+    if (tokens.length === 0) return { error: 'ERR' };
+    const result = parseAddSub();
+    if (result.error) return result;
+    if (pos < tokens.length) return { error: 'ERR' };
+    if (!Number.isFinite(result.value)) return { error: 'ERR' };
+    return { value: result.value };
+};
+
+export const evaluateTableCell = (tableEl, rowIdx, colId, visited = new Set()) => {
+    const cols = Array.isArray(tableEl?.columns) ? tableEl.columns : [];
+    const rows = Array.isArray(tableEl?.rows) ? tableEl.rows : [];
+    const col = cols.find((c) => c.id === colId);
+    const colType = col?.type || 'text';
+    const raw = rows[rowIdx]?.cells?.[colId];
+
+    if (colType === 'check') {
+        return {
+            display: raw ? 'Oui' : 'Non',
+            numeric: raw ? 1 : 0,
+            isFormula: false,
+            error: null,
+            raw,
+        };
+    }
+    if (colType === 'tag') {
+        return {
+            display: String(raw || 'À faire'),
+            numeric: null,
+            isFormula: false,
+            error: null,
+            raw,
+        };
+    }
+
+    const str = raw === undefined || raw === null ? '' : String(raw);
+    const trimmed = str.trim();
+    if (trimmed.startsWith('=')) {
+        const key = `${rowIdx}:${colId}`;
+        if (visited.has(key)) {
+            return { display: '#CYCLE!', numeric: null, isFormula: true, error: 'CYCLE', raw: str };
+        }
+        const nextVisited = new Set(visited);
+        nextVisited.add(key);
+        const expr = trimmed.slice(1).trim();
+        const evalRes = evaluateFormulaExpression(expr, tableEl, nextVisited);
+        if (evalRes.error) {
+            const label = evalRes.error === 'DIV/0' ? '#DIV/0!' : `#${evalRes.error}!`;
+            return { display: label, numeric: null, isFormula: true, error: evalRes.error, raw: str };
+        }
+        const val = evalRes.value;
+        const display = colType === 'percent'
+            ? formatTableNumber(val * 100, 'percent')
+            : formatTableNumber(val, colType);
+        return {
+            display,
+            numeric: val,
+            isFormula: true,
+            error: null,
+            raw: str,
+        };
+    }
+
+    const num = parseStrictNumericCell(raw);
+    if (num !== null) {
+        const alreadyPct = trimmed.endsWith('%');
+        const effectiveNumeric = colType === 'percent' && !alreadyPct ? num / 100 : num;
+        const displayNum = colType === 'percent'
+            ? (alreadyPct ? num * 100 : num)
+            : num;
+        return {
+            display: ['currency', 'percent', 'number'].includes(colType) ? formatTableNumber(displayNum, colType) : trimmed,
+            numeric: effectiveNumeric,
+            isFormula: false,
+            error: null,
+            raw: str,
+        };
+    }
+
+    return {
+        display: str,
+        numeric: null,
+        isFormula: false,
+        error: null,
+        raw: str,
+    };
 };
 
 export const computeTableColumnTotals = (tableEl) => {
@@ -1210,22 +1605,26 @@ export const computeTableColumnTotals = (tableEl) => {
         let numericCount = 0;
         let nonNumericSeen = false;
 
-        for (const row of rows) {
-            const raw = row?.cells?.[col.id];
+        for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+            const raw = rows[rIdx]?.cells?.[col.id];
             if (raw === undefined || raw === null || String(raw).trim() === '') continue;
-            const parsed = parseStrictNumericCell(raw);
-            if (parsed === null) {
+            const ev = evaluateTableCell(tableEl, rIdx, col.id);
+            if (ev.error || ev.numeric === null) {
                 nonNumericSeen = true;
                 break;
             }
-            sum += parsed;
+            sum += ev.numeric;
             numericCount += 1;
         }
 
         if (!nonNumericSeen && numericCount > 0) {
+            const roundedSum = Math.round(sum * 100) / 100;
+            const avg = Math.round((sum / numericCount) * 100) / 100;
             totals[col.id] = {
-                sum: Math.round(sum * 100) / 100,
+                sum: roundedSum,
+                avg,
                 count: numericCount,
+                type: col.type || 'text',
             };
         }
     }
@@ -1545,13 +1944,32 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
             continue;
         }
 
+        if (el.type === 'doc') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 28}" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Carte Document').slice(0, 44))}</text>`);
+            const blocks = Array.isArray(el.blocks) ? el.blocks.slice(0, 5) : [];
+            blocks.forEach((b, bIdx) => {
+                const prefix = b.kind === 'bullet' ? '• ' : b.kind === 'todo' ? (b.done ? '[x] ' : '[ ] ') : b.kind === 'quote' ? '❝ ' : '';
+                const line = b.kind === 'divider' ? '──────────' : `${prefix}${b.text || ''}`;
+                chunks.push(`<text x="${x + 14}" y="${y + 52 + bIdx * 18}" font-family="sans-serif" font-size="11" fill="${b.kind === 'h1' || b.kind === 'h2' ? c.swatch : inkHex}">${escapeXml(line.slice(0, 58))}</text>`);
+            });
+            continue;
+        }
+
         const boxFill = el.type === 'sticky' ? (dark ? '#27272a' : '#fef3c7') : cardBgHex;
         chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${boxFill}" stroke="${c.swatch}" stroke-width="2"/>`);
         const header = el.title || el.text || el.url || '';
         const body = el.type === 'checklist'
             ? (el.items || []).slice(0, 5).map((i) => `${i.done ? '[x]' : '[ ]'} ${i.text}`).join(' | ')
             : (el.type === 'table'
-                ? `${(el.columns || []).length} col · ${(el.rows || []).length} lignes`
+                ? (() => {
+                    const totMap = computeTableColumnTotals(el);
+                    const sumStr = Object.entries(totMap)
+                        .slice(0, 2)
+                        .map(([cid, t]) => `${t.type === 'percent' ? formatTableNumber(t.avg * 100, 'percent') : formatTableNumber(t.sum, t.type)}`)
+                        .join(' · ');
+                    return `${(el.columns || []).length} col · ${(el.rows || []).length} lig.${sumStr ? ` · Σ ${sumStr}` : ''}`;
+                })()
                 : (el.type === 'kanban'
                     ? `${(el.columns || []).length} colonnes · ${(el.cards || []).length} cartes`
                     : (el.type === 'card'
@@ -1781,6 +2199,61 @@ export const buildCustomTemplateFromBoard = ({ name = 'Modèle perso', elements 
         ...(portals && typeof portals === 'object' && Object.keys(portals).length > 0 ? { portals: JSON.parse(JSON.stringify(portals)) } : {}),
         createdAt: new Date().toISOString(),
     };
+};
+
+// --- BLOCS RÉUTILISABLES (SNIPPETS DE TOILE) ---
+
+export const buildSnippetFromSelection = ({ name = '', selectedElements = [], allElements = [] }) => {
+    const selList = (selectedElements || []).filter((e) => e && e.id);
+    if (selList.length === 0) return null;
+
+    const selIds = new Set(selList.map((e) => e.id));
+    // Inclure automatiquement les flèches reliant deux éléments sélectionnés
+    const internalConns = (allElements || []).filter((e) =>
+        e && e.type === 'connector' && !selIds.has(e.id) &&
+        e.fromId && e.toId && selIds.has(e.fromId) && selIds.has(e.toId)
+    );
+    const fullGroup = [...selList, ...internalConns];
+    const tmpMap = new Map(fullGroup.map((e) => [e.id, e]));
+
+    const boxes = fullGroup.filter((e) => e.type !== 'connector').map((e) => getElementBoundingBox(e, tmpMap)).filter(Boolean);
+    let cx = 0;
+    let cy = 0;
+    if (boxes.length > 0) {
+        const minX = Math.min(...boxes.map((b) => b.x));
+        const maxX = Math.max(...boxes.map((b) => b.x + b.width));
+        const minY = Math.min(...boxes.map((b) => b.y));
+        const maxY = Math.max(...boxes.map((b) => b.y + b.height));
+        cx = (minX + maxX) / 2;
+        cy = (minY + maxY) / 2;
+    }
+
+    const clones = cloneElementsGroupWithConnectors(fullGroup, tmpMap, { x: -cx, y: -cy }, 10).map((item) => {
+        delete item.votes;
+        delete item.voteCounts;
+        return item;
+    });
+
+    const fallbackName = selList[0]?.title || selList[0]?.text || `Bloc (${selList.length})`;
+    return {
+        id: createElementId('snp'),
+        name: String(name || fallbackName).trim().slice(0, 60) || `Bloc (${selList.length})`,
+        count: clones.filter((e) => e.type !== 'connector').length,
+        elements: clones,
+        createdAt: new Date().toISOString(),
+    };
+};
+
+export const instantiateSnippetAt = (snippet, worldCenter = { x: 0, y: 0 }, maxZ = 20) => {
+    const src = Array.isArray(snippet?.elements) ? snippet.elements : [];
+    if (src.length === 0) return [];
+    const tmpMap = new Map(src.map((e) => [e.id, e]));
+    return cloneElementsGroupWithConnectors(
+        src,
+        tmpMap,
+        { x: Math.round(Number(worldCenter?.x || 0)), y: Math.round(Number(worldCenter?.y || 0)) },
+        maxZ
+    );
 };
 
 export const createStarterBoardData = (template = 'blank', bgStyle = 'dots', customTemplates = []) => {

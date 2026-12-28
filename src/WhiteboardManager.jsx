@@ -8,6 +8,7 @@ import { supabase } from './supabaseClient';
 import {
     buildCustomTemplateFromBoard,
     buildInitialWhiteboardState,
+    buildSnippetFromSelection,
     filterAccessibleWhiteboards,
     getWhiteboardRole,
     getWhiteboardShares,
@@ -66,6 +67,23 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
         return localTemplates;
     }, [data?.settings?.whiteboard_templates, localTemplates]);
 
+    const snippetStorageKey = currentUserId ? `alife_wb_snippets_${currentUserId}` : 'alife_wb_snippets_guest';
+    const [localSnippets, setLocalSnippets] = useState(() => {
+        try {
+            const raw = localStorage.getItem(snippetStorageKey);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    });
+
+    const customSnippets = useMemo(() => {
+        const remote = data?.settings?.whiteboard_snippets;
+        if (Array.isArray(remote) && remote.length > 0) return remote;
+        return localSnippets;
+    }, [data?.settings?.whiteboard_snippets, localSnippets]);
+
     useEffect(() => {
         if (!hubToast) return;
         const t = setTimeout(() => setHubToast(''), 3200);
@@ -86,6 +104,36 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                 },
             });
         }
+    };
+
+    const persistCustomSnippets = (nextList) => {
+        setLocalSnippets(nextList);
+        try {
+            localStorage.setItem(snippetStorageKey, JSON.stringify(nextList));
+        } catch (_) {}
+        if (updateData && data) {
+            updateData({
+                ...data,
+                settings: {
+                    ...(data.settings || {}),
+                    whiteboard_snippets: nextList,
+                },
+            });
+        }
+    };
+
+    const saveCustomSnippet = ({ name, selectedElements, allElements }) => {
+        const snp = buildSnippetFromSelection({ name, selectedElements, allElements });
+        if (!snp) return null;
+        const nextList = [snp, ...customSnippets.filter((s) => String(s.id) !== String(snp.id))].slice(0, 30);
+        persistCustomSnippets(nextList);
+        setHubToast(`Snippet « ${snp.name} » enregistré`);
+        return snp;
+    };
+
+    const deleteCustomSnippet = (snpId) => {
+        const nextList = customSnippets.filter((s) => String(s.id) !== String(snpId));
+        persistCustomSnippets(nextList);
     };
 
     const saveCustomTemplate = ({ name, elements, bgStyle, portals = null }) => {
@@ -565,6 +613,9 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                         ));
                     }}
                     onSaveAsTemplate={saveCustomTemplate}
+                    snippets={customSnippets}
+                    onSaveSnippet={saveCustomSnippet}
+                    onDeleteSnippet={deleteCustomSnippet}
                 />
                 {sharingBoard && (
                     <ShareWhiteboardModal

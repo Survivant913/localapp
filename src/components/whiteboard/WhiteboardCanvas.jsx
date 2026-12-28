@@ -11,7 +11,8 @@ import {
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
     ThumbsUp, BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
-    MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed
+    MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
+    FileText, Package, PackagePlus
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -39,6 +40,7 @@ import {
     getWhiteboardColor,
     GRID_SIZE,
     hydrateYDocFromBoard,
+    instantiateSnippetAt,
     makeDefaultElement,
     normalizeEmail,
     normalizePathPointsToBox,
@@ -56,6 +58,9 @@ import WhiteboardElementCard from './WhiteboardElements';
 import WhiteboardMinimap from './WhiteboardMinimap';
 import WhiteboardMediaModal, { compressImageFileToDataUrl } from './WhiteboardMediaModal';
 import WhiteboardSplitPanel from './WhiteboardSplitPanel';
+import WhiteboardFocusModal from './WhiteboardFocusModal';
+
+const FOCUSABLE_TOOL_TYPES = new Set(['doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card', 'sticky', 'text']);
 
 const TOOLS = [
     { id: 'select', label: 'Sélection (V)', icon: MousePointer2, key: 'v' },
@@ -66,6 +71,7 @@ const TOOLS = [
     { id: 'eraser', label: 'Gomme (E)', icon: Eraser, key: 'e' },
     { id: 'sticky', label: 'Post-it (N)', icon: StickyNote, key: 'n' },
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
+    { id: 'doc', label: 'Carte Document (Y)', icon: FileText, key: 'y' },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
     { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
     { id: 'matrix', label: 'Matrice 2×2 (Q)', icon: LayoutGrid, key: 'q' },
@@ -90,6 +96,7 @@ const getMinSizeForElement = (el) => {
         case 'kanban': return { minW: 360, minH: 240 };
         case 'matrix': return { minW: 440, minH: 340 };
         case 'timeline': return { minW: 460, minH: 210 };
+        case 'doc': return { minW: 300, minH: 220 };
         case 'checklist': return { minW: 220, minH: 150 };
         case 'card': return { minW: 230, minH: 150 };
         case 'portal': return { minW: 200, minH: 120 };
@@ -122,6 +129,9 @@ export default function WhiteboardCanvas({
     onOpenShare,
     onBoardSaved,
     onSaveAsTemplate,
+    snippets = [],
+    onSaveSnippet,
+    onDeleteSnippet,
 }) {
     const isOwner = role === 'owner';
     const roleCanEdit = role === 'owner' || role === 'editor';
@@ -183,6 +193,9 @@ export default function WhiteboardCanvas({
     const [presentingIndex, setPresentingIndex] = useState(null);
     const [templateNotice, setTemplateNotice] = useState('');
     const [isExportingPdf, setIsExportingPdf] = useState(false);
+    const [focusedElementId, setFocusedElementId] = useState(null);
+    const [showSnippetsMenu, setShowSnippetsMenu] = useState(false);
+    const [snippetNameDraft, setSnippetNameDraft] = useState('');
 
     // Portails imbriqués, Vue Split, Commentaires & Snapshots
     const [portalStack, setPortalStack] = useState([]); // [{ portalId, title }]
@@ -649,6 +662,7 @@ export default function WhiteboardCanvas({
         setEditingConnectorId(null);
         setOpenCommentId(null);
         setConfirmRestoreId(null);
+        setFocusedElementId(null);
         setPresentingIndex(null);
         syncFromYDoc();
 
@@ -990,8 +1004,8 @@ export default function WhiteboardCanvas({
 
     const quickCreateAt = (type, worldPt, extra = {}) => {
         if (!canEdit) return;
-        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'matrix' ? 640 : type === 'timeline' ? 720 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : type === 'portal' ? 260 : type === 'comment' ? 40 : 220;
-        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'matrix' ? 480 : type === 'timeline' ? 280 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : type === 'portal' ? 148 : type === 'comment' ? 40 : 170;
+        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'matrix' ? 640 : type === 'timeline' ? 720 : type === 'doc' ? 420 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : type === 'portal' ? 260 : type === 'comment' ? 40 : 220;
+        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'matrix' ? 480 : type === 'timeline' ? 280 : type === 'doc' ? 340 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : type === 'portal' ? 148 : type === 'comment' ? 40 : 170;
         const stampPreset = type === 'stamp' ? STAMP_PRESETS.find((s) => s.id === (extra.stampKind || selectedStampKind)) : null;
         const el = makeDefaultElement(type, {
             x: Math.round(worldPt.x - w / 2),
@@ -1332,12 +1346,20 @@ export default function WhiteboardCanvas({
         };
 
         const onKeyDown = (e) => {
-            if (e.code === 'Space' && !isTyping(e.target)) {
+            if (e.code === 'Space' && !isTyping(e.target) && !focusedElementId) {
                 e.preventDefault();
                 setSpacePressed(true);
                 return;
             }
             if (isTyping(e.target)) return;
+
+            if (focusedElementId) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setFocusedElementId(null);
+                }
+                return;
+            }
 
             if (presentingIndex !== null) {
                 if (e.key === 'Escape') {
@@ -1492,7 +1514,7 @@ export default function WhiteboardCanvas({
             window.removeEventListener('keyup', onKeyUp);
             window.removeEventListener('paste', onPaste);
         };
-    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail, presentingIndex, goToPresentationSlide, tool, openCommentId]);
+    }, [canEdit, elements, selectedIds, editingId, deleteSelection, duplicateSelection, copySelectionToClipboard, pasteInternalClipboardAt, elementsById, handleAddMindmapChild, drawColor, placeMediaElement, getViewportCenterWorld, addElement, userEmail, presentingIndex, goToPresentationSlide, tool, openCommentId, focusedElementId]);
 
     // --- ZOOM & PAN CAMÉRA ---
     const zoomByFactor = (factor, anchorClientX = null, anchorClientY = null) => {
@@ -1718,6 +1740,7 @@ export default function WhiteboardCanvas({
         setShowFramesMenu(false);
         setShowVotesMenu(false);
         setShowHistoryMenu(false);
+        setShowSnippetsMenu(false);
         setOpenCommentId(null);
 
         if (e.button === 1 || e.button === 2 || spacePressed || tool === 'hand' || !canEdit) {
@@ -2229,6 +2252,17 @@ export default function WhiteboardCanvas({
                     variant: 'card',
                     zIndex: Date.now(),
                 });
+            } else if (inter.tool === 'doc') {
+                const w = isClickDrop ? 420 : Math.max(300, draggedW);
+                const h = isClickDrop ? 340 : Math.max(220, draggedH);
+                newEl = makeDefaultElement('doc', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Carte Document',
+                    zIndex: Date.now(),
+                });
             } else if (inter.tool === 'table') {
                 const w = isClickDrop ? 480 : Math.max(280, draggedW);
                 const h = isClickDrop ? 250 : Math.max(180, draggedH);
@@ -2477,6 +2511,46 @@ export default function WhiteboardCanvas({
         () => snapshots.filter((s) => (s.portalId || null) === (activePortalId || null)),
         [snapshots, activePortalId]
     );
+
+    const focusedElement = useMemo(
+        () => (focusedElementId ? elementsById.get(focusedElementId) || null : null),
+        [focusedElementId, elementsById]
+    );
+
+    useEffect(() => {
+        if (focusedElementId && !focusedElement) {
+            setFocusedElementId(null);
+        }
+    }, [focusedElementId, focusedElement]);
+
+    const handleSaveSelectionAsSnippet = (e) => {
+        e?.preventDefault();
+        if (!canEdit || !onSaveSnippet || selectedElements.length === 0) return;
+        const created = onSaveSnippet({
+            name: snippetNameDraft,
+            selectedElements,
+            allElements: elements,
+        });
+        if (created) {
+            setSnippetNameDraft('');
+            setTemplateNotice(`Snippet « ${created.name} » enregistré`);
+        }
+    };
+
+    const handleInsertSnippet = (snippet, worldCenter = null) => {
+        if (!canEdit || !snippet) return;
+        const pt = worldCenter || getViewportCenterWorld();
+        const maxZ = elements.reduce((m, el) => Math.max(m, Number(el.zIndex) || 10), 10);
+        const clones = instantiateSnippetAt(snippet, pt, maxZ);
+        if (clones.length === 0) return;
+        transactElements((yElements) => {
+            clones.forEach((c) => yElements.set(String(c.id), c));
+        });
+        setSelectedIds(clones.map((c) => c.id));
+        setShowSnippetsMenu(false);
+        setContextMenu(null);
+        setTemplateNotice(`Snippet « ${snippet.name} » inséré`);
+    };
 
     const handleAlign = (mode) => {
         const patches = alignElements(selectedBoxElements, mode);
@@ -3428,6 +3502,29 @@ export default function WhiteboardCanvas({
                     )}
 
                     <div className="flex items-center gap-1">
+                        {primarySelected && FOCUSABLE_TOOL_TYPES.has(primarySelected.type) && (
+                            <button
+                                type="button"
+                                onClick={() => setFocusedElementId(primarySelected.id)}
+                                className="px-2 py-1 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-[10px] font-mono font-bold flex items-center gap-1 hover:opacity-90"
+                                title="Ouvrir en Mode Focus"
+                            >
+                                <Maximize2 size={11} /> Focus
+                            </button>
+                        )}
+                        {onSaveSnippet && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSnippetNameDraft(primarySelected?.title || '');
+                                    setShowSnippetsMenu(true);
+                                }}
+                                className="px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1 text-[10px] font-mono font-bold"
+                                title="Enregistrer cette sélection comme bloc réutilisable (Snippet)"
+                            >
+                                <PackagePlus size={11} /> Snippet+
+                            </button>
+                        )}
                         <button type="button" onClick={() => bringToFrontOrBack('front')} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Premier plan"><ArrowUpToLine size={13} /></button>
                         <button type="button" onClick={() => bringToFrontOrBack('back')} className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Arrière-plan"><ArrowDownToLine size={13} /></button>
                         <button type="button" onClick={() => applyPatchToSelection({ locked: !allSelectedLocked })} className={`p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 ${allSelectedLocked ? 'text-amber-500' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`} title={allSelectedLocked ? 'Déverrouiller' : 'Verrouiller'}>{allSelectedLocked ? <Lock size={13} /> : <Unlock size={13} />}</button>
@@ -3514,6 +3611,7 @@ export default function WhiteboardCanvas({
                                 portalActivePeers={el.type === 'portal' ? remotePeers.filter((p) => p.portalId === el.portalId) : []}
                                 onOpenPortal={enterPortal}
                                 onSplitPortal={(portalEl) => setSplitPortal(portalEl)}
+                                onOpenFocus={(id) => setFocusedElementId(id)}
                                 onAddMindmapChild={handleAddMindmapChild}
                                 onToggleMindmapCollapse={handleToggleMindmapCollapse}
                             />
@@ -3879,6 +3977,39 @@ export default function WhiteboardCanvas({
                 >
                     {contextMenu.targetId && canEdit ? (
                         <>
+                            {(() => {
+                                const targetEl = elementsById.get(contextMenu.targetId);
+                                if (!targetEl || !FOCUSABLE_TOOL_TYPES.has(targetEl.type)) return null;
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setFocusedElementId(targetEl.id);
+                                            setContextMenu(null);
+                                        }}
+                                        className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-900 dark:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 font-bold"
+                                    >
+                                        <Maximize2 size={13} /> Mode Focus
+                                    </button>
+                                );
+                            })()}
+                            {onSaveSnippet && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const created = onSaveSnippet({
+                                            name: elementsById.get(contextMenu.targetId)?.title || '',
+                                            selectedElements,
+                                            allElements: elements,
+                                        });
+                                        if (created) setTemplateNotice(`Snippet « ${created.name} » enregistré`);
+                                        setContextMenu(null);
+                                    }}
+                                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                                >
+                                    <PackagePlus size={13} /> Enregistrer en Snippet
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => {
@@ -3967,6 +4098,9 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => { quickCreateAt('text', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Type size={13} /> Bloc Texte
                                     </button>
+                                    <button type="button" onClick={() => { quickCreateAt('doc', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <FileText size={13} /> Carte Document
+                                    </button>
                                     <button type="button" onClick={() => { quickCreateAt('table', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Table2 size={13} /> Tableau
                                     </button>
@@ -4001,6 +4135,25 @@ export default function WhiteboardCanvas({
                                         <button type="button" onClick={() => { pasteInternalClipboardAt({ x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 flex items-center gap-2 font-bold">
                                             <Clipboard size={13} /> Coller ici
                                         </button>
+                                    )}
+                                    {snippets.length > 0 && (
+                                        <>
+                                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
+                                            <div className="px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider text-zinc-400">
+                                                Snippets ({snippets.length})
+                                            </div>
+                                            {snippets.slice(0, 4).map((snp) => (
+                                                <button
+                                                    key={snp.id}
+                                                    type="button"
+                                                    onClick={() => handleInsertSnippet(snp, { x: contextMenu.worldX, y: contextMenu.worldY })}
+                                                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2"
+                                                >
+                                                    <span className="truncate flex items-center gap-1.5"><Package size={12} /> {snp.name}</span>
+                                                    <span className="text-[9px] text-zinc-400 shrink-0">{snp.count}</span>
+                                                </button>
+                                            ))}
+                                        </>
                                     )}
                                     <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />
                                 </>
@@ -4137,6 +4290,81 @@ export default function WhiteboardCanvas({
                 </div>
             )}
 
+            {/* TIROIR BLOCS RÉUTILISABLES (SNIPPETS) */}
+            {canEdit && showSnippetsMenu && presentingIndex === null && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onWheel={(e) => e.stopPropagation()}
+                    className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-50 w-80 max-w-[92vw] rounded-2xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 space-y-2.5 text-xs font-mono"
+                >
+                    <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                            <Package size={12} /> Blocs réutilisables (Snippets)
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setShowSnippetsMenu(false)}
+                            className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white px-1"
+                        >
+                            ×
+                        </button>
+                    </div>
+
+                    {onSaveSnippet && selectedElements.length > 0 && (
+                        <form onSubmit={handleSaveSelectionAsSnippet} className="flex items-center gap-1.5">
+                            <input
+                                type="text"
+                                value={snippetNameDraft}
+                                onChange={(e) => setSnippetNameDraft(e.target.value)}
+                                placeholder={`Nom (${selectedElements.length} élém. sélectionnés)...`}
+                                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-900 dark:text-white outline-none"
+                            />
+                            <button
+                                type="submit"
+                                className="px-2.5 py-1 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-black text-[10px] font-bold shrink-0"
+                            >
+                                Sauver
+                            </button>
+                        </form>
+                    )}
+
+                    <div className="max-h-52 overflow-y-auto custom-scrollbar space-y-1.5">
+                        {snippets.length === 0 ? (
+                            <p className="text-[11px] text-zinc-400 italic py-2 text-center">
+                                Sélectionnez des blocs sur la toile puis cliquez sur Snippet+ pour créer un bloc réutilisable.
+                            </p>
+                        ) : (
+                            snippets.map((snp) => (
+                                <div
+                                    key={snp.id}
+                                    className="flex items-center justify-between gap-2 p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/70"
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => handleInsertSnippet(snp)}
+                                        className="flex-1 min-w-0 text-left hover:underline"
+                                        title="Cliquer pour déposer au centre de la vue"
+                                    >
+                                        <p className="text-[11px] font-bold text-zinc-900 dark:text-white truncate">{snp.name}</p>
+                                        <p className="text-[9px] text-zinc-400">{snp.count || 0} élément(s)</p>
+                                    </button>
+                                    {onDeleteSnippet && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onDeleteSnippet(snp.id)}
+                                            className="p-1 rounded text-zinc-400 hover:text-rose-500"
+                                            title="Supprimer ce snippet"
+                                        >
+                                            <Trash2 size={11} />
+                                        </button>
+                                    )}
+                                </div>
+                            ))
+                        )}
+                    </div>
+                </div>
+            )}
+
             {/* BARRE D'OUTILS FLOTTANTE BAS */}
             {canEdit && presentingIndex === null && (
                 <div
@@ -4173,6 +4401,20 @@ export default function WhiteboardCanvas({
                         className="p-2 rounded-xl text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-white shrink-0"
                     >
                         <ImageIcon size={16} />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => setShowSnippetsMenu((v) => !v)}
+                        title={`Blocs réutilisables / Snippets (${snippets.length})`}
+                        className={`p-2 rounded-xl transition-all shrink-0 flex items-center gap-1 text-[10px] font-mono font-bold ${
+                            showSnippetsMenu
+                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-white'
+                        }`}
+                    >
+                        <Package size={15} />
+                        {snippets.length > 0 && <span>{snippets.length}</span>}
                     </button>
 
                     <div className="w-px h-6 bg-zinc-200 dark:bg-zinc-800 mx-1 shrink-0" />
@@ -4301,6 +4543,16 @@ export default function WhiteboardCanvas({
                     onAddImage={(payload) => placeMediaElement('image', payload)}
                     onAddLink={(payload) => placeMediaElement('link', payload)}
                     onClose={() => setIsMediaModalOpen(false)}
+                />
+            )}
+
+            {focusedElement && (
+                <WhiteboardFocusModal
+                    el={focusedElement}
+                    canEdit={canEdit}
+                    remoteEditor={remotePeers.find((p) => p.editingId === focusedElement.id && (p.portalId || null) === (activePortalId || null)) || null}
+                    onUpdateElement={updateElement}
+                    onClose={() => setFocusedElementId(null)}
                 />
             )}
         </div>
