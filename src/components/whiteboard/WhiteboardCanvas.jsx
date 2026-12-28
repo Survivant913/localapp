@@ -141,6 +141,19 @@ export default function WhiteboardCanvas({
 
     const [elements, setElements] = useState([]);
     const [bgStyle, setBgStyle] = useState(board?.bg_style || board?.data?.bgStyle || 'dots');
+    const [isDarkTheme, setIsDarkTheme] = useState(() =>
+        typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+    );
+
+    useEffect(() => {
+        if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
+        const root = document.documentElement;
+        const sync = () => setIsDarkTheme(root.classList.contains('dark'));
+        sync();
+        const obs = new MutationObserver(sync);
+        obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+        return () => obs.disconnect();
+    }, []);
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
 
@@ -2184,22 +2197,24 @@ export default function WhiteboardCanvas({
         const ox = ((viewport.x % size) + size) % size;
         const oy = ((viewport.y % size) + size) % size;
         if (bgStyle === 'dots') {
+            const dotColor = isDarkTheme ? 'rgba(161, 161, 170, 0.35)' : 'rgba(63, 63, 70, 0.42)';
             return {
-                backgroundImage: 'radial-gradient(circle, rgba(161, 161, 170, 0.35) 1.25px, transparent 1.25px)',
+                backgroundImage: `radial-gradient(circle, ${dotColor} 1.35px, transparent 1.35px)`,
                 backgroundSize: `${size}px ${size}px`,
                 backgroundPosition: `${ox}px ${oy}px`,
             };
         }
         if (bgStyle === 'grid') {
+            const lineColor = isDarkTheme ? 'rgba(161, 161, 170, 0.14)' : 'rgba(63, 63, 70, 0.22)';
             return {
                 backgroundImage:
-                    'linear-gradient(to right, rgba(161, 161, 170, 0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(161, 161, 170, 0.14) 1px, transparent 1px)',
+                    `linear-gradient(to right, ${lineColor} 1px, transparent 1px), linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`,
                 backgroundSize: `${size}px ${size}px`,
                 backgroundPosition: `${ox}px ${oy}px`,
             };
         }
         return {};
-    }, [bgStyle, viewport.x, viewport.y, viewport.zoom]);
+    }, [bgStyle, isDarkTheme, viewport.x, viewport.y, viewport.zoom]);
 
     const mindmapVisibility = useMemo(() => getMindmapVisibilityState(elements), [elements]);
 
