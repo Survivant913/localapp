@@ -19,7 +19,7 @@ export const NOTIFICATION_MODULES = {
     },
     whiteboard: {
         id: 'whiteboard',
-        label: 'Tableau Blanc',
+        label: 'Atelier',
         view: 'whiteboard',
         deepLinkType: 'whiteboard',
         badgeClass: 'bg-zinc-500/15 text-zinc-800 dark:text-zinc-300 border-zinc-400/40',
@@ -143,8 +143,13 @@ const inferModuleFromText = (rawType, rawTitle = '', rawMessage = '') => {
         return { module: 'workspace', subTab };
     }
 
-    // 1B. Tableau Blanc
-    if (t.includes('whiteboard') || t.includes('tableau_blanc') || fullText.includes('tableau blanc')) {
+    // 1B. Atelier (toile collaborative)
+    if (
+        t.includes('whiteboard') ||
+        t.includes('tableau_blanc') ||
+        fullText.includes('tableau blanc') ||
+        fullText.includes('invitation atelier')
+    ) {
         return { module: 'whiteboard', subTab: null };
     }
 
@@ -268,7 +273,7 @@ const normalizeRawModuleParam = (rawParam, { rawType = '', title = '', message =
     if (m === 'workspace' || m === 'workspaces' || m === 'venture' || m === 'ventures') {
         return 'workspace';
     }
-    if (m === 'whiteboard' || m === 'whiteboards' || m === 'tableau-blanc' || m === 'tableaublanc') {
+    if (m === 'whiteboard' || m === 'whiteboards' || m === 'atelier' || m === 'tableau-blanc' || m === 'tableaublanc') {
         return 'whiteboard';
     }
     if (m === 'planning' || m === 'agenda' || m === 'event' || m === 'events') {

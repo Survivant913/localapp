@@ -122,6 +122,16 @@ export const MATRIX_PRESETS = [
     },
 ];
 
+export const SHAPE_KINDS = [
+    { id: 'rounded', label: 'Arrondi' },
+    { id: 'rect', label: 'Rect' },
+    { id: 'circle', label: 'Cercle' },
+    { id: 'diamond', label: 'Losange' },
+    { id: 'triangle', label: 'Triangle' },
+    { id: 'cylinder', label: 'Cylindre' },
+    { id: 'parallelogram', label: 'Parallél.' },
+];
+
 export const CURSOR_PALETTE = [
     '#3b82f6', '#10b981', '#f59e0b', '#f43f5e', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16',
 ];
@@ -267,6 +277,7 @@ export const makeDefaultElement = (type, partial = {}) => {
             width: Math.max(140, Number(partial.width ?? 220)),
             height: Math.max(110, Number(partial.height ?? 180)),
             text: String(partial.text ?? ''),
+            fontSize: ['sm', 'md', 'lg', 'xl'].includes(partial.fontSize) ? partial.fontSize : 'md',
             color,
             authorEmail: String(partial.authorEmail || ''),
             locked: Boolean(partial.locked),
@@ -293,16 +304,38 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'section') {
+        return {
+            id,
+            type: 'section',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(260, Number(partial.width ?? 680)),
+            height: Math.max(64, Number(partial.height ?? 88)),
+            title: String(partial.title ?? 'Nouvelle Section'),
+            subtitle: String(partial.subtitle ?? ''),
+            fontSize: ['md', 'lg', 'xl'].includes(partial.fontSize) ? partial.fontSize : 'xl',
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     if (type === 'shape') {
+        const validShapes = ['rect', 'rounded', 'circle', 'diamond', 'triangle', 'cylinder', 'parallelogram'];
+        const shapeKind = validShapes.includes(partial.shapeKind) ? partial.shapeKind : 'rounded';
+        const fillMode = ['soft', 'solid', 'transparent'].includes(partial.fillMode) ? partial.fillMode : 'soft';
         return {
             id,
             type: 'shape',
-            shapeKind: partial.shapeKind || 'rounded',
+            shapeKind,
             x: Number(partial.x ?? 0),
             y: Number(partial.y ?? 0),
             width: Math.max(80, Number(partial.width ?? 200)),
             height: Math.max(60, Number(partial.height ?? 120)),
             text: String(partial.text ?? ''),
+            fontSize: ['sm', 'md', 'lg', 'xl'].includes(partial.fontSize) ? partial.fontSize : 'md',
+            fillMode,
             color: partial.color || 'blue',
             borderStyle: partial.borderStyle || 'solid',
             locked: Boolean(partial.locked),
@@ -675,6 +708,169 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'chart') {
+        const series = Array.isArray(partial.series) && partial.series.length > 0
+            ? partial.series
+                .filter((pt) => pt && typeof pt === 'object')
+                .map((pt, idx) => ({
+                    id: String(pt.id || createElementId('cpt')),
+                    label: String(pt.label ?? `Point ${idx + 1}`),
+                    value: Number.isFinite(Number(pt.value)) ? Number(pt.value) : 0,
+                    color: pt.color && WHITEBOARD_COLOR_MAP[pt.color]
+                        ? pt.color
+                        : WHITEBOARD_COLORS[(idx + 2) % WHITEBOARD_COLORS.length].id,
+                }))
+            : [
+                { id: createElementId('cpt'), label: 'T1', value: 1200, color: 'blue' },
+                { id: createElementId('cpt'), label: 'T2', value: 1850, color: 'emerald' },
+                { id: createElementId('cpt'), label: 'T3', value: 2400, color: 'amber' },
+                { id: createElementId('cpt'), label: 'T4', value: 3100, color: 'violet' },
+            ];
+        return {
+            id,
+            type: 'chart',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(300, Number(partial.width ?? 430)),
+            height: Math.max(220, Number(partial.height ?? 300)),
+            title: String(partial.title ?? 'Graphique'),
+            chartType: ['bar', 'line', 'donut'].includes(partial.chartType) ? partial.chartType : 'bar',
+            unit: String(partial.unit ?? ''),
+            linkedTableId: partial.linkedTableId ? String(partial.linkedTableId) : null,
+            labelColId: partial.labelColId ? String(partial.labelColId) : null,
+            valueColId: partial.valueColId ? String(partial.valueColId) : null,
+            series,
+            color: partial.color || 'blue',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'scorecard') {
+        const rawOpts = Array.isArray(partial.options) && partial.options.length > 0
+            ? partial.options
+            : [
+                { id: createElementId('opt'), name: 'Option A', color: 'blue' },
+                { id: createElementId('opt'), name: 'Option B', color: 'emerald' },
+                { id: createElementId('opt'), name: 'Option C', color: 'amber' },
+            ];
+        const options = rawOpts.map((o, idx) => ({
+            id: String(o?.id || createElementId('opt')),
+            name: String(o?.name ?? `Option ${idx + 1}`),
+            color: o?.color && WHITEBOARD_COLOR_MAP[o.color]
+                ? o.color
+                : WHITEBOARD_COLORS[(idx + 2) % WHITEBOARD_COLORS.length].id,
+        }));
+        const scaleMax = Number(partial.scaleMax) === 10 ? 10 : 5;
+        const criteria = Array.isArray(partial.criteria) && partial.criteria.length > 0
+            ? partial.criteria.map((cr, idx) => ({
+                id: String(cr?.id || createElementId('crt')),
+                name: String(cr?.name ?? `Critère ${idx + 1}`),
+                weight: Math.max(1, Math.min(10, Math.round(Number(cr?.weight || 1)))),
+                scores: cr?.scores && typeof cr.scores === 'object' ? { ...cr.scores } : {},
+            }))
+            : [
+                {
+                    id: createElementId('crt'),
+                    name: 'Coût / ROI',
+                    weight: 3,
+                    scores: Object.fromEntries(options.map((o, i) => [o.id, i === 1 ? 4 : 3])),
+                },
+                {
+                    id: createElementId('crt'),
+                    name: 'Rapidité',
+                    weight: 2,
+                    scores: Object.fromEntries(options.map((o, i) => [o.id, i === 0 ? 5 : 3])),
+                },
+                {
+                    id: createElementId('crt'),
+                    name: 'Qualité',
+                    weight: 2,
+                    scores: Object.fromEntries(options.map((o, i) => [o.id, i === 1 ? 5 : 4])),
+                },
+            ];
+        return {
+            id,
+            type: 'scorecard',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(380, Number(partial.width ?? 560)),
+            height: Math.max(240, Number(partial.height ?? 330)),
+            title: String(partial.title ?? 'Comparatif Pondéré'),
+            scaleMax,
+            options,
+            criteria,
+            color: partial.color || 'violet',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'kpi') {
+        return {
+            id,
+            type: 'kpi',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(210, Number(partial.width ?? 270)),
+            height: Math.max(140, Number(partial.height ?? 172)),
+            title: String(partial.title ?? 'Indicateur Clé'),
+            value: String(partial.value ?? '12500'),
+            target: String(partial.target ?? '20000'),
+            unit: String(partial.unit ?? '€'),
+            trend: String(partial.trend ?? '+14%'),
+            subtitle: String(partial.subtitle ?? 'Objectif en cours'),
+            linkedTableId: partial.linkedTableId ? String(partial.linkedTableId) : null,
+            linkedColId: partial.linkedColId ? String(partial.linkedColId) : null,
+            color: partial.color || 'emerald',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'planner_week') {
+        const defaultCols = [
+            { id: createElementId('pcol'), title: 'Lun' },
+            { id: createElementId('pcol'), title: 'Mar' },
+            { id: createElementId('pcol'), title: 'Mer' },
+            { id: createElementId('pcol'), title: 'Jeu' },
+            { id: createElementId('pcol'), title: 'Ven' },
+        ];
+        const columns = Array.isArray(partial.columns) && partial.columns.length > 0
+            ? partial.columns.map((c, idx) => ({ id: String(c?.id || createElementId('pcol')), title: String(c?.title ?? `Jour ${idx + 1}`) }))
+            : defaultCols;
+        const colIds = new Set(columns.map((c) => c.id));
+        const items = Array.isArray(partial.items)
+            ? partial.items
+                .filter((it) => it && typeof it === 'object')
+                .map((it) => ({
+                    id: String(it.id || createElementId('pitem')),
+                    columnId: colIds.has(String(it.columnId)) ? String(it.columnId) : columns[0].id,
+                    time: String(it.time ?? ''),
+                    title: String(it.title ?? ''),
+                    color: it.color && WHITEBOARD_COLOR_MAP[it.color] ? it.color : 'blue',
+                    done: Boolean(it.done),
+                }))
+            : [
+                { id: createElementId('pitem'), columnId: columns[0].id, time: '09:30', title: 'Cadrage & priorités', color: 'blue', done: false },
+                { id: createElementId('pitem'), columnId: columns[2]?.id || columns[0].id, time: '14:00', title: 'Revue intermédiaire', color: 'emerald', done: false },
+            ];
+        return {
+            id,
+            type: 'planner_week',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(460, Number(partial.width ?? 760)),
+            height: Math.max(250, Number(partial.height ?? 340)),
+            title: String(partial.title ?? 'Planning Semaine'),
+            columns,
+            items,
+            color: partial.color || 'blue',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -914,97 +1110,167 @@ export const exportBoardSnapshotFromYDoc = (ydoc) => {
     };
 };
 
-const collectSearchableFromList = (list = [], parts = []) => {
-    for (const el of list) {
-        if (!el) continue;
-        if (el.title) parts.push(el.title);
-        if (el.text) parts.push(el.text);
-        if (el.label) parts.push(el.label);
-        if (el.caption) parts.push(el.caption);
-        if (el.note) parts.push(el.note);
-        if (el.url) parts.push(el.url);
-        if (el.status) parts.push(el.status);
-        if (el.description) parts.push(el.description);
-        if (el.stampKind) parts.push(el.stampKind);
-        if (el.code) parts.push(el.code);
-        if (el.type === 'comment' && Array.isArray(el.replies)) {
-            for (const r of el.replies) {
-                if (r?.text) parts.push(r.text);
+export const collectElementSearchParts = (el, allElements = []) => {
+    const parts = [];
+    if (!el) return parts;
+    if (el.title) parts.push(el.title);
+    if (el.subtitle) parts.push(el.subtitle);
+    if (el.text) parts.push(el.text);
+    if (el.label) parts.push(el.label);
+    if (el.caption) parts.push(el.caption);
+    if (el.note) parts.push(el.note);
+    if (el.url) parts.push(el.url);
+    if (el.status) parts.push(el.status);
+    if (el.description) parts.push(el.description);
+    if (el.stampKind) parts.push(el.stampKind);
+    if (el.code) parts.push(el.code);
+    if (el.type === 'comment' && Array.isArray(el.replies)) {
+        for (const r of el.replies) {
+            if (r?.text) parts.push(r.text);
+        }
+    }
+    if (el.type === 'kanban') {
+        if (Array.isArray(el.columns)) {
+            for (const col of el.columns) {
+                if (col?.title) parts.push(col.title);
             }
         }
-        if (el.type === 'kanban') {
-            if (Array.isArray(el.columns)) {
-                for (const col of el.columns) {
-                    if (col?.title) parts.push(col.title);
-                }
-            }
-            if (Array.isArray(el.cards)) {
-                for (const card of el.cards) {
-                    if (card?.title) parts.push(card.title);
-                    if (card?.tag) parts.push(card.tag);
-                    if (card?.note) parts.push(card.note);
-                }
-            }
-        }
-        if (el.type === 'checklist' && Array.isArray(el.items)) {
-            for (const it of el.items) {
-                if (it?.text) parts.push(it.text);
-            }
-        }
-        if (el.type === 'table') {
-            if (Array.isArray(el.columns)) {
-                for (const col of el.columns) {
-                    if (col?.label) parts.push(col.label);
-                }
-            }
-            if (Array.isArray(el.rows)) {
-                el.rows.forEach((row, rIdx) => {
-                    if (!row?.cells || typeof row.cells !== 'object') return;
-                    for (const [colId, val] of Object.entries(row.cells)) {
-                        if (typeof val === 'string' && val.trim()) {
-                            if (val.trim().startsWith('=')) {
-                                const ev = evaluateTableCell(el, rIdx, colId);
-                                if (ev?.display) parts.push(ev.display);
-                            } else {
-                                parts.push(val);
-                            }
-                        }
-                    }
-                });
-            }
-        }
-        if (el.type === 'doc') {
-            const plain = el.contentText || stripHtmlToText(el.contentHtml || '');
-            if (plain) parts.push(plain);
-            if (Array.isArray(el.blocks)) {
-                for (const blk of el.blocks) {
-                    if (blk?.text) parts.push(blk.text);
-                }
-            }
-        }
-        if (el.type === 'matrix') {
-            if (el.xAxisLabel) parts.push(el.xAxisLabel);
-            if (el.yAxisLabel) parts.push(el.yAxisLabel);
-            if (Array.isArray(el.quadrants)) {
-                for (const q of el.quadrants) {
-                    if (q?.title) parts.push(q.title);
-                }
-            }
-            if (Array.isArray(el.items)) {
-                for (const it of el.items) {
-                    if (it?.text) parts.push(it.text);
-                    if (it?.note) parts.push(it.note);
-                }
-            }
-        }
-        if (el.type === 'timeline' && Array.isArray(el.milestones)) {
-            for (const m of el.milestones) {
-                if (m?.date) parts.push(m.date);
-                if (m?.title) parts.push(m.title);
-                if (m?.note) parts.push(m.note);
+        if (Array.isArray(el.cards)) {
+            for (const card of el.cards) {
+                if (card?.title) parts.push(card.title);
+                if (card?.tag) parts.push(card.tag);
+                if (card?.note) parts.push(card.note);
             }
         }
     }
+    if (el.type === 'checklist' && Array.isArray(el.items)) {
+        for (const it of el.items) {
+            if (it?.text) parts.push(it.text);
+        }
+    }
+    if (el.type === 'table') {
+        if (Array.isArray(el.columns)) {
+            for (const col of el.columns) {
+                if (col?.label) parts.push(col.label);
+            }
+        }
+        if (Array.isArray(el.rows)) {
+            el.rows.forEach((row, rIdx) => {
+                if (!row?.cells || typeof row.cells !== 'object') return;
+                for (const [colId, val] of Object.entries(row.cells)) {
+                    if (typeof val === 'string' && val.trim()) {
+                        if (val.trim().startsWith('=')) {
+                            const ev = evaluateTableCell(el, rIdx, colId);
+                            if (ev?.display) parts.push(ev.display);
+                        } else {
+                            parts.push(val);
+                        }
+                    }
+                }
+            });
+        }
+    }
+    if (el.type === 'doc') {
+        const plain = el.contentText || stripHtmlToText(el.contentHtml || '');
+        if (plain) parts.push(plain);
+        if (Array.isArray(el.blocks)) {
+            for (const blk of el.blocks) {
+                if (blk?.text) parts.push(blk.text);
+            }
+        }
+    }
+    if (el.type === 'matrix') {
+        if (el.xAxisLabel) parts.push(el.xAxisLabel);
+        if (el.yAxisLabel) parts.push(el.yAxisLabel);
+        if (Array.isArray(el.quadrants)) {
+            for (const q of el.quadrants) {
+                if (q?.title) parts.push(q.title);
+            }
+        }
+        if (Array.isArray(el.items)) {
+            for (const it of el.items) {
+                if (it?.text) parts.push(it.text);
+                if (it?.note) parts.push(it.note);
+            }
+        }
+    }
+    if (el.type === 'timeline' && Array.isArray(el.milestones)) {
+        for (const m of el.milestones) {
+            if (m?.date) parts.push(m.date);
+            if (m?.title) parts.push(m.title);
+            if (m?.note) parts.push(m.note);
+        }
+    }
+    if (el.type === 'chart') {
+        const resolved = resolveChartSeries(el, allElements);
+        for (const pt of resolved.points) {
+            if (pt?.label) parts.push(pt.label);
+        }
+    }
+    if (el.type === 'scorecard') {
+        if (Array.isArray(el.options)) {
+            for (const opt of el.options) {
+                if (opt?.name) parts.push(opt.name);
+            }
+        }
+        if (Array.isArray(el.criteria)) {
+            for (const cr of el.criteria) {
+                if (cr?.name) parts.push(cr.name);
+            }
+        }
+    }
+    if (el.type === 'kpi') {
+        if (el.value !== undefined) parts.push(String(el.value));
+        if (el.target !== undefined) parts.push(String(el.target));
+        if (el.unit) parts.push(String(el.unit));
+    }
+    if (el.type === 'planner_week') {
+        if (Array.isArray(el.columns)) {
+            for (const col of el.columns) {
+                if (col?.title) parts.push(col.title);
+            }
+        }
+        if (Array.isArray(el.items)) {
+            for (const it of el.items) {
+                if (it?.time) parts.push(it.time);
+                if (it?.title) parts.push(it.title);
+            }
+        }
+    }
+    return parts;
+};
+
+const collectSearchableFromList = (list = [], parts = []) => {
+    for (const el of list) {
+        if (!el) continue;
+        parts.push(...collectElementSearchParts(el, list));
+    }
+};
+
+export const searchCanvasElements = (elements = [], query = '') => {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const list = Array.isArray(elements) ? elements : [];
+    const map = new Map(list.map((e) => [e.id, e]));
+    const hits = [];
+
+    for (const el of list) {
+        if (!el || el.type === 'path') continue;
+        const parts = collectElementSearchParts(el, list);
+        const joined = parts.join(' · ');
+        if (!joined.toLowerCase().includes(q)) continue;
+        const box = getElementBoundingBox(el, map);
+        const title = el.title || el.text || el.label || el.stampKind || el.caption || el.url || el.type;
+        const matchPart = parts.find((p) => String(p).toLowerCase().includes(q)) || joined;
+        hits.push({
+            id: el.id,
+            type: el.type,
+            title: String(title || el.type).slice(0, 60),
+            snippet: String(matchPart).slice(0, 90),
+            box,
+        });
+    }
+    return hits;
 };
 
 export const extractSearchableWhiteboardText = (board) => {
@@ -1694,6 +1960,357 @@ export const distributeElements = (elements = [], axis = 'x') => {
     }));
 };
 
+// --- RANGEMENT EN GRILLE (TIDY UP) & GUIDES MAGNÉTIQUES ---
+
+export const tidyUpElements = (elements = [], options = {}) => {
+    const unlocked = (elements || []).filter(
+        (e) => e && !e.locked && e.type !== 'connector' && e.type !== 'frame'
+    );
+    if (unlocked.length < 2) return [];
+
+    const gap = Math.max(8, Number(options.gap ?? 24));
+    const minX = Math.round(Math.min(...unlocked.map((e) => Number(e.x || 0))));
+    const minY = Math.round(Math.min(...unlocked.map((e) => Number(e.y || 0))));
+    const avgH = unlocked.reduce((acc, e) => acc + Number(e.height || 120), 0) / unlocked.length;
+    const bandUnit = Math.max(40, avgH * 0.55);
+
+    const ordered = [...unlocked].sort((a, b) => {
+        const ba = Math.round(Number(a.y || 0) / bandUnit);
+        const bb = Math.round(Number(b.y || 0) / bandUnit);
+        if (ba !== bb) return ba - bb;
+        return Number(a.x || 0) - Number(b.x || 0);
+    });
+
+    const cols = Number(options.cols) > 0
+        ? Math.max(1, Math.round(Number(options.cols)))
+        : Math.min(4, Math.max(2, Math.ceil(Math.sqrt(ordered.length))));
+
+    const rows = [];
+    for (let i = 0; i < ordered.length; i += cols) {
+        rows.push(ordered.slice(i, i + cols));
+    }
+
+    const colWidths = new Array(cols).fill(0);
+    const rowHeights = rows.map((row) =>
+        row.reduce((mh, el) => Math.max(mh, Number(el.height || 100)), 0)
+    );
+    rows.forEach((row) => {
+        row.forEach((el, cIdx) => {
+            colWidths[cIdx] = Math.max(colWidths[cIdx], Number(el.width || 160));
+        });
+    });
+
+    const colX = [];
+    let cx = minX;
+    for (let c = 0; c < cols; c++) {
+        colX[c] = cx;
+        cx += colWidths[c] + gap;
+    }
+
+    const out = [];
+    let cy = minY;
+    rows.forEach((row, rIdx) => {
+        row.forEach((el, cIdx) => {
+            out.push({
+                id: el.id,
+                x: Math.round(colX[cIdx]),
+                y: Math.round(cy),
+            });
+        });
+        cy += rowHeights[rIdx] + gap;
+    });
+    return out;
+};
+
+export const computeSmartSnapGuides = ({ movingBox, neighborBoxes = [], threshold = 6 }) => {
+    if (!movingBox || !Array.isArray(neighborBoxes) || neighborBoxes.length === 0) {
+        return { dx: 0, dy: 0, guides: [] };
+    }
+
+    const mLeft = Number(movingBox.x || 0);
+    const mW = Number(movingBox.width || 0);
+    const mRight = mLeft + mW;
+    const mCx = mLeft + mW / 2;
+
+    const mTop = Number(movingBox.y || 0);
+    const mH = Number(movingBox.height || 0);
+    const mBottom = mTop + mH;
+    const mCy = mTop + mH / 2;
+
+    const mXAnchors = [mLeft, mCx, mRight];
+    const mYAnchors = [mTop, mCy, mBottom];
+
+    let bestDx = 0;
+    let bestDistX = Number(threshold) + 0.001;
+    let snapTargetX = null;
+
+    let bestDy = 0;
+    let bestDistY = Number(threshold) + 0.001;
+    let snapTargetY = null;
+
+    const cleanNeighbors = [];
+    for (const nb of neighborBoxes) {
+        if (!nb) continue;
+        const x = Number(nb.x || 0);
+        const y = Number(nb.y || 0);
+        const w = Number(nb.width || 0);
+        const h = Number(nb.height || 0);
+        const nx = [x, x + w / 2, x + w];
+        const ny = [y, y + h / 2, y + h];
+        cleanNeighbors.push({ x, y, w, h, nx, ny });
+
+        for (const tx of nx) {
+            for (const mx of mXAnchors) {
+                const diff = tx - mx;
+                const dist = Math.abs(diff);
+                if (dist < bestDistX) {
+                    bestDistX = dist;
+                    bestDx = diff;
+                    snapTargetX = tx;
+                }
+            }
+        }
+        for (const ty of ny) {
+            for (const my of mYAnchors) {
+                const diff = ty - my;
+                const dist = Math.abs(diff);
+                if (dist < bestDistY) {
+                    bestDistY = dist;
+                    bestDy = diff;
+                    snapTargetY = ty;
+                }
+            }
+        }
+    }
+
+    const guides = [];
+    const tol = 0.75;
+
+    if (snapTargetX !== null) {
+        let minY = mTop + bestDy;
+        let maxY = mBottom + bestDy;
+        for (const nb of cleanNeighbors) {
+            if (nb.nx.some((v) => Math.abs(v - snapTargetX) <= tol)) {
+                minY = Math.min(minY, nb.y);
+                maxY = Math.max(maxY, nb.y + nb.h);
+            }
+        }
+        guides.push({ axis: 'x', pos: Math.round(snapTargetX), start: Math.round(minY - 12), end: Math.round(maxY + 12) });
+    }
+
+    if (snapTargetY !== null) {
+        let minX = mLeft + bestDx;
+        let maxX = mRight + bestDx;
+        for (const nb of cleanNeighbors) {
+            if (nb.ny.some((v) => Math.abs(v - snapTargetY) <= tol)) {
+                minX = Math.min(minX, nb.x);
+                maxX = Math.max(maxX, nb.x + nb.w);
+            }
+        }
+        guides.push({ axis: 'y', pos: Math.round(snapTargetY), start: Math.round(minX - 12), end: Math.round(maxX + 12) });
+    }
+
+    return {
+        dx: snapTargetX !== null ? Math.round(bestDx) : 0,
+        dy: snapTargetY !== null ? Math.round(bestDy) : 0,
+        guides,
+    };
+};
+
+// --- RÉSOLUTION DONNÉES GRAPHIQUE, KPI & COMPARATIF PONDÉRÉ ---
+
+export const resolveChartSeries = (chartEl, allElements = []) => {
+    const manualSeries = Array.isArray(chartEl?.series) ? chartEl.series : [];
+    const cleanManual = manualSeries.map((pt, idx) => ({
+        id: String(pt?.id || `pt_${idx}`),
+        label: String(pt?.label ?? `Point ${idx + 1}`),
+        value: Number.isFinite(Number(pt?.value)) ? Number(pt.value) : 0,
+        color: pt?.color && WHITEBOARD_COLOR_MAP[pt.color]
+            ? pt.color
+            : WHITEBOARD_COLORS[(idx + 2) % WHITEBOARD_COLORS.length].id,
+    }));
+
+    if (!chartEl?.linkedTableId) {
+        return {
+            points: cleanManual,
+            unit: String(chartEl?.unit || ''),
+            isLinked: false,
+            tableMissing: false,
+            linkedTableTitle: '',
+        };
+    }
+
+    const tableEl = (allElements || []).find(
+        (e) => e && e.type === 'table' && String(e.id) === String(chartEl.linkedTableId)
+    );
+    if (!tableEl) {
+        return {
+            points: cleanManual,
+            unit: String(chartEl?.unit || ''),
+            isLinked: true,
+            tableMissing: true,
+            linkedTableTitle: '',
+        };
+    }
+
+    const cols = Array.isArray(tableEl.columns) ? tableEl.columns : [];
+    const rows = Array.isArray(tableEl.rows) ? tableEl.rows : [];
+    const labelCol =
+        cols.find((c) => String(c.id) === String(chartEl.labelColId)) ||
+        cols.find((c) => c.type === 'text' || c.type === 'tag') ||
+        cols[0];
+    const valueCol =
+        cols.find((c) => String(c.id) === String(chartEl.valueColId)) ||
+        cols.find((c) => ['currency', 'number', 'percent'].includes(c.type)) ||
+        cols.find((c) => c.id !== labelCol?.id && c.type !== 'check') ||
+        cols[cols.length - 1];
+
+    if (!valueCol) {
+        return {
+            points: [],
+            unit: String(chartEl?.unit || ''),
+            isLinked: true,
+            tableMissing: false,
+            linkedTableTitle: tableEl.title || 'Tableau',
+        };
+    }
+
+    const points = rows.map((row, rIdx) => {
+        const rawLabel = labelCol ? row?.cells?.[labelCol.id] : `Ligne ${rIdx + 1}`;
+        const ev = evaluateTableCell(tableEl, rIdx, valueCol.id);
+        let val = Number.isFinite(ev?.numeric) ? ev.numeric : 0;
+        if (valueCol.type === 'percent') val = Math.round(val * 10000) / 100;
+        else val = Math.round(val * 100) / 100;
+        return {
+            id: String(row?.id || `row_${rIdx}`),
+            label: String(rawLabel || `Ligne ${rIdx + 1}`).trim() || `Ligne ${rIdx + 1}`,
+            value: val,
+            color: WHITEBOARD_COLORS[(rIdx + 2) % WHITEBOARD_COLORS.length].id,
+        };
+    });
+
+    const autoUnit = valueCol.type === 'currency' ? '€' : valueCol.type === 'percent' ? '%' : String(chartEl?.unit || '');
+    return {
+        points,
+        unit: autoUnit,
+        isLinked: true,
+        tableMissing: false,
+        linkedTableTitle: tableEl.title || 'Tableau',
+    };
+};
+
+export const resolveKpiMetrics = (kpiEl, allElements = []) => {
+    let rawValStr = String(kpiEl?.value ?? '0');
+    let unit = String(kpiEl?.unit ?? '');
+    let isLinked = false;
+    let tableMissing = false;
+    let linkedTableTitle = '';
+
+    if (kpiEl?.linkedTableId) {
+        isLinked = true;
+        const tableEl = (allElements || []).find(
+            (e) => e && e.type === 'table' && String(e.id) === String(kpiEl.linkedTableId)
+        );
+        if (!tableEl) {
+            tableMissing = true;
+        } else {
+            linkedTableTitle = tableEl.title || 'Tableau';
+            const totals = computeTableColumnTotals(tableEl);
+            const targetColId = (kpiEl.linkedColId && totals[kpiEl.linkedColId])
+                ? kpiEl.linkedColId
+                : Object.keys(totals)[0];
+            if (targetColId && totals[targetColId]) {
+                const t = totals[targetColId];
+                const num = t.type === 'percent' ? Math.round(t.avg * 10000) / 100 : t.sum;
+                rawValStr = String(num);
+                if (!unit) {
+                    unit = t.type === 'currency' ? '€' : t.type === 'percent' ? '%' : '';
+                }
+            }
+        }
+    }
+
+    const numVal = parseStrictNumericCell(rawValStr);
+    const numTarget = parseStrictNumericCell(String(kpiEl?.target ?? ''));
+    const hasTarget = numTarget !== null && numTarget > 0 && numVal !== null;
+    const rawPct = hasTarget ? Math.round((numVal / numTarget) * 100) : null;
+    const pctClamped = rawPct !== null ? Math.max(0, Math.min(100, rawPct)) : 0;
+
+    const formattedValue = numVal !== null
+        ? (Math.round(numVal * 100) / 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })
+        : rawValStr;
+    const formattedTarget = numTarget !== null
+        ? (Math.round(numTarget * 100) / 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })
+        : String(kpiEl?.target || '');
+
+    return {
+        formattedValue,
+        formattedTarget,
+        numericValue: numVal,
+        numericTarget: numTarget,
+        unit,
+        hasTarget,
+        rawPct,
+        pctClamped,
+        isLinked,
+        tableMissing,
+        linkedTableTitle,
+    };
+};
+
+export const computeScorecardResults = (scorecardEl) => {
+    const options = Array.isArray(scorecardEl?.options) ? scorecardEl.options : [];
+    const criteria = Array.isArray(scorecardEl?.criteria) ? scorecardEl.criteria : [];
+    const scaleMax = Number(scorecardEl?.scaleMax) === 10 ? 10 : 5;
+
+    let maxPossible = 0;
+    for (const cr of criteria) {
+        const w = Math.max(1, Math.min(10, Number(cr?.weight || 1)));
+        maxPossible += w * scaleMax;
+    }
+
+    const totalsByOptionId = {};
+    let highestScore = -Infinity;
+
+    for (const opt of options) {
+        let weightedScore = 0;
+        for (const cr of criteria) {
+            const w = Math.max(1, Math.min(10, Number(cr?.weight || 1)));
+            const rawScore = Number(cr?.scores?.[opt.id] ?? 0);
+            const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(scaleMax, rawScore)) : 0;
+            weightedScore += score * w;
+        }
+        const pct = maxPossible > 0 ? Math.round((weightedScore / maxPossible) * 100) : 0;
+        if (weightedScore > highestScore) highestScore = weightedScore;
+        totalsByOptionId[opt.id] = {
+            optionId: opt.id,
+            name: opt.name,
+            color: opt.color || 'zinc',
+            weightedScore: Math.round(weightedScore * 10) / 10,
+            maxPossible,
+            pct,
+            isBest: false,
+        };
+    }
+
+    const bestOptionIds = [];
+    if (highestScore > 0) {
+        for (const opt of options) {
+            if (totalsByOptionId[opt.id].weightedScore === Math.round(highestScore * 10) / 10) {
+                totalsByOptionId[opt.id].isBest = true;
+                bestOptionIds.push(opt.id);
+            }
+        }
+    }
+
+    return {
+        scaleMax,
+        maxPossible,
+        totalsByOptionId,
+        bestOptionIds,
+    };
+};
+
 // --- DUPLICATION / COPIER-COLLER EN GROUPE AVEC RE-CÂBLAGE DES CONNECTEURS ---
 
 export const cloneElementsGroupWithConnectors = (selectedList = [], elementsById = new Map(), offset = { x: 32, y: 32 }, maxZ = 20) => {
@@ -1857,15 +2474,154 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
             continue;
         }
 
-        if (el.type === 'shape' && el.shapeKind === 'circle') {
-            chunks.push(`<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${c.fill}" stroke="${c.swatch}" stroke-width="2"/>`);
-            chunks.push(`<text x="${x + w / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="${inkHex}">${escapeXml(el.text || '')}</text>`);
+        if (el.type === 'section') {
+            chunks.push(`<rect x="${x}" y="${y}" width="5" height="${h}" rx="2.5" fill="${c.swatch}"/>`);
+            chunks.push(`<text x="${x + 18}" y="${y + 34}" font-family="sans-serif" font-size="22" font-weight="800" fill="${inkHex}">${escapeXml(String(el.title || 'Section').slice(0, 60))}</text>`);
+            if (el.subtitle) {
+                chunks.push(`<text x="${x + 18}" y="${y + 58}" font-family="monospace" font-size="11" fill="${c.swatch}">${escapeXml(String(el.subtitle).slice(0, 80))}</text>`);
+            }
             continue;
         }
 
-        if (el.type === 'shape' && el.shapeKind === 'diamond') {
-            chunks.push(`<polygon points="${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}" fill="${c.fill}" stroke="${c.swatch}" stroke-width="2"/>`);
-            chunks.push(`<text x="${x + w / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="${inkHex}">${escapeXml(el.text || '')}</text>`);
+        if (el.type === 'shape') {
+            const kind = el.shapeKind || 'rounded';
+            const fillMode = el.fillMode || 'soft';
+            const shapeFill = fillMode === 'solid' ? c.swatch : fillMode === 'transparent' ? 'none' : c.fill;
+            const textFill = fillMode === 'solid' ? '#ffffff' : inkHex;
+            const dash = el.borderStyle === 'dashed' ? ' stroke-dasharray="7 5"' : '';
+            if (kind === 'circle') {
+                chunks.push(`<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`);
+            } else if (kind === 'diamond') {
+                chunks.push(`<polygon points="${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`);
+            } else if (kind === 'triangle') {
+                chunks.push(`<polygon points="${x + w / 2},${y + 2} ${x + w - 2},${y + h - 2} ${x + 2},${y + h - 2}" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`);
+            } else if (kind === 'parallelogram') {
+                const skew = Math.min(28, Math.round(w * 0.16));
+                chunks.push(`<polygon points="${x + skew},${y + 2} ${x + w - 2},${y + 2} ${x + w - skew},${y + h - 2} ${x + 2},${y + h - 2}" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`);
+            } else if (kind === 'cylinder') {
+                const ry = Math.min(18, Math.max(10, Math.round(h * 0.15)));
+                chunks.push(
+                    `<path d="M ${x + 2} ${y + ry} L ${x + 2} ${y + h - ry} A ${w / 2 - 2} ${ry} 0 0 0 ${x + w - 2} ${y + h - ry} L ${x + w - 2} ${y + ry} Z" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`
+                );
+                chunks.push(`<ellipse cx="${x + w / 2}" cy="${y + ry}" rx="${w / 2 - 2}" ry="${ry}" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`);
+            } else {
+                chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${kind === 'rect' ? 3 : 14}" fill="${shapeFill}" stroke="${c.swatch}" stroke-width="2"${dash}/>`);
+            }
+            if (el.text) {
+                chunks.push(`<text x="${x + w / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="${textFill}">${escapeXml(el.text)}</text>`);
+            }
+            continue;
+        }
+
+        if (el.type === 'chart') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Graphique').slice(0, 40))}</text>`);
+            const resolved = resolveChartSeries(el, elements);
+            const pts = resolved.points;
+            if (pts.length > 0) {
+                const plotX = x + 22;
+                const plotY = y + 48;
+                const plotW = Math.max(80, w - 44);
+                const plotH = Math.max(50, h - 84);
+                const maxVal = Math.max(1, ...pts.map((p) => Math.max(0, Number(p.value) || 0)));
+                if (el.chartType === 'donut') {
+                    const total = pts.reduce((acc, p) => acc + Math.max(0, Number(p.value) || 0), 0) || 1;
+                    const r = Math.min(plotW * 0.28, plotH * 0.44);
+                    const dcx = plotX + r + 14;
+                    const dcy = plotY + plotH / 2;
+                    let ang = -Math.PI / 2;
+                    pts.slice(0, 6).forEach((p, idx) => {
+                        const v = Math.max(0, Number(p.value) || 0);
+                        const slice = (v / total) * Math.PI * 2;
+                        const pc = getWhiteboardColor(p.color);
+                        if (slice > 0.02) {
+                            const x1 = dcx + r * Math.cos(ang);
+                            const y1 = dcy + r * Math.sin(ang);
+                            const x2 = dcx + r * Math.cos(ang + slice);
+                            const y2 = dcy + r * Math.sin(ang + slice);
+                            const large = slice > Math.PI ? 1 : 0;
+                            chunks.push(`<path d="M ${dcx} ${dcy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${pc.swatch}" opacity="0.88"/>`);
+                        }
+                        ang += slice;
+                        chunks.push(`<text x="${dcx + r + 24}" y="${plotY + 14 + idx * 17}" font-family="monospace" font-size="10" fill="${inkHex}">${escapeXml(String(p.label).slice(0, 14))}: ${v}${resolved.unit ? ' ' + escapeXml(resolved.unit) : ''}</text>`);
+                    });
+                    chunks.push(`<circle cx="${dcx}" cy="${dcy}" r="${Math.round(r * 0.52)}" fill="${cardBgHex}"/>`);
+                } else if (el.chartType === 'line') {
+                    const stepX = pts.length > 1 ? plotW / (pts.length - 1) : 0;
+                    const coords = pts.map((p, idx) => ({
+                        px: pts.length === 1 ? plotX + plotW / 2 : plotX + idx * stepX,
+                        py: plotY + plotH - (Math.max(0, Number(p.value) || 0) / maxVal) * plotH,
+                        label: p.label,
+                    }));
+                    const dStr = coords.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.px.toFixed(1)} ${pt.py.toFixed(1)}`).join(' ');
+                    chunks.push(`<path d="${dStr}" fill="none" stroke="${c.swatch}" stroke-width="2.5"/>`);
+                    coords.forEach((pt) => {
+                        chunks.push(`<circle cx="${pt.px.toFixed(1)}" cy="${pt.py.toFixed(1)}" r="4" fill="${c.swatch}"/>`);
+                        chunks.push(`<text x="${pt.px.toFixed(1)}" y="${plotY + plotH + 16}" text-anchor="middle" font-family="monospace" font-size="9" fill="${inkHex}">${escapeXml(String(pt.label).slice(0, 10))}</text>`);
+                    });
+                } else {
+                    const barSlot = plotW / pts.length;
+                    const barW = Math.max(12, Math.min(48, barSlot * 0.65));
+                    pts.slice(0, 12).forEach((p, idx) => {
+                        const v = Math.max(0, Number(p.value) || 0);
+                        const bh = Math.max(4, (v / maxVal) * plotH);
+                        const bx = plotX + idx * barSlot + (barSlot - barW) / 2;
+                        const by = plotY + plotH - bh;
+                        const pc = getWhiteboardColor(p.color);
+                        chunks.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="${pc.swatch}"/>`);
+                        chunks.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${plotY + plotH + 16}" text-anchor="middle" font-family="monospace" font-size="9" fill="${inkHex}">${escapeXml(String(p.label).slice(0, 10))}</text>`);
+                    });
+                }
+            }
+            continue;
+        }
+
+        if (el.type === 'scorecard') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Comparatif Pondéré').slice(0, 42))}</text>`);
+            const res = computeScorecardResults(el);
+            const opts = Array.isArray(el.options) ? el.options : [];
+            opts.slice(0, 5).forEach((opt, idx) => {
+                const st = res.totalsByOptionId[opt.id] || { weightedScore: 0, pct: 0, isBest: false };
+                const ry = y + 48 + idx * 34;
+                const oc = getWhiteboardColor(opt.color);
+                chunks.push(`<text x="${x + 16}" y="${ry}" font-family="sans-serif" font-size="11" font-weight="bold" fill="${inkHex}">${st.isBest ? '★ ' : ''}${escapeXml(String(opt.name).slice(0, 20))} (${st.pct}%)</text>`);
+                chunks.push(`<rect x="${x + 16}" y="${ry + 6}" width="${Math.max(40, w - 32)}" height="8" rx="4" fill="${c.fill}"/>`);
+                chunks.push(`<rect x="${x + 16}" y="${ry + 6}" width="${Math.max(4, ((w - 32) * st.pct) / 100)}" height="8" rx="4" fill="${oc.swatch}"/>`);
+            });
+            continue;
+        }
+
+        if (el.type === 'kpi') {
+            const kpi = resolveKpiMetrics(el, elements);
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 16}" y="${y + 26}" font-family="monospace" font-size="11" font-weight="bold" fill="${c.swatch}">${escapeXml(String(el.title || 'KPI').slice(0, 32))}</text>`);
+            chunks.push(`<text x="${x + 16}" y="${y + 66}" font-family="monospace" font-size="26" font-weight="800" fill="${inkHex}">${escapeXml(`${kpi.formattedValue}${kpi.unit ? ' ' + kpi.unit : ''}`)}</text>`);
+            if (kpi.hasTarget) {
+                chunks.push(`<text x="${x + 16}" y="${y + 88}" font-family="monospace" font-size="10" fill="${inkHex}" opacity="0.7">Cible : ${escapeXml(`${kpi.formattedTarget}${kpi.unit ? ' ' + kpi.unit : ''}`)} (${kpi.rawPct}%)</text>`);
+                chunks.push(`<rect x="${x + 16}" y="${y + h - 24}" width="${Math.max(40, w - 32)}" height="8" rx="4" fill="${c.fill}"/>`);
+                chunks.push(`<rect x="${x + 16}" y="${y + h - 24}" width="${Math.max(4, ((w - 32) * kpi.pctClamped) / 100)}" height="8" rx="4" fill="${c.swatch}"/>`);
+            }
+            continue;
+        }
+
+        if (el.type === 'planner_week') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Planning Semaine').slice(0, 44))}</text>`);
+            const cols = Array.isArray(el.columns) ? el.columns : [];
+            const items = Array.isArray(el.items) ? el.items : [];
+            if (cols.length > 0) {
+                const colW = (w - 28) / cols.length;
+                cols.slice(0, 7).forEach((col, cIdx) => {
+                    const cx = x + 14 + cIdx * colW;
+                    chunks.push(`<text x="${cx + 4}" y="${y + 48}" font-family="monospace" font-size="10" font-weight="bold" fill="${c.swatch}">${escapeXml(String(col.title).slice(0, 12))}</text>`);
+                    const colItems = items.filter((it) => it.columnId === col.id).slice(0, 4);
+                    colItems.forEach((it, rIdx) => {
+                        const line = `${it.time ? it.time + ' ' : ''}${it.title || ''}`;
+                        chunks.push(`<text x="${cx + 4}" y="${y + 68 + rIdx * 18}" font-family="sans-serif" font-size="10" fill="${inkHex}">• ${escapeXml(line.slice(0, 16))}</text>`);
+                    });
+                });
+            }
             continue;
         }
 

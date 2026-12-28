@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import {
     ArrowLeft, Users, MousePointer2, Hand, StickyNote, Type, Square,
-    Circle, Diamond, GitBranch, Frame, Undo2, Redo2, ZoomIn, ZoomOut,
+    MoveUpRight, GitBranch, Frame, Undo2, Redo2, ZoomIn, ZoomOut,
     Maximize2, Magnet, Grid, CircleDot, Trash2, Copy, Lock, Unlock,
     ArrowUpToLine, ArrowDownToLine, Eye, EyeOff, ChevronDown, ChevronLeft, ChevronRight,
     Check, Edit3, PenTool, Highlighter, Eraser, Table2, Columns3, Network,
@@ -12,7 +12,8 @@ import {
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
     BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
-    FileText, Package, PackagePlus
+    FileText, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
+    Shapes, Search, Sparkles, X, ChevronUp
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -24,6 +25,7 @@ import {
     cloneElementsGroupWithConnectors,
     computeGatherViewport,
     computeMindmapChildPlacement,
+    computeSmartSnapGuides,
     computeSnapshotDiff,
     createBoardSnapshotEntry,
     createElementId,
@@ -47,9 +49,12 @@ import {
     pruneLaserPoints,
     readElementsFromYDoc,
     rectsIntersect,
+    searchCanvasElements,
+    SHAPE_KINDS,
     snapToGrid,
     sortFramesForPresentation,
     STAMP_PRESETS,
+    tidyUpElements,
     WHITEBOARD_COLORS,
 } from '../../utils/whiteboardEngine';
 import WhiteboardElementCard from './WhiteboardElements';
@@ -57,8 +62,12 @@ import WhiteboardMinimap from './WhiteboardMinimap';
 import WhiteboardMediaModal, { compressImageFileToDataUrl } from './WhiteboardMediaModal';
 import WhiteboardSplitPanel from './WhiteboardSplitPanel';
 import WhiteboardFocusModal from './WhiteboardFocusModal';
+import WhiteboardLayersPanel from './WhiteboardLayersPanel';
 
-const FOCUSABLE_TOOL_TYPES = new Set(['doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card', 'sticky', 'text']);
+const FOCUSABLE_TOOL_TYPES = new Set([
+    'doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
+    'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
+]);
 
 const TOOLS = [
     { id: 'select', label: 'Sélection (V)', icon: MousePointer2, key: 'v' },
@@ -69,8 +78,13 @@ const TOOLS = [
     { id: 'eraser', label: 'Gomme (E)', icon: Eraser, key: 'e' },
     { id: 'sticky', label: 'Post-it (N)', icon: StickyNote, key: 'n' },
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
+    { id: 'section', label: 'Bandeau Section H1 (Z)', icon: Heading1, key: 'z' },
     { id: 'doc', label: 'Carte Document (Y)', icon: FileText, key: 'y' },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
+    { id: 'chart', label: 'Graphique Visuel', icon: BarChart3 },
+    { id: 'scorecard', label: 'Comparatif Pondéré', icon: Scale },
+    { id: 'kpi', label: 'Indicateur KPI', icon: Gauge },
+    { id: 'planner_week', label: 'Planning Semaine', icon: CalendarDays },
     { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
     { id: 'matrix', label: 'Matrice 2×2 (Q)', icon: LayoutGrid, key: 'q' },
     { id: 'timeline', label: 'Frise Timeline (J)', icon: Milestone, key: 'j' },
@@ -80,17 +94,21 @@ const TOOLS = [
     { id: 'comment', label: 'Commentaire (A)', icon: MessageSquare, key: 'a' },
     { id: 'portal', label: 'Portail Sous-toile (I)', icon: Box, key: 'i' },
     { id: 'mindmap_node', label: 'Mindmap / Branche (K)', icon: Network, key: 'k' },
-    { id: 'shape_rounded', label: 'Rectangle (R)', icon: Square, key: 'r' },
-    { id: 'shape_circle', label: 'Cercle (O)', icon: Circle, key: 'o' },
-    { id: 'shape_diamond', label: 'Losange (D)', icon: Diamond, key: 'd' },
-    { id: 'connector', label: 'Flèche / Lien (C)', icon: GitBranch, key: 'c' },
+    { id: 'shape', label: 'Formes géométriques (R / O / D)', icon: Shapes, key: 'r' },
+    { id: 'line', label: 'Flèche / Ligne libre (Shift = droit)', icon: MoveUpRight },
+    { id: 'connector', label: 'Lien aimanté entre blocs (C)', icon: GitBranch, key: 'c' },
     { id: 'frame', label: 'Cadre / Zone (F)', icon: Frame, key: 'f' },
 ];
 
 const getMinSizeForElement = (el) => {
     switch (el?.type) {
         case 'frame': return { minW: 240, minH: 160 };
+        case 'section': return { minW: 240, minH: 60 };
         case 'table': return { minW: 280, minH: 180 };
+        case 'chart': return { minW: 300, minH: 220 };
+        case 'scorecard': return { minW: 380, minH: 240 };
+        case 'kpi': return { minW: 210, minH: 135 };
+        case 'planner_week': return { minW: 460, minH: 250 };
         case 'kanban': return { minW: 360, minH: 240 };
         case 'matrix': return { minW: 440, minH: 340 };
         case 'timeline': return { minW: 460, minH: 210 };
@@ -237,6 +255,14 @@ export default function WhiteboardCanvas({
     const [drawColor, setDrawColor] = useState('zinc');
     const [penStrokeSize, setPenStrokeSize] = useState(3.5);
     const [selectedStampKind, setSelectedStampKind] = useState('VALIDÉ');
+    const [selectedShapeKind, setSelectedShapeKind] = useState('rounded');
+    const [smartGuides, setSmartGuides] = useState([]);
+    const [showLayersPanel, setShowLayersPanel] = useState(false);
+    const [showCanvasSearch, setShowCanvasSearch] = useState(false);
+    const [canvasSearchQuery, setCanvasSearchQuery] = useState('');
+    const [canvasSearchIdx, setCanvasSearchIdx] = useState(0);
+    const [searchHighlightId, setSearchHighlightId] = useState(null);
+    const searchInputRef = useRef(null);
     const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
     const [contextMenu, setContextMenu] = useState(null); // { screenX, screenY, worldX, worldY, targetId }
     const [deleteToast, setDeleteToast] = useState(null); // { count, at }
@@ -337,6 +363,30 @@ export default function WhiteboardCanvas({
         if (presentationFrames.length === 0) setPresentingIndex(null);
         else if (presentingIndex >= presentationFrames.length) setPresentingIndex(presentationFrames.length - 1);
     }, [presentingIndex, presentationFrames.length]);
+
+    useEffect(() => {
+        if (!searchHighlightId) return;
+        const t = setTimeout(() => setSearchHighlightId(null), 2200);
+        return () => clearTimeout(t);
+    }, [searchHighlightId]);
+
+    const canvasSearchHits = useMemo(
+        () => searchCanvasElements(elements, canvasSearchQuery),
+        [elements, canvasSearchQuery]
+    );
+
+    const jumpToSearchHit = useCallback((idx) => {
+        if (canvasSearchHits.length === 0) return;
+        const safeIdx = ((idx % canvasSearchHits.length) + canvasSearchHits.length) % canvasSearchHits.length;
+        setCanvasSearchIdx(safeIdx);
+        const hit = canvasSearchHits[safeIdx];
+        const target = elementsById.get(hit.id);
+        if (target) {
+            jumpToElement(target);
+            setSelectedIds([target.id]);
+            setSearchHighlightId(target.id);
+        }
+    }, [canvasSearchHits, elementsById, jumpToElement]);
 
     useEffect(() => {
         if (!templateNotice) return;
@@ -994,8 +1044,27 @@ export default function WhiteboardCanvas({
 
     const quickCreateAt = (type, worldPt, extra = {}) => {
         if (!canEdit) return;
-        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'matrix' ? 640 : type === 'timeline' ? 720 : type === 'doc' ? 420 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : type === 'portal' ? 260 : type === 'comment' ? 40 : 220;
-        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'matrix' ? 480 : type === 'timeline' ? 280 : type === 'doc' ? 340 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : type === 'portal' ? 148 : type === 'comment' ? 40 : 170;
+        const dims = {
+            table: [480, 250],
+            chart: [430, 300],
+            scorecard: [560, 330],
+            kpi: [270, 172],
+            planner_week: [760, 340],
+            kanban: [680, 360],
+            matrix: [640, 480],
+            timeline: [720, 280],
+            doc: [420, 340],
+            section: [680, 88],
+            frame: [640, 420],
+            card: [310, 200],
+            checklist: [290, 230],
+            text: [280, 120],
+            mindmap_node: [224, 78],
+            stamp: [156, 48],
+            portal: [260, 148],
+            comment: [40, 40],
+        };
+        const [w, h] = dims[type] || [220, 170];
         const stampPreset = type === 'stamp' ? STAMP_PRESETS.find((s) => s.id === (extra.stampKind || selectedStampKind)) : null;
         const el = makeDefaultElement(type, {
             x: Math.round(worldPt.x - w / 2),
@@ -1017,7 +1086,7 @@ export default function WhiteboardCanvas({
             setOpenCommentId(el.id);
             setSelectedIds([el.id]);
             setEditingId(null);
-        } else if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(type)) {
+        } else if (['sticky', 'text', 'shape', 'mindmap_node', 'frame', 'section'].includes(type)) {
             setEditingId(el.id);
         } else {
             setEditingId(null);
@@ -1132,7 +1201,7 @@ export default function WhiteboardCanvas({
         setShowExportMenu(false);
         const fullSnapshot = ydocRef.current ? exportBoardSnapshotFromYDoc(ydocRef.current) : null;
         const payload = {
-            title: board?.title || 'Tableau Blanc',
+            title: board?.title || 'Atelier',
             bg_style: fullSnapshot?.bg_style || bgStyle,
             exported_at: new Date().toISOString(),
             data: fullSnapshot?.data || { version: 1, bgStyle, elements },
@@ -1141,7 +1210,7 @@ export default function WhiteboardCanvas({
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}.json`;
+        a.download = `${(board?.title || 'atelier').replace(/[^a-z0-9_-]/gi, '_')}.json`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
@@ -1154,7 +1223,7 @@ export default function WhiteboardCanvas({
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}.svg`;
+        a.download = `${(board?.title || 'atelier').replace(/[^a-z0-9_-]/gi, '_')}.svg`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
@@ -1204,7 +1273,7 @@ export default function WhiteboardCanvas({
             const a = document.createElement('a');
             a.href = dataUrl;
             const suffix = customFileName ? `_${customFileName.replace(/[^a-z0-9_-]/gi, '_')}` : '';
-            a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}${suffix}.png`;
+            a.download = `${(board?.title || 'atelier').replace(/[^a-z0-9_-]/gi, '_')}${suffix}.png`;
             a.click();
         } catch {
             handleExportSvg();
@@ -1234,7 +1303,7 @@ export default function WhiteboardCanvas({
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `${(board?.title || 'tableau_blanc').replace(/[^a-z0-9_-]/gi, '_')}_slides.pdf`;
+                a.download = `${(board?.title || 'atelier').replace(/[^a-z0-9_-]/gi, '_')}_slides.pdf`;
                 a.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1500);
                 setTemplateNotice(`PDF exporté (${pages.length} page${pages.length > 1 ? 's' : ''})`);
@@ -1256,6 +1325,15 @@ export default function WhiteboardCanvas({
         };
 
         const onKeyDown = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+                e.preventDefault();
+                setShowCanvasSearch(true);
+                setTimeout(() => {
+                    searchInputRef.current?.focus();
+                    searchInputRef.current?.select();
+                }, 20);
+                return;
+            }
             if (e.code === 'Space' && !isTyping(e.target) && !focusedElementId) {
                 e.preventDefault();
                 setSpacePressed(true);
@@ -1361,6 +1439,11 @@ export default function WhiteboardCanvas({
             const k = e.key.toLowerCase();
             if (k === 'g') {
                 setSnapEnabled((v) => !v);
+                return;
+            }
+            if (k === 'r' || k === 'o' || k === 'd') {
+                setSelectedShapeKind(k === 'o' ? 'circle' : k === 'd' ? 'diamond' : 'rounded');
+                setTool('shape');
                 return;
             }
             const matched = TOOLS.find((t) => t.key === k);
@@ -1702,6 +1785,21 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (tool === 'line') {
+            interactionRef.current = {
+                mode: 'draw_connector',
+                style: 'straight',
+                fromId: null,
+                fromAnchor: 'right',
+                fromPoint: worldPt,
+                toId: null,
+                toAnchor: 'left',
+                toPoint: worldPt,
+            };
+            setConnectorDraft({ ...interactionRef.current });
+            return;
+        }
+
         if (tool === 'connector') {
             const snapAnchor = findNearestAnchor(worldPt.x, worldPt.y);
             const p1 = snapAnchor ? snapAnchor.point : worldPt;
@@ -1767,6 +1865,21 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (tool === 'line') {
+            interactionRef.current = {
+                mode: 'draw_connector',
+                style: 'straight',
+                fromId: null,
+                fromAnchor: 'right',
+                fromPoint: worldPt,
+                toId: null,
+                toAnchor: 'left',
+                toPoint: worldPt,
+            };
+            setConnectorDraft({ ...interactionRef.current });
+            return;
+        }
+
         if (tool === 'connector') {
             const snap = findNearestAnchor(worldPt.x, worldPt.y) || {
                 elementId: el.id,
@@ -1807,17 +1920,47 @@ export default function WhiteboardCanvas({
         if (draggableIds.length === 0) return;
 
         const startPositions = new Map();
+        let minGX = Infinity;
+        let minGY = Infinity;
+        let maxGX = -Infinity;
+        let maxGY = -Infinity;
         draggableIds.forEach((id) => {
             const item = elementsById.get(id);
-            if (item) startPositions.set(id, { x: item.x, y: item.y });
+            if (item) {
+                startPositions.set(id, { x: item.x, y: item.y });
+                minGX = Math.min(minGX, Number(item.x || 0));
+                minGY = Math.min(minGY, Number(item.y || 0));
+                maxGX = Math.max(maxGX, Number(item.x || 0) + Number(item.width || 160));
+                maxGY = Math.max(maxGY, Number(item.y || 0) + Number(item.height || 100));
+            }
         });
+        const neighborBoxes = elements
+            .filter((item) =>
+                item &&
+                !startPositions.has(item.id) &&
+                item.type !== 'connector' &&
+                item.type !== 'path' &&
+                item.type !== 'frame'
+            )
+            .map((item) => ({
+                x: Number(item.x || 0),
+                y: Number(item.y || 0),
+                width: Number(item.width || 160),
+                height: Number(item.height || 100),
+            }));
 
         interactionRef.current = {
             mode: 'drag_elements',
             startWorld: worldPt,
             startPositions,
+            groupStartBox: Number.isFinite(minGX)
+                ? { x: minGX, y: minGY, width: Math.max(20, maxGX - minGX), height: Math.max(20, maxGY - minGY) }
+                : null,
+            neighborBoxes,
             moved: false,
             lastBroadcastTs: 0,
+            lastFinalDx: 0,
+            lastFinalDy: 0,
         };
     };
 
@@ -1942,21 +2085,43 @@ export default function WhiteboardCanvas({
         }
 
         if (inter.mode === 'drag_elements') {
-            const dx = worldPt.x - inter.startWorld.x;
-            const dy = worldPt.y - inter.startWorld.y;
-            if (!inter.moved && Math.hypot(dx, dy) < 2) return;
+            const rawDx = worldPt.x - inter.startWorld.x;
+            const rawDy = worldPt.y - inter.startWorld.y;
+            if (!inter.moved && Math.hypot(rawDx, rawDy) < 2) return;
             inter.moved = true;
 
             const nowTs = Date.now();
             if (nowTs - inter.lastBroadcastTs < 16) return;
             inter.lastBroadcastTs = nowTs;
 
+            let finalDx = rawDx;
+            let finalDy = rawDy;
+            if (!snapEnabled && !e.altKey && inter.groupStartBox && inter.neighborBoxes?.length > 0) {
+                const snapRes = computeSmartSnapGuides({
+                    movingBox: {
+                        x: inter.groupStartBox.x + rawDx,
+                        y: inter.groupStartBox.y + rawDy,
+                        width: inter.groupStartBox.width,
+                        height: inter.groupStartBox.height,
+                    },
+                    neighborBoxes: inter.neighborBoxes,
+                    threshold: 6 / Math.max(0.35, viewport.zoom),
+                });
+                finalDx += snapRes.dx;
+                finalDy += snapRes.dy;
+                setSmartGuides(snapRes.guides);
+            } else {
+                setSmartGuides((cur) => (cur.length > 0 ? [] : cur));
+            }
+            inter.lastFinalDx = finalDx;
+            inter.lastFinalDy = finalDy;
+
             transactElements((yElements) => {
                 inter.startPositions.forEach((orig, id) => {
                     const cur = yElements.get(String(id));
                     if (!cur) return;
-                    const nx = snapToGrid(orig.x + dx, GRID_SIZE, snapEnabled);
-                    const ny = snapToGrid(orig.y + dy, GRID_SIZE, snapEnabled);
+                    const nx = snapToGrid(orig.x + finalDx, GRID_SIZE, snapEnabled);
+                    const ny = snapToGrid(orig.y + finalDy, GRID_SIZE, snapEnabled);
                     yElements.set(String(id), { ...cur, x: nx, y: ny });
                 });
             });
@@ -2002,6 +2167,28 @@ export default function WhiteboardCanvas({
         }
 
         if (inter.mode === 'draw_connector') {
+            if (inter.style === 'straight' && !inter.fromId) {
+                let tx = worldPt.x;
+                let ty = worldPt.y;
+                if (e.shiftKey && inter.fromPoint) {
+                    const dx = tx - inter.fromPoint.x;
+                    const dy = ty - inter.fromPoint.y;
+                    const angle = Math.atan2(dy, dx);
+                    const snappedAngle = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+                    const len = Math.hypot(dx, dy);
+                    tx = Math.round(inter.fromPoint.x + Math.cos(snappedAngle) * len);
+                    ty = Math.round(inter.fromPoint.y + Math.sin(snappedAngle) * len);
+                }
+                const nextDraft = {
+                    ...inter,
+                    toId: null,
+                    toAnchor: 'left',
+                    toPoint: { x: tx, y: ty },
+                };
+                interactionRef.current = nextDraft;
+                setConnectorDraft(nextDraft);
+                return;
+            }
             const snapTarget = findNearestAnchor(worldPt.x, worldPt.y, inter.fromId);
             setHoverAnchorHint(snapTarget);
             const nextDraft = {
@@ -2048,13 +2235,14 @@ export default function WhiteboardCanvas({
         const inter = interactionRef.current;
         interactionRef.current = null;
         setMarqueeRect(null);
+        setSmartGuides([]);
 
         if (!inter) return;
 
         if (inter.mode === 'drag_elements' && inter.moved) {
             const worldPt = screenToWorld(e.clientX, e.clientY);
-            const dx = worldPt.x - inter.startWorld.x;
-            const dy = worldPt.y - inter.startWorld.y;
+            const dx = inter.lastFinalDx ?? (worldPt.x - inter.startWorld.x);
+            const dy = inter.lastFinalDy ?? (worldPt.y - inter.startWorld.y);
             transactElements((yElements) => {
                 inter.startPositions.forEach((orig, id) => {
                     const cur = yElements.get(String(id));
@@ -2121,7 +2309,7 @@ export default function WhiteboardCanvas({
                 toId: inter.toId,
                 toAnchor: inter.toAnchor,
                 toPoint: inter.toPoint,
-                style: 'curved',
+                style: inter.style || 'curved',
                 arrowEnd: 'arrow',
                 color: 'zinc',
                 zIndex: Date.now(),
@@ -2170,6 +2358,57 @@ export default function WhiteboardCanvas({
                     width: w,
                     height: h,
                     title: 'Carte Document',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'section') {
+                const w = isClickDrop ? 680 : Math.max(260, draggedW);
+                const h = isClickDrop ? 88 : Math.max(64, draggedH);
+                newEl = makeDefaultElement('section', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    title: 'Nouvelle Section',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'chart') {
+                const w = isClickDrop ? 430 : Math.max(300, draggedW);
+                const h = isClickDrop ? 300 : Math.max(220, draggedH);
+                newEl = makeDefaultElement('chart', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'scorecard') {
+                const w = isClickDrop ? 560 : Math.max(380, draggedW);
+                const h = isClickDrop ? 330 : Math.max(240, draggedH);
+                newEl = makeDefaultElement('scorecard', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'kpi') {
+                const w = isClickDrop ? 270 : Math.max(210, draggedW);
+                const h = isClickDrop ? 172 : Math.max(135, draggedH);
+                newEl = makeDefaultElement('kpi', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'planner_week') {
+                const w = isClickDrop ? 760 : Math.max(460, draggedW);
+                const h = isClickDrop ? 340 : Math.max(250, draggedH);
+                newEl = makeDefaultElement('planner_week', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
                     zIndex: Date.now(),
                 });
             } else if (inter.tool === 'table') {
@@ -2281,8 +2520,8 @@ export default function WhiteboardCanvas({
                     color: 'violet',
                     zIndex: Date.now(),
                 });
-            } else if (inter.tool.startsWith('shape_')) {
-                const shapeKind = inter.tool.replace('shape_', '');
+            } else if (inter.tool === 'shape' || inter.tool.startsWith('shape_')) {
+                const shapeKind = inter.tool === 'shape' ? selectedShapeKind : inter.tool.replace('shape_', '');
                 const w = isClickDrop ? (shapeKind === 'circle' ? 140 : 200) : Math.max(80, draggedW);
                 const h = isClickDrop ? (shapeKind === 'circle' ? 140 : 120) : Math.max(60, draggedH);
                 newEl = makeDefaultElement('shape', {
@@ -2315,7 +2554,7 @@ export default function WhiteboardCanvas({
                     setOpenCommentId(newEl.id);
                     setSelectedIds([newEl.id]);
                     setEditingId(null);
-                } else if (['sticky', 'text', 'shape', 'mindmap_node', 'frame'].includes(newEl.type)) {
+                } else if (['sticky', 'text', 'shape', 'mindmap_node', 'frame', 'section'].includes(newEl.type)) {
                     setEditingId(newEl.id);
                 } else {
                     setEditingId(null);
@@ -2483,6 +2722,18 @@ export default function WhiteboardCanvas({
         });
     };
 
+    const handleTidyUp = () => {
+        const patches = tidyUpElements(selectedBoxElements);
+        if (patches.length === 0) return;
+        transactElements((yElements) => {
+            patches.forEach((p) => {
+                const cur = yElements.get(String(p.id));
+                if (cur) yElements.set(String(p.id), { ...cur, x: p.x, y: p.y });
+            });
+        });
+        setTemplateNotice(`${patches.length} éléments rangés en grille`);
+    };
+
     const applyPatchToSelection = (patch, overrideIds = null) => {
         if (!canEdit) return;
         const targets = overrideIds ? overrideIds.map((id) => elementsById.get(id)).filter(Boolean) : selectedElements;
@@ -2516,7 +2767,7 @@ export default function WhiteboardCanvas({
         <div className="relative w-full h-full overflow-hidden bg-zinc-100 dark:bg-[#09090b] select-none">
             {/* BARRE SUPÉRIEURE COMPACTE */}
             <div className="absolute top-3 left-3 right-3 z-40 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-                {/* Gauche : Retour + Titre + Badge BETA + Statut */}
+                {/* Gauche : Retour + Titre + Statut */}
                 <div className="flex items-center gap-2 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-2.5 py-1.5 shadow-lg pointer-events-auto max-w-full">
                     <button
                         type="button"
@@ -2560,14 +2811,10 @@ export default function WhiteboardCanvas({
                             className={`text-xs sm:text-sm font-bold text-zinc-900 dark:text-white truncate max-w-[160px] sm:max-w-[240px] flex items-center gap-1.5 ${isOwner ? 'hover:underline' : 'cursor-default'}`}
                             title={isOwner ? 'Cliquer pour renommer' : board?.title}
                         >
-                            <span className="truncate">{board?.title || 'Tableau Blanc'}</span>
+                            <span className="truncate">{board?.title || 'Atelier'}</span>
                             {isOwner && <Edit3 size={11} className="text-zinc-400 shrink-0" />}
                         </button>
                     )}
-
-                    <span className="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 text-[9px] font-mono font-bold uppercase tracking-widest shrink-0">
-                        BETA
-                    </span>
 
                     {portalStack.length > 0 && (
                         <div className="flex items-center gap-1 pl-2 ml-1 border-l border-zinc-200 dark:border-zinc-800 text-[11px] font-mono max-w-[260px] overflow-x-auto">
@@ -2737,6 +2984,43 @@ export default function WhiteboardCanvas({
                             <MessageSquare size={13} /> {hideResolvedComments ? 'Résolus masqués' : 'Commentaires'}
                         </button>
                     )}
+
+                    {/* RECHERCHE TOILE (CTRL+F) & PANNEAU PLAN */}
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setShowCanvasSearch((v) => !v);
+                            setTimeout(() => searchInputRef.current?.focus(), 20);
+                        }}
+                        className={`p-1.5 rounded-xl backdrop-blur-md border shadow-lg transition-colors ${
+                            showCanvasSearch
+                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
+                                : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
+                        }`}
+                        title="Rechercher dans la toile (Ctrl+F)"
+                    >
+                        <Search size={14} />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setShowLayersPanel((v) => {
+                                const next = !v;
+                                if (next) setSplitPortal(null);
+                                return next;
+                            });
+                        }}
+                        className={`px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs font-mono font-bold flex items-center gap-1.5 shadow-lg transition-colors ${
+                            showLayersPanel
+                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
+                                : 'bg-white/95 dark:bg-[#111113]/95 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600'
+                        }`}
+                        title="Plan & calques du tableau"
+                    >
+                        <Layers size={13} />
+                        <span className="hidden xl:inline">Plan</span>
+                    </button>
 
                     {/* HISTORIQUE DES VERSIONS / SNAPSHOTS */}
                     <div className="relative">
@@ -3114,14 +3398,28 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
-                    {primarySelected?.type === 'shape' && (
+                    {(primarySelected?.type === 'sticky' || primarySelected?.type === 'section') && (
                         <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
-                            {[
-                                { id: 'rect', label: 'Rect' },
-                                { id: 'rounded', label: 'Arrondi' },
-                                { id: 'circle', label: 'Cercle' },
-                                { id: 'diamond', label: 'Losange' },
-                            ].map((sk) => (
+                            {(primarySelected.type === 'section' ? ['md', 'lg', 'xl'] : ['sm', 'md', 'lg', 'xl']).map((sz) => (
+                                <button
+                                    key={sz}
+                                    type="button"
+                                    onClick={() => updateElement(primarySelected.id, { fontSize: sz })}
+                                    className={`px-1.5 py-0.5 rounded uppercase ${
+                                        (primarySelected.fontSize || (primarySelected.type === 'section' ? 'xl' : 'md')) === sz
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    {sz}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    {primarySelected?.type === 'shape' && (
+                        <div className="flex flex-wrap items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
+                            {SHAPE_KINDS.map((sk) => (
                                 <button
                                     key={sk.id}
                                     type="button"
@@ -3135,13 +3433,47 @@ export default function WhiteboardCanvas({
                                     {sk.label}
                                 </button>
                             ))}
+                            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+                            {[
+                                { id: 'soft', label: 'Doux' },
+                                { id: 'solid', label: 'Plein' },
+                                { id: 'transparent', label: 'Transp.' },
+                            ].map((fm) => (
+                                <button
+                                    key={fm.id}
+                                    type="button"
+                                    onClick={() => updateElement(primarySelected.id, { fillMode: fm.id })}
+                                    className={`px-1.5 py-0.5 rounded ${
+                                        (primarySelected.fillMode || 'soft') === fm.id
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    {fm.label}
+                                </button>
+                            ))}
                             <button
                                 type="button"
                                 onClick={() => updateElement(primarySelected.id, { borderStyle: primarySelected.borderStyle === 'dashed' ? 'solid' : 'dashed' })}
                                 className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
                             >
-                                {primarySelected.borderStyle === 'dashed' ? 'Pointillé' : 'Plein'}
+                                {primarySelected.borderStyle === 'dashed' ? 'Pointillé' : 'Trait'}
                             </button>
+                            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 mx-0.5" />
+                            {['sm', 'md', 'lg', 'xl'].map((sz) => (
+                                <button
+                                    key={sz}
+                                    type="button"
+                                    onClick={() => updateElement(primarySelected.id, { fontSize: sz })}
+                                    className={`px-1 py-0.5 rounded uppercase ${
+                                        (primarySelected.fontSize || 'md') === sz
+                                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-black font-bold'
+                                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                    {sz}
+                                </button>
+                            ))}
                         </div>
                     )}
 
@@ -3259,6 +3591,14 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => handleDistribute('y')} className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Espacer verticalement">V</button>
                                 </>
                             )}
+                            <button
+                                type="button"
+                                onClick={handleTidyUp}
+                                className="px-2 py-0.5 rounded text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 flex items-center gap-1 ml-0.5"
+                                title="Ranger proprement la sélection en grille (Tidy Up)"
+                            >
+                                <Sparkles size={11} /> Ranger
+                            </button>
                         </div>
                     )}
 
@@ -3340,7 +3680,9 @@ export default function WhiteboardCanvas({
                             <WhiteboardElementCard
                                 key={el.id}
                                 el={el}
+                                allElements={elements}
                                 isSelected={isSelected}
+                                isSearchHighlight={searchHighlightId === el.id}
                                 isEditing={editingId === el.id}
                                 canEdit={canEdit}
                                 showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && el.type !== 'comment' && isSelected)}
@@ -3536,7 +3878,7 @@ export default function WhiteboardCanvas({
                                 connectorDraft.fromAnchor,
                                 connectorDraft.toPoint,
                                 connectorDraft.toAnchor,
-                                'curved'
+                                connectorDraft.style || 'curved'
                             );
                             return (
                                 <path
@@ -3549,6 +3891,33 @@ export default function WhiteboardCanvas({
                                 />
                             );
                         })()}
+
+                        {smartGuides.map((g, idx) => {
+                            const sw = 1.5 / Math.max(0.45, viewport.zoom);
+                            return g.axis === 'x' ? (
+                                <line
+                                    key={`sg_x_${idx}_${g.pos}`}
+                                    x1={g.pos}
+                                    y1={g.start}
+                                    x2={g.pos}
+                                    y2={g.end}
+                                    stroke="#ec4899"
+                                    strokeWidth={sw}
+                                    strokeDasharray="4 3"
+                                />
+                            ) : (
+                                <line
+                                    key={`sg_y_${idx}_${g.pos}`}
+                                    x1={g.start}
+                                    y1={g.pos}
+                                    x2={g.end}
+                                    y2={g.pos}
+                                    stroke="#ec4899"
+                                    strokeWidth={sw}
+                                    strokeDasharray="4 3"
+                                />
+                            );
+                        })}
 
                         {pathDraft && (() => {
                             const d = pointsToSmoothSvgPath(pathDraft.points);
@@ -3858,8 +4227,23 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => { quickCreateAt('doc', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <FileText size={13} /> Carte Document
                                     </button>
+                                    <button type="button" onClick={() => { quickCreateAt('section', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Heading1 size={13} /> Bandeau Section
+                                    </button>
                                     <button type="button" onClick={() => { quickCreateAt('table', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Table2 size={13} /> Tableau
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('chart', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <BarChart3 size={13} /> Graphique Visuel
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('scorecard', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Scale size={13} /> Comparatif Pondéré
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('kpi', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Gauge size={13} /> Indicateur KPI
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('planner_week', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <CalendarDays size={13} /> Planning Semaine
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('kanban', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Columns3 size={13} /> Tableau Kanban
@@ -3974,6 +4358,30 @@ export default function WhiteboardCanvas({
                             ))}
                         </div>
                     )}
+                </div>
+            )}
+
+            {/* SOUS-BARRE FORMES GÉOMÉTRIQUES LORSQU'ACTIF */}
+            {canEdit && tool === 'shape' && presentingIndex === null && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute bottom-[74px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-1.5 shadow-xl max-w-[92vw] overflow-x-auto"
+                >
+                    <span className="text-[10px] font-mono font-bold uppercase text-zinc-500 mr-1 shrink-0">Forme</span>
+                    {SHAPE_KINDS.map((sk) => (
+                        <button
+                            key={sk.id}
+                            type="button"
+                            onClick={() => setSelectedShapeKind(sk.id)}
+                            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap transition-all shrink-0 ${
+                                selectedShapeKind === sk.id
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white shadow-sm'
+                                    : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400'
+                            }`}
+                        >
+                            {sk.label}
+                        </button>
+                    ))}
                 </div>
             )}
 
@@ -4278,6 +4686,82 @@ export default function WhiteboardCanvas({
                 />
             )}
 
+            {showCanvasSearch && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute top-[68px] left-4 z-50 w-80 max-w-[90vw] rounded-2xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-2xl p-2 flex items-center gap-1.5 text-xs font-mono"
+                >
+                    <Search size={13} className="text-zinc-400 ml-1 shrink-0" />
+                    <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={canvasSearchQuery}
+                        onChange={(e) => {
+                            setCanvasSearchQuery(e.target.value);
+                            setCanvasSearchIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') {
+                                e.preventDefault();
+                                jumpToSearchHit(e.shiftKey ? canvasSearchIdx - 1 : canvasSearchIdx + 1);
+                            } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setShowCanvasSearch(false);
+                            }
+                        }}
+                        placeholder="Chercher sur la toile..."
+                        className="flex-1 min-w-0 bg-transparent outline-none text-zinc-900 dark:text-white placeholder-zinc-400"
+                    />
+                    {canvasSearchQuery.trim() && (
+                        <span className="text-[10px] text-zinc-500 shrink-0">
+                            {canvasSearchHits.length > 0 ? `${Math.min(canvasSearchIdx + 1, canvasSearchHits.length)}/${canvasSearchHits.length}` : '0'}
+                        </span>
+                    )}
+                    <button
+                        type="button"
+                        disabled={canvasSearchHits.length === 0}
+                        onClick={() => jumpToSearchHit(canvasSearchIdx - 1)}
+                        className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white disabled:opacity-30"
+                        title="Précédent"
+                    >
+                        <ChevronUp size={13} />
+                    </button>
+                    <button
+                        type="button"
+                        disabled={canvasSearchHits.length === 0}
+                        onClick={() => jumpToSearchHit(canvasSearchIdx + 1)}
+                        className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-white disabled:opacity-30"
+                        title="Suivant (Entrée)"
+                    >
+                        <ChevronDown size={13} />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setShowCanvasSearch(false)}
+                        className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                        title="Fermer (Échap)"
+                    >
+                        <X size={13} />
+                    </button>
+                </div>
+            )}
+
+            {showLayersPanel && !splitPortal && (
+                <WhiteboardLayersPanel
+                    elements={elements}
+                    selectedIds={selectedIds}
+                    canEdit={canEdit}
+                    onSelectAndJump={(targetEl) => {
+                        jumpToElement(targetEl);
+                        setSelectedIds([targetEl.id]);
+                        setSearchHighlightId(targetEl.id);
+                    }}
+                    onToggleLock={(targetEl) => updateElement(targetEl.id, { locked: !targetEl.locked })}
+                    onClose={() => setShowLayersPanel(false)}
+                />
+            )}
+
             {splitPortal && (
                 <WhiteboardSplitPanel
                     portal={elementsById.get(splitPortal.id) || splitPortal}
@@ -4306,6 +4790,7 @@ export default function WhiteboardCanvas({
             {focusedElement && (
                 <WhiteboardFocusModal
                     el={focusedElement}
+                    allElements={elements}
                     canEdit={canEdit}
                     remoteEditor={remotePeers.find((p) => p.editingId === focusedElement.id && (p.portalId || null) === (activePortalId || null)) || null}
                     onUpdateElement={updateElement}

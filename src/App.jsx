@@ -433,8 +433,8 @@ export default function App() {
                const synthetic = {
                    id: `wb_inv_${payload.boardId}_${Date.now()}`,
                    user_email: cleanEmail,
-                   title: 'Invitation Tableau Blanc',
-                   message: payload.message || `${payload.senderEmail || 'Un collaborateur'} vous a invité sur "${payload.boardTitle || 'Tableau Blanc'}".`,
+                   title: 'Invitation Atelier',
+                   message: payload.message || `${payload.senderEmail || 'Un collaborateur'} vous a invité sur "${payload.boardTitle || 'Atelier'}".`,
                    type: 'whiteboard_share',
                    link: payload.link || `?module=whiteboard&id=${payload.boardId}`,
                    is_read: false,

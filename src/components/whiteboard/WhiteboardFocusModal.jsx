@@ -7,10 +7,18 @@ import WhiteboardKanbanBlock from './WhiteboardKanbanBlock';
 import WhiteboardMatrixBlock from './WhiteboardMatrixBlock';
 import WhiteboardTimelineBlock from './WhiteboardTimelineBlock';
 import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtraBlocks';
+import WhiteboardChartBlock from './WhiteboardChartBlock';
+import WhiteboardScorecardBlock from './WhiteboardScorecardBlock';
+import WhiteboardKpiBlock from './WhiteboardKpiBlock';
+import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
 
 const FOCUS_LABELS = {
     doc: 'Carte Document',
     table: 'Mini-tableur à formules',
+    chart: 'Graphique Visuel',
+    scorecard: 'Comparatif Pondéré',
+    kpi: 'Indicateur KPI',
+    planner_week: 'Planning Semaine',
     kanban: 'Tableau Kanban',
     matrix: 'Matrice 2×2',
     timeline: 'Frise Chronologique',
@@ -22,6 +30,7 @@ const FOCUS_LABELS = {
 
 export default function WhiteboardFocusModal({
     el,
+    allElements = [],
     canEdit,
     remoteEditor,
     onUpdateElement,
@@ -107,6 +116,46 @@ export default function WhiteboardFocusModal({
         if (el.type === 'card') {
             return (
                 <WhiteboardCardBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'chart') {
+            return (
+                <WhiteboardChartBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    allElements={allElements}
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'scorecard') {
+            return (
+                <WhiteboardScorecardBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'kpi') {
+            return (
+                <WhiteboardKpiBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    allElements={allElements}
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'planner_week') {
+            return (
+                <WhiteboardWeekPlannerBlock
                     el={el}
                     canEdit={canEdit}
                     onUpdateElement={onUpdateElement}

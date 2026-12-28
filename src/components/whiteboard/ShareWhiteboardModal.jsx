@@ -90,7 +90,7 @@ export default function ShareWhiteboardModal({
                 const notifMsg = `${currentUserEmail || 'Un collaborateur'} vous a invité (${payload.role === 'viewer' ? 'Lecteur' : 'Éditeur'}) sur "${board.title}".`;
                 const { error: notifErr } = await insertNotifications(supabase, [{
                     user_email: cleanEmail,
-                    title: 'Invitation Tableau Blanc',
+                    title: 'Invitation Atelier',
                     message: notifMsg,
                     type: 'whiteboard_share',
                     is_read: false,
@@ -100,7 +100,7 @@ export default function ShareWhiteboardModal({
                 await sendWhiteboardCollabSignal(supabase, {
                     type: 'invited',
                     boardId: board.id,
-                    boardTitle: board.title || 'Tableau Blanc',
+                    boardTitle: board.title || 'Atelier',
                     targetEmail: cleanEmail,
                     senderEmail: currentUserEmail,
                     role: payload.role,
@@ -193,7 +193,7 @@ export default function ShareWhiteboardModal({
                         <h3 className="text-sm font-mono font-bold uppercase text-zinc-900 dark:text-white flex items-center gap-2">
                             <Users size={15} /> Partager le Tableau
                         </h3>
-                        <p className="text-xs text-zinc-500 truncate mt-0.5">{board?.title || 'Tableau Blanc'}</p>
+                        <p className="text-xs text-zinc-500 truncate mt-0.5">{board?.title || 'Atelier'}</p>
                     </div>
                     <button
                         type="button"

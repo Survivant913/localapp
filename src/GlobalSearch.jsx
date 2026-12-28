@@ -132,7 +132,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         const modules = [
             { id: 'dashboard', title: 'Tableau de bord', type: 'module', icon: <LayoutDashboard size={16}/> },
             { id: 'workspace', title: 'Workspace', type: 'module', icon: <Box size={16}/> },
-            { id: 'whiteboard', title: 'Tableau Blanc (BETA)', type: 'module', icon: <PenTool size={16}/> },
+            { id: 'whiteboard', title: 'Atelier', type: 'module', icon: <PenTool size={16}/> },
             { id: 'chat', title: 'Messages', type: 'module', icon: <MessageSquare size={16}/> },
             { id: 'planning', title: 'Agenda', type: 'module', icon: <CalendarRange size={16}/> },
             { id: 'calendar', title: 'Calendrier Financier', type: 'module', icon: <CalendarIcon size={16}/> },
@@ -410,7 +410,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             });
         });
 
-        // 10. Tableaux Blancs (isolation stricte propriétaire/invité)
+        // 10. Ateliers / Toiles (isolation stricte propriétaire/invité)
         const accessibleWhiteboards = filterAccessibleWhiteboards({
             boards: whiteboards,
             shares: whiteboardShares,
@@ -419,7 +419,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         });
 
         accessibleWhiteboards.forEach(wb => {
-            const title = String(wb.title || 'Tableau Blanc');
+            const title = String(wb.title || 'Atelier');
             const bodyText = extractSearchableWhiteboardText(wb);
             const hay = `${title} ${bodyText}`.toLowerCase();
             if (hay.includes(q)) {
@@ -428,7 +428,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                     id: 'whiteboard',
                     itemId: wb.id,
                     title,
-                    subtitle: isOwner ? 'Tableau Blanc (BETA)' : 'Tableau Blanc (Partagé)',
+                    subtitle: isOwner ? 'Atelier' : 'Atelier (Partagé)',
                     type: 'whiteboard',
                     icon: <PenTool size={16}/>,
                     score: title.toLowerCase().startsWith(q) ? 89 : (title.toLowerCase().includes(q) ? 83 : 72),

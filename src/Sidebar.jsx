@@ -53,7 +53,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
   const menuItems = [
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
     { id: 'workspace', label: 'Workspace', icon: Box }, 
-    { id: 'whiteboard', label: 'Tableau Blanc', icon: PenTool, tag: 'BETA' },
+    { id: 'whiteboard', label: 'Atelier', icon: PenTool },
     { id: 'chat', label: 'Messages', icon: MessageSquare, badge: unreadCount },
     { id: 'planning', label: 'Agenda', icon: CalendarRange },
     { id: 'projects', label: 'Mes Projets', icon: FolderKanban },

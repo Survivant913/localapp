@@ -302,7 +302,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                             {[
                                 { label: 'Tableau de bord', desc: 'Vue principale', state: showDashboard, setter: setShowDashboard },
                                 { label: 'Workspace', desc: 'Espaces de travail', state: showWorkspace, setter: setShowWorkspace },
-                                { label: 'Tableau Blanc (BETA)', desc: 'Toile infinie collaborative', state: showWhiteboard, setter: setShowWhiteboard },
+                                { label: 'Atelier', desc: 'Toile infinie collaborative', state: showWhiteboard, setter: setShowWhiteboard },
                                 { label: 'Messages', desc: 'Chat et discussions', state: showChat, setter: setShowChat },
                                 { label: 'Notifications', desc: 'Activer les alertes', state: notificationsEnabled, setter: setNotificationsEnabled },
                                 { label: 'Agenda', desc: 'Planning', state: showPlanning, setter: setShowPlanning },

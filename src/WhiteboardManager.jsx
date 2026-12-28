@@ -373,7 +373,7 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
         e.preventDefault();
         if (!currentUserId || isCreating) return;
         setIsCreating(true);
-        const title = newTitle.trim() || 'Tableau Blanc sans titre';
+        const title = newTitle.trim() || 'Atelier sans titre';
         const initial = buildInitialWhiteboardState(newTemplate, newBgStyle, customTemplates);
         const row = {
             id: `wb_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
@@ -664,23 +664,18 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                 </div>
             )}
             <div className="max-w-6xl mx-auto space-y-6 pb-16">
-                {/* HEADER BRUT AVEC BADGE BETA */}
+                {/* HEADER BRUT */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
                     <div className="flex items-center gap-3.5">
                         <div className="p-3 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-sm">
                             <PenTool size={22} className="text-zinc-900 dark:text-white" />
                         </div>
                         <div>
-                            <div className="flex items-center gap-2.5">
-                                <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
-                                    Tableau Blanc
-                                </h1>
-                                <span className="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 bg-zinc-200/70 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 text-[9px] font-mono font-bold uppercase tracking-widest">
-                                    BETA
-                                </span>
-                            </div>
+                            <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
+                                Atelier
+                            </h1>
                             <p className="text-xs font-mono text-zinc-500 uppercase tracking-wider mt-0.5">
-                                Toile infinie collaborative temps réel · {accessibleBoards.length} tableau(x)
+                                Toile infinie collaborative temps réel · {accessibleBoards.length} toile(s)
                             </p>
                         </div>
                     </div>
@@ -1048,7 +1043,7 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                     >
                         <div className="space-y-1">
                             <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-zinc-900 dark:text-white">
-                                {pendingAction.kind === 'delete' ? 'Supprimer ce tableau blanc ?' : 'Quitter ce tableau partagé ?'}
+                                {pendingAction.kind === 'delete' ? 'Supprimer cette toile ?' : 'Quitter cette toile partagée ?'}
                             </h3>
                             <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                                 {pendingAction.kind === 'delete'
