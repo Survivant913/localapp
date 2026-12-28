@@ -82,6 +82,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardKanbanBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );
@@ -91,6 +92,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardMatrixBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );
@@ -100,6 +102,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardTimelineBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );
@@ -109,6 +112,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardChecklistBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );
@@ -118,6 +122,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardCardBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );
@@ -138,6 +143,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardScorecardBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );
@@ -158,6 +164,7 @@ export default function WhiteboardFocusModal({
                 <WhiteboardWeekPlannerBlock
                     el={el}
                     canEdit={canEdit}
+                    isFocusMode
                     onUpdateElement={onUpdateElement}
                 />
             );

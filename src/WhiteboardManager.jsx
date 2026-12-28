@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     PenTool, Plus, Search, Users, Trash2, Edit3, Check, X, LogOut,
-    Copy, RefreshCw, AlertTriangle, Grid, CircleDot, Square, ArrowRight,
+    Copy, RefreshCw, AlertTriangle, ArrowRight,
     Layers, Eye, Upload, BookmarkPlus
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
@@ -32,7 +32,6 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
     const [sharingBoardId, setSharingBoardId] = useState(null);
 
     const [newTitle, setNewTitle] = useState('');
-    const [newBgStyle, setNewBgStyle] = useState('dots');
     const [newTemplate, setNewTemplate] = useState('blank');
     const [isCreating, setIsCreating] = useState(false);
 
@@ -385,7 +384,7 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
         if (!currentUserId || isCreating) return;
         setIsCreating(true);
         const title = newTitle.trim() || 'Atelier sans titre';
-        const initial = buildInitialWhiteboardState(newTemplate, newBgStyle, customTemplates);
+        const initial = buildInitialWhiteboardState(newTemplate, 'dots', customTemplates);
         const row = {
             id: `wb_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
             user_id: currentUserId,
@@ -687,9 +686,6 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                             <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
                                 Atelier
                             </h1>
-                            <p className="text-xs font-mono text-zinc-500 uppercase tracking-wider mt-0.5">
-                                Toile infinie collaborative temps réel · {accessibleBoards.length} toile(s)
-                            </p>
                         </div>
                     </div>
 
@@ -700,7 +696,7 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                                 type="text"
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder="Filtrer mes tableaux..."
+                                aria-label="Rechercher un tableau"
                                 className="pl-8 pr-3 py-2 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-white outline-none focus:border-zinc-500 w-52"
                             />
                         </div>
@@ -754,53 +750,24 @@ export default function WhiteboardManager({ currentUser, data, updateData }) {
                         type="text"
                         value={newTitle}
                         onChange={(e) => setNewTitle(e.target.value)}
-                        placeholder="Nom du nouveau tableau (ex: Architecture Produit, Brainstorm Q1)..."
+                        aria-label="Nom du tableau"
                         className="flex-1 px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-900 dark:text-white outline-none focus:border-zinc-500"
                     />
 
                     <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex items-center bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl p-1 text-xs font-mono">
-                            {[
-                                { id: 'dots', label: 'Points', icon: CircleDot },
-                                { id: 'grid', label: 'Grille', icon: Grid },
-                                { id: 'plain', label: 'Uni', icon: Square },
-                            ].map((opt) => {
-                                const Ico = opt.icon;
-                                return (
-                                    <button
-                                        key={opt.id}
-                                        type="button"
-                                        onClick={() => setNewBgStyle(opt.id)}
-                                        className={`px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors ${
-                                            newBgStyle === opt.id
-                                                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm font-bold'
-                                                : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                                        }`}
-                                    >
-                                        <Ico size={12} /> {opt.label}
-                                    </button>
-                                );
-                            })}
-                        </div>
-
-                        <select
-                            value={newTemplate}
-                            onChange={(e) => setNewTemplate(e.target.value)}
-                            className="px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 outline-none max-w-[220px]"
-                            title="Modèle de départ"
-                        >
-                            <option value="blank">Toile vierge</option>
-                            <option value="brainstorm">Kit Brainstorm (Cadre + Idées)</option>
-                            <option value="mindmap">Carte Mentale</option>
-                            <option value="kanban">Tableau Kanban</option>
-                            {customTemplates.length > 0 && (
-                                <optgroup label="Mes modèles">
-                                    {customTemplates.map((tpl) => (
-                                        <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
-                                    ))}
-                                </optgroup>
-                            )}
-                        </select>
+                        {customTemplates.length > 0 && (
+                            <select
+                                value={newTemplate}
+                                onChange={(e) => setNewTemplate(e.target.value)}
+                                className="px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 outline-none max-w-[220px]"
+                                title="Modèle enregistré"
+                            >
+                                <option value="blank">Toile vierge</option>
+                                {customTemplates.map((tpl) => (
+                                    <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
+                                ))}
+                            </select>
+                        )}
 
                         <button
                             type="submit"

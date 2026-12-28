@@ -468,7 +468,12 @@ export const makeDefaultElement = (type, partial = {}) => {
 
     if (type === 'checklist') {
         const items = Array.isArray(partial.items) && partial.items.length > 0
-            ? partial.items
+            ? partial.items.map((it) => ({
+                id: String(it?.id || createElementId('chk')),
+                text: String(it?.text ?? ''),
+                done: Boolean(it?.done),
+                ...(it?.indent ? { indent: true } : {}),
+            }))
             : [
                 { id: createElementId('chk'), text: 'Premier point', done: false },
                 { id: createElementId('chk'), text: 'Deuxième point', done: false },
@@ -491,16 +496,32 @@ export const makeDefaultElement = (type, partial = {}) => {
     if (type === 'card') {
         const rawProgress = Number(partial.progress ?? 0);
         const progress = Math.max(0, Math.min(100, Number.isFinite(rawProgress) ? rawProgress : 0));
+        const tags = Array.isArray(partial.tags)
+            ? partial.tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8)
+            : [];
+        const subtasks = Array.isArray(partial.subtasks)
+            ? partial.subtasks
+                .filter((st) => st && typeof st === 'object')
+                .map((st) => ({
+                    id: String(st.id || createElementId('cst')),
+                    text: String(st.text ?? ''),
+                    done: Boolean(st.done),
+                }))
+            : [];
         return {
             id,
             type: 'card',
             x: Number(partial.x ?? 0),
             y: Number(partial.y ?? 0),
             width: Math.max(230, Number(partial.width ?? 310)),
-            height: Math.max(150, Number(partial.height ?? 200)),
+            height: Math.max(150, Number(partial.height ?? 215)),
             title: String(partial.title ?? 'Carte Fiche'),
             status: String(partial.status ?? 'Idée'),
             progress,
+            owner: String(partial.owner ?? ''),
+            dueDate: String(partial.dueDate ?? ''),
+            tags,
+            subtasks,
             description: String(partial.description ?? ''),
             color: partial.color || 'blue',
             locked: Boolean(partial.locked),
@@ -514,14 +535,37 @@ export const makeDefaultElement = (type, partial = {}) => {
             { id: createElementId('kcol'), title: 'En cours' },
             { id: createElementId('kcol'), title: 'Validé' },
         ];
-        const columns = Array.isArray(partial.columns) && partial.columns.length > 0 ? partial.columns : defaultCols;
+        const columns = Array.isArray(partial.columns) && partial.columns.length > 0
+            ? partial.columns.map((c, idx) => ({
+                id: String(c?.id || createElementId('kcol')),
+                title: String(c?.title ?? `Colonne ${idx + 1}`),
+                ...(Number(c?.wipLimit) > 0 ? { wipLimit: Math.round(Number(c.wipLimit)) } : {}),
+            }))
+            : defaultCols;
         const firstColId = columns[0].id;
         const secondColId = columns[1]?.id || firstColId;
         const cards = Array.isArray(partial.cards)
-            ? partial.cards
+            ? partial.cards.map((card) => ({
+                id: String(card?.id || createElementId('kcard')),
+                columnId: card?.columnId || firstColId,
+                title: String(card?.title ?? ''),
+                tag: String(card?.tag || 'Normal'),
+                note: String(card?.note || ''),
+                owner: String(card?.owner || ''),
+                dueDate: String(card?.dueDate || ''),
+                subtasks: Array.isArray(card?.subtasks)
+                    ? card.subtasks
+                        .filter((st) => st && typeof st === 'object')
+                        .map((st) => ({
+                            id: String(st.id || createElementId('kst')),
+                            text: String(st.text ?? ''),
+                            done: Boolean(st.done),
+                        }))
+                    : [],
+            }))
             : [
-                { id: createElementId('kcard'), columnId: firstColId, title: 'Première piste', tag: 'Prioritaire', note: '' },
-                { id: createElementId('kcard'), columnId: secondColId, title: 'Analyse en cours', tag: 'Normal', note: '' },
+                { id: createElementId('kcard'), columnId: firstColId, title: 'Première piste', tag: 'Prioritaire', note: '', owner: '', dueDate: '', subtasks: [] },
+                { id: createElementId('kcard'), columnId: secondColId, title: 'Analyse en cours', tag: 'Normal', note: '', owner: '', dueDate: '', subtasks: [] },
             ];
         return {
             id,
@@ -613,10 +657,11 @@ export const makeDefaultElement = (type, partial = {}) => {
                     quadrantId: qIds.has(String(it.quadrantId)) ? String(it.quadrantId) : quadrants[0].id,
                     text: String(it.text),
                     note: String(it.note || ''),
+                    ...( ['P1', 'P2', 'P3'].includes(it.priority) ? { priority: it.priority } : {} ),
                 }))
             : [
-                { id: createElementId('mit'), quadrantId: quadrants[0].id, text: 'Action rapide à fort impact', note: '' },
-                { id: createElementId('mit'), quadrantId: quadrants[1].id, text: 'Chantier clé', note: '' },
+                { id: createElementId('mit'), quadrantId: quadrants[0].id, text: 'Action rapide à fort impact', note: '', priority: 'P1' },
+                { id: createElementId('mit'), quadrantId: quadrants[1].id, text: 'Chantier clé', note: '', priority: 'P2' },
             ];
         return {
             id,
@@ -644,24 +689,37 @@ export const makeDefaultElement = (type, partial = {}) => {
                 .map((m) => ({
                     id: String(m.id || createElementId('mls')),
                     date: String(m.date || 'Étape'),
+                    dueDate: String(m.dueDate || ''),
                     title: String(m.title),
                     status: validStatuses.includes(m.status) ? m.status : 'todo',
                     color: m.color || (m.status === 'done' ? 'emerald' : m.status === 'in_progress' ? 'blue' : 'amber'),
+                    tag: String(m.tag || ''),
+                    owner: String(m.owner || ''),
                     note: String(m.note || ''),
+                    subtasks: Array.isArray(m.subtasks)
+                        ? m.subtasks
+                            .filter((st) => st && typeof st === 'object')
+                            .map((st) => ({
+                                id: String(st.id || createElementId('mst')),
+                                text: String(st.text ?? ''),
+                                done: Boolean(st.done),
+                            }))
+                        : [],
                 }))
             : [
-                { id: createElementId('mls'), date: 'Sem. 1', title: 'Cadrage', status: 'done', color: 'emerald', note: '' },
-                { id: createElementId('mls'), date: 'Sem. 3', title: 'Prototype', status: 'in_progress', color: 'blue', note: '' },
-                { id: createElementId('mls'), date: 'Sem. 6', title: 'Lancement', status: 'todo', color: 'amber', note: '' },
+                { id: createElementId('mls'), date: 'Sem. 1', dueDate: '', title: 'Cadrage', status: 'done', color: 'emerald', tag: 'Stratégie', owner: '', note: '', subtasks: [] },
+                { id: createElementId('mls'), date: 'Sem. 3', dueDate: '', title: 'Prototype', status: 'in_progress', color: 'blue', tag: 'Build', owner: '', note: '', subtasks: [] },
+                { id: createElementId('mls'), date: 'Sem. 6', dueDate: '', title: 'Lancement', status: 'todo', color: 'amber', tag: 'Go-Live', owner: '', note: '', subtasks: [] },
             ];
         return {
             id,
             type: 'timeline',
             x: Number(partial.x ?? 0),
             y: Number(partial.y ?? 0),
-            width: Math.max(460, Number(partial.width ?? 720)),
-            height: Math.max(210, Number(partial.height ?? 280)),
+            width: Math.max(460, Number(partial.width ?? 740)),
+            height: Math.max(210, Number(partial.height ?? 310)),
             title: String(partial.title ?? 'Frise Chronologique'),
+            layout: partial.layout === 'vertical' ? 'vertical' : 'horizontal',
             milestones,
             color: partial.color || 'blue',
             locked: Boolean(partial.locked),
@@ -847,13 +905,15 @@ export const makeDefaultElement = (type, partial = {}) => {
                     id: String(it.id || createElementId('pitem')),
                     columnId: colIds.has(String(it.columnId)) ? String(it.columnId) : columns[0].id,
                     time: String(it.time ?? ''),
+                    duration: String(it.duration ?? ''),
                     title: String(it.title ?? ''),
                     color: it.color && WHITEBOARD_COLOR_MAP[it.color] ? it.color : 'blue',
                     done: Boolean(it.done),
+                    priority: Boolean(it.priority),
                 }))
             : [
-                { id: createElementId('pitem'), columnId: columns[0].id, time: '09:30', title: 'Cadrage & priorités', color: 'blue', done: false },
-                { id: createElementId('pitem'), columnId: columns[2]?.id || columns[0].id, time: '14:00', title: 'Revue intermédiaire', color: 'emerald', done: false },
+                { id: createElementId('pitem'), columnId: columns[0].id, time: '09:30', duration: '1h30', title: 'Cadrage & priorités', color: 'blue', done: false, priority: true },
+                { id: createElementId('pitem'), columnId: columns[2]?.id || columns[0].id, time: '14:00', duration: '45m', title: 'Revue intermédiaire', color: 'emerald', done: false, priority: false },
             ];
         return {
             id,
@@ -1145,6 +1205,13 @@ export const collectElementSearchParts = (el, allElements = []) => {
     if (el.description) parts.push(el.description);
     if (el.stampKind) parts.push(el.stampKind);
     if (el.code) parts.push(el.code);
+    if (el.owner) parts.push(el.owner);
+    if (Array.isArray(el.tags)) parts.push(...el.tags.filter(Boolean));
+    if (Array.isArray(el.subtasks)) {
+        for (const st of el.subtasks) {
+            if (st?.text) parts.push(st.text);
+        }
+    }
     if (el.type === 'comment' && Array.isArray(el.replies)) {
         for (const r of el.replies) {
             if (r?.text) parts.push(r.text);
@@ -1161,6 +1228,12 @@ export const collectElementSearchParts = (el, allElements = []) => {
                 if (card?.title) parts.push(card.title);
                 if (card?.tag) parts.push(card.tag);
                 if (card?.note) parts.push(card.note);
+                if (card?.owner) parts.push(card.owner);
+                if (Array.isArray(card?.subtasks)) {
+                    for (const st of card.subtasks) {
+                        if (st?.text) parts.push(st.text);
+                    }
+                }
             }
         }
     }
@@ -1219,7 +1292,14 @@ export const collectElementSearchParts = (el, allElements = []) => {
         for (const m of el.milestones) {
             if (m?.date) parts.push(m.date);
             if (m?.title) parts.push(m.title);
+            if (m?.tag) parts.push(m.tag);
+            if (m?.owner) parts.push(m.owner);
             if (m?.note) parts.push(m.note);
+            if (Array.isArray(m?.subtasks)) {
+                for (const st of m.subtasks) {
+                    if (st?.text) parts.push(st.text);
+                }
+            }
         }
     }
     if (el.type === 'chart') {
@@ -2712,18 +2792,33 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
             chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
             chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Frise Chronologique').slice(0, 42))}</text>`);
             const milestones = Array.isArray(el.milestones) ? el.milestones : [];
-            const axisY = y + Math.round(h * 0.56);
-            chunks.push(`<line x1="${x + 28}" y1="${axisY}" x2="${x + w - 28}" y2="${axisY}" stroke="${c.swatch}" stroke-width="2.5" stroke-opacity="0.5"/>`);
-            const count = Math.max(1, Math.min(8, milestones.length));
-            milestones.slice(0, 8).forEach((m, idx) => {
-                const px = milestones.length === 1
-                    ? x + w / 2
-                    : x + 48 + (idx * (w - 96)) / Math.max(1, count - 1);
-                const mc = getWhiteboardColor(m.color || (m.status === 'done' ? 'emerald' : m.status === 'in_progress' ? 'blue' : 'amber'));
-                chunks.push(`<circle cx="${px}" cy="${axisY}" r="7" fill="${mc.swatch}" stroke="${cardBgHex}" stroke-width="2"/>`);
-                chunks.push(`<text x="${px}" y="${axisY - 16}" text-anchor="middle" font-family="monospace" font-size="10" font-weight="bold" fill="${mc.swatch}">${escapeXml(String(m.date || '').slice(0, 14))}</text>`);
-                chunks.push(`<text x="${px}" y="${axisY + 24}" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="bold" fill="${inkHex}">${escapeXml(String(m.title || '').slice(0, 18))}</text>`);
-            });
+            if (el.layout === 'vertical') {
+                const spineX = x + 36;
+                const startY = y + 48;
+                const endY = y + h - 24;
+                chunks.push(`<line x1="${spineX}" y1="${startY}" x2="${spineX}" y2="${Math.max(startY + 20, endY)}" stroke="${c.swatch}" stroke-width="2.5" stroke-opacity="0.45"/>`);
+                const stepH = Math.min(46, Math.max(28, (h - 70) / Math.max(1, milestones.length)));
+                milestones.slice(0, 8).forEach((m, idx) => {
+                    const py = startY + 12 + idx * stepH;
+                    const mc = getWhiteboardColor(m.color || (m.status === 'done' ? 'emerald' : m.status === 'in_progress' ? 'blue' : 'amber'));
+                    chunks.push(`<circle cx="${spineX}" cy="${py}" r="6.5" fill="${mc.swatch}" stroke="${cardBgHex}" stroke-width="2"/>`);
+                    chunks.push(`<text x="${spineX + 18}" y="${py - 2}" font-family="monospace" font-size="10" font-weight="bold" fill="${mc.swatch}">${escapeXml(String(m.date || '').slice(0, 16))}${m.tag ? ' · ' + escapeXml(String(m.tag).slice(0, 12)) : ''}</text>`);
+                    chunks.push(`<text x="${spineX + 18}" y="${py + 13}" font-family="sans-serif" font-size="11" font-weight="bold" fill="${inkHex}">${escapeXml(String(m.title || '').slice(0, 38))}</text>`);
+                });
+            } else {
+                const axisY = y + Math.round(h * 0.56);
+                chunks.push(`<line x1="${x + 28}" y1="${axisY}" x2="${x + w - 28}" y2="${axisY}" stroke="${c.swatch}" stroke-width="2.5" stroke-opacity="0.5"/>`);
+                const count = Math.max(1, Math.min(8, milestones.length));
+                milestones.slice(0, 8).forEach((m, idx) => {
+                    const px = milestones.length === 1
+                        ? x + w / 2
+                        : x + 48 + (idx * (w - 96)) / Math.max(1, count - 1);
+                    const mc = getWhiteboardColor(m.color || (m.status === 'done' ? 'emerald' : m.status === 'in_progress' ? 'blue' : 'amber'));
+                    chunks.push(`<circle cx="${px}" cy="${axisY}" r="7" fill="${mc.swatch}" stroke="${cardBgHex}" stroke-width="2"/>`);
+                    chunks.push(`<text x="${px}" y="${axisY - 16}" text-anchor="middle" font-family="monospace" font-size="10" font-weight="bold" fill="${mc.swatch}">${escapeXml(String(m.date || '').slice(0, 14))}</text>`);
+                    chunks.push(`<text x="${px}" y="${axisY + 24}" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="bold" fill="${inkHex}">${escapeXml(String(m.title || '').slice(0, 18))}</text>`);
+                });
+            }
             continue;
         }
 
@@ -3117,4 +3212,165 @@ export const computeGatherViewport = ({ worldX = 0, worldY = 0, zoom = 1, canvas
         x: safeW / 2 - Number(worldX || 0) * safeZoom,
         y: safeH / 2 - Number(worldY || 0) * safeZoom,
     };
+};
+
+// --- HELPERS OUTILS PRO : ÉCHÉANCES, CHRONOLOGIE & CHARGE HORAIRE ---
+
+export const formatDueCountdown = (isoDate, referenceDate = new Date(), isDone = false) => {
+    const clean = String(isoDate || '').trim();
+    const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    const targetUtc = Date.UTC(y, m - 1, d);
+    const dtCheck = new Date(targetUtc);
+    if (dtCheck.getUTCFullYear() !== y || dtCheck.getUTCMonth() !== m - 1 || dtCheck.getUTCDate() !== d) {
+        return null;
+    }
+
+    const ref = referenceDate instanceof Date ? referenceDate : new Date(referenceDate);
+    const refUtc = Date.UTC(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    const diffDays = Math.round((targetUtc - refUtc) / 86400000);
+
+    if (isDone) {
+        return {
+            text: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`,
+            severity: 'done',
+            diffDays,
+        };
+    }
+    if (diffDays < 0) {
+        return { text: `Retard ${Math.abs(diffDays)}j`, severity: 'overdue', diffDays };
+    }
+    if (diffDays === 0) {
+        return { text: "Aujourd'hui", severity: 'soon', diffDays };
+    }
+    if (diffDays <= 3) {
+        return { text: `J-${diffDays}`, severity: 'soon', diffDays };
+    }
+    return { text: `J-${diffDays}`, severity: 'normal', diffDays };
+};
+
+const FR_MONTH_MAP = {
+    jan: 0, janv: 0, janvier: 0,
+    fev: 1, févr: 1, fevr: 1, fevrier: 1, février: 1,
+    mar: 2, mars: 2,
+    avr: 3, avril: 3,
+    mai: 4,
+    juin: 5,
+    juil: 6, juillet: 6,
+    aou: 7, aout: 7, août: 7,
+    sep: 8, sept: 8, septembre: 8,
+    oct: 9, octobre: 9,
+    nov: 10, novembre: 10,
+    dec: 11, déc: 11, decembre: 11, décembre: 11,
+};
+
+export const parseTimelineSortKey = (milestone, fallbackYear = new Date().getFullYear()) => {
+    const dueClean = String(milestone?.dueDate || '').trim();
+    const dueIso = dueClean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dueIso) {
+        return { tier: 0, val: Date.UTC(Number(dueIso[1]), Number(dueIso[2]) - 1, Number(dueIso[3])), label: dueClean };
+    }
+
+    const raw = String(milestone?.date || '').trim();
+    const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (isoMatch) {
+        return { tier: 0, val: Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])), label: raw };
+    }
+
+    const frSlash = raw.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+    if (frSlash) {
+        const day = Number(frSlash[1]);
+        const month = Number(frSlash[2]) - 1;
+        let yr = frSlash[3] ? Number(frSlash[3]) : fallbackYear;
+        if (yr < 100) yr += 2000;
+        return { tier: 0, val: Date.UTC(yr, month, day), label: raw };
+    }
+
+    const normalized = raw.toLowerCase();
+    for (const [key, monthIdx] of Object.entries(FR_MONTH_MAP)) {
+        const re = new RegExp(`(?:^|\\s)(?:(\\d{1,2})\\s+)?${key}\\.?\\s*(20\\d{2})?(?:$|\\s)`);
+        const m = normalized.match(re);
+        if (m) {
+            const day = m[1] ? Number(m[1]) : 1;
+            const yr = m[2] ? Number(m[2]) : fallbackYear;
+            return { tier: 0, val: Date.UTC(yr, monthIdx, day), label: raw };
+        }
+    }
+
+    const quarter = normalized.match(/^[qt]([1-4])(?:\s*(20\d{2}))?/);
+    if (quarter) {
+        const q = Number(quarter[1]);
+        const yr = quarter[2] ? Number(quarter[2]) : fallbackYear;
+        return { tier: 1, val: yr * 10 + q, label: raw };
+    }
+
+    const seq = normalized.match(/^(?:sem\.?|s|w|étape|etape|j\+?)\s*(-?\d+(?:\.\d+)?)/i);
+    if (seq) {
+        return { tier: 2, val: Number(seq[1]), label: raw };
+    }
+
+    const bareNum = normalized.match(/^(\d+)/);
+    if (bareNum) {
+        return { tier: 2, val: Number(bareNum[1]), label: raw };
+    }
+
+    return { tier: 3, val: 0, label: normalized };
+};
+
+export const sortTimelineMilestones = (milestones = [], fallbackYear = new Date().getFullYear()) => {
+    if (!Array.isArray(milestones)) return [];
+    return [...milestones]
+        .map((m, idx) => ({ m, idx, k: parseTimelineSortKey(m, fallbackYear) }))
+        .sort((a, b) => {
+            if (a.k.tier !== b.k.tier) return a.k.tier - b.k.tier;
+            if (a.k.val !== b.k.val) return a.k.val - b.k.val;
+            if (a.k.label !== b.k.label) return a.k.label.localeCompare(b.k.label, 'fr');
+            return a.idx - b.idx;
+        })
+        .map((entry) => entry.m);
+};
+
+export const parseDurationToMinutes = (raw) => {
+    const s = String(raw || '').trim().toLowerCase().replace(',', '.');
+    if (!s) return 0;
+    const hm = s.match(/^(\d+(?:\.\d+)?)\s*h\s*(\d{1,2})?\s*(?:m|min)?$/);
+    if (hm) {
+        const hours = Number(hm[1]);
+        const mins = hm[2] ? Number(hm[2]) : 0;
+        return Number.isFinite(hours) && Number.isFinite(mins) ? Math.max(0, Math.round(hours * 60 + mins)) : 0;
+    }
+    const minsOnly = s.match(/^(\d+(?:\.\d+)?)\s*(?:m|min)$/);
+    if (minsOnly) {
+        const val = Number(minsOnly[1]);
+        return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
+    }
+    const plain = s.match(/^(\d+(?:\.\d+)?)$/);
+    if (plain) {
+        const val = Number(plain[1]);
+        return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
+    }
+    return 0;
+};
+
+export const formatMinutesCompact = (totalMinutes = 0) => {
+    const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+    if (mins <= 0) return '';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m}m`;
+    if (m === 0) return `${h}h`;
+    return `${h}h${String(m).padStart(2, '0')}`;
+};
+
+export const parseTimeSortMinutes = (timeStr = '') => {
+    const clean = String(timeStr || '').trim().toLowerCase();
+    const m = clean.match(/^(\d{1,2})\s*[h:]\s*(\d{1,2})?/);
+    if (!m) return 9999;
+    const hh = Number(m[1]);
+    const mm = m[2] ? Number(m[2]) : 0;
+    if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh > 24 || mm > 59) return 9999;
+    return hh * 60 + mm;
 };

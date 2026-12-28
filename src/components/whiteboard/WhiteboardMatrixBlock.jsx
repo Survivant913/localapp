@@ -1,6 +1,15 @@
 import { useState } from 'react';
-import { LayoutGrid, Plus, Trash2, GripVertical, ArrowRightLeft } from 'lucide-react';
+import { LayoutGrid, Plus, Trash2, GripVertical, ArrowRightLeft, ArrowUpDown, MessageSquare } from 'lucide-react';
 import { createElementId, getWhiteboardColor, MATRIX_PRESETS } from '../../utils/whiteboardEngine';
+
+const PRIORITY_CYCLE = ['', 'P1', 'P2', 'P3'];
+const PRIORITY_RANK = { P1: 1, P2: 2, P3: 3, '': 9 };
+const PRIORITY_CLS = {
+    P1: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/40',
+    P2: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
+    P3: 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/40',
+    '': 'bg-zinc-200/60 dark:bg-zinc-800 text-zinc-400 border-transparent',
+};
 
 const handleFieldKeyDown = (e) => {
     if (e.key === 'Escape') {
@@ -13,6 +22,7 @@ const handleFieldKeyDown = (e) => {
 export default function WhiteboardMatrixBlock({
     el,
     canEdit,
+    isFocusMode = false,
     onUpdateElement,
     onDeleteElement,
     onSelectElement,
@@ -20,6 +30,8 @@ export default function WhiteboardMatrixBlock({
     const [drafts, setDrafts] = useState({});
     const [draggingItemId, setDraggingItemId] = useState(null);
     const [dragOverQId, setDragOverQId] = useState(null);
+    const [openNoteIds, setOpenNoteIds] = useState({});
+    const [editingYAxis, setEditingYAxis] = useState(false);
 
     const color = getWhiteboardColor(el.color);
     const isLocked = Boolean(el.locked) || !canEdit;
@@ -48,6 +60,16 @@ export default function WhiteboardMatrixBlock({
         });
     };
 
+    const handleSortByPriority = () => {
+        if (isLocked || items.length < 2) return;
+        const sorted = [...items].sort((a, b) => {
+            const ra = PRIORITY_RANK[a.priority || ''] ?? 9;
+            const rb = PRIORITY_RANK[b.priority || ''] ?? 9;
+            return ra - rb;
+        });
+        onUpdateElement(el.id, { items: sorted });
+    };
+
     const updateQuadrantTitle = (qId, title) => {
         if (isLocked) return;
         onUpdateElement(el.id, {
@@ -60,23 +82,28 @@ export default function WhiteboardMatrixBlock({
         if (isLocked) return;
         const txt = String(drafts[qId] || '').trim();
         if (!txt) return;
-        const nextItem = { id: createElementId('mit'), quadrantId: qId, text: txt, note: '' };
+        const nextItem = { id: createElementId('mit'), quadrantId: qId, text: txt, note: '', priority: 'P2' };
         onUpdateElement(el.id, { items: [...items, nextItem] });
         setDrafts((prev) => ({ ...prev, [qId]: '' }));
     };
 
-    const updateItemText = (itemId, text) => {
+    const updateItem = (itemId, patch) => {
         if (isLocked) return;
         onUpdateElement(el.id, {
-            items: items.map((it) => (it.id === itemId ? { ...it, text } : it)),
+            items: items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
         });
+    };
+
+    const cyclePriority = (item) => {
+        if (isLocked) return;
+        const idx = PRIORITY_CYCLE.indexOf(item.priority || '');
+        const next = PRIORITY_CYCLE[(idx + 1) % PRIORITY_CYCLE.length];
+        updateItem(item.id, { priority: next });
     };
 
     const moveItemToQuadrant = (itemId, targetQId) => {
         if (isLocked) return;
-        onUpdateElement(el.id, {
-            items: items.map((it) => (it.id === itemId ? { ...it, quadrantId: targetQId } : it)),
-        });
+        updateItem(itemId, { quadrantId: targetQId });
     };
 
     const deleteItem = (itemId) => {
@@ -103,6 +130,16 @@ export default function WhiteboardMatrixBlock({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0" onPointerDown={keepSelectNoDrag}>
+                    {!isLocked && items.length >= 2 && (
+                        <button
+                            type="button"
+                            onClick={handleSortByPriority}
+                            className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 flex items-center gap-1"
+                            title="Trier chaque quadrant par priorité (P1 → P3)"
+                        >
+                            <ArrowUpDown size={10} /> P1→P3
+                        </button>
+                    )}
                     {!isLocked && (
                         <button
                             type="button"
@@ -129,12 +166,51 @@ export default function WhiteboardMatrixBlock({
                 </div>
             </div>
 
+            {items.length > 0 && (
+                <div className="h-1.5 w-full flex overflow-hidden bg-zinc-100 dark:bg-zinc-900 shrink-0" title="Répartition par quadrant">
+                    {quadrants.map((q) => {
+                        const qc = getWhiteboardColor(q.color);
+                        const count = items.filter((it) => it.quadrantId === q.id).length;
+                        if (count === 0) return null;
+                        return (
+                            <div
+                                key={q.id}
+                                style={{ width: `${(count / items.length) * 100}%`, backgroundColor: qc.swatch }}
+                                className="h-full transition-all duration-200"
+                            />
+                        );
+                    })}
+                </div>
+            )}
+
             <div className="flex-1 min-h-0 flex overflow-hidden" onPointerDown={keepSelectNoDrag}>
-                {/* Axe Y vertical */}
-                <div className="w-6 shrink-0 border-r border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/50 flex items-center justify-center overflow-hidden">
-                    <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-zinc-500 -rotate-90 whitespace-nowrap">
-                        {el.yAxisLabel || '↑ Impact'}
-                    </span>
+                {/* Axe Y vertical éditable */}
+                <div
+                    onClick={() => !isLocked && setEditingYAxis(true)}
+                    className={`w-7 shrink-0 border-r border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/50 flex items-center justify-center overflow-hidden ${!isLocked ? 'cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-900' : ''}`}
+                    title={!isLocked ? "Cliquer pour renommer l'axe vertical" : undefined}
+                >
+                    {editingYAxis && !isLocked ? (
+                        <input
+                            type="text"
+                            autoFocus
+                            value={el.yAxisLabel || ''}
+                            onBlur={() => setEditingYAxis(false)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditingYAxis(false);
+                                }
+                                e.stopPropagation();
+                            }}
+                            onChange={(e) => onUpdateElement(el.id, { yAxisLabel: e.target.value })}
+                            className="w-24 -rotate-90 bg-white dark:bg-[#141417] border border-zinc-300 dark:border-zinc-700 rounded px-1 text-center text-[9px] font-mono font-bold uppercase text-zinc-900 dark:text-white outline-none"
+                        />
+                    ) : (
+                        <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-zinc-500 -rotate-90 whitespace-nowrap">
+                            {el.yAxisLabel || '↑ Impact'}
+                        </span>
+                    )}
                 </div>
 
                 <div className="flex-1 min-w-0 grid grid-cols-2 grid-rows-2 bg-zinc-200 dark:bg-zinc-800 gap-px">
@@ -181,53 +257,87 @@ export default function WhiteboardMatrixBlock({
                                     onWheel={(e) => e.stopPropagation()}
                                     className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-2 space-y-1.5"
                                 >
-                                    {qItems.map((item) => (
-                                        <div
-                                            key={item.id}
-                                            draggable={!isLocked}
-                                            onDragStart={(e) => {
-                                                setDraggingItemId(item.id);
-                                                e.dataTransfer?.setData('text/plain', item.id);
-                                            }}
-                                            onDragEnd={() => {
-                                                setDraggingItemId(null);
-                                                setDragOverQId(null);
-                                            }}
-                                            className="group/mit rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] px-2 py-1.5 flex items-center gap-1.5"
-                                            style={{ borderLeftWidth: 3, borderLeftColor: qc.swatch }}
-                                        >
-                                            <input
-                                                type="text"
-                                                value={item.text || ''}
-                                                disabled={isLocked}
-                                                onKeyDown={handleFieldKeyDown}
-                                                onChange={(e) => updateItemText(item.id, e.target.value)}
-                                                className="flex-1 min-w-0 bg-transparent outline-none text-[11px] text-zinc-900 dark:text-zinc-100"
-                                            />
-                                            {!isLocked && (
-                                                <div className="flex items-center gap-0.5 opacity-0 group-hover/mit:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-                                                    <select
-                                                        value={item.quadrantId}
-                                                        onChange={(e) => moveItemToQuadrant(item.id, e.target.value)}
-                                                        className="bg-transparent text-[9px] font-mono text-zinc-500 outline-none cursor-pointer max-w-[54px]"
-                                                        title="Déplacer vers un autre quadrant"
-                                                    >
-                                                        {quadrants.map((opt) => (
-                                                            <option key={opt.id} value={opt.id}>{opt.title}</option>
-                                                        ))}
-                                                    </select>
+                                    {qItems.map((item) => {
+                                        const pri = item.priority || '';
+                                        const noteOpen = openNoteIds[item.id] ?? (isFocusMode && Boolean(item.note));
+                                        return (
+                                            <div
+                                                key={item.id}
+                                                draggable={!isLocked}
+                                                onDragStart={(e) => {
+                                                    setDraggingItemId(item.id);
+                                                    e.dataTransfer?.setData('text/plain', item.id);
+                                                }}
+                                                onDragEnd={() => {
+                                                    setDraggingItemId(null);
+                                                    setDragOverQId(null);
+                                                }}
+                                                className="group/mit rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] px-2 py-1.5 space-y-1"
+                                                style={{ borderLeftWidth: 3, borderLeftColor: qc.swatch }}
+                                            >
+                                                <div className="flex items-center gap-1.5">
                                                     <button
                                                         type="button"
-                                                        onClick={() => deleteItem(item.id)}
-                                                        className="p-0.5 text-zinc-400 hover:text-rose-500"
-                                                        title="Supprimer"
+                                                        disabled={isLocked}
+                                                        onClick={() => cyclePriority(item)}
+                                                        className={`px-1 py-0.5 rounded border text-[9px] font-mono font-bold shrink-0 ${PRIORITY_CLS[pri] || PRIORITY_CLS['']} ${!isLocked ? 'hover:opacity-80 cursor-pointer' : ''}`}
+                                                        title="Priorité (cliquer pour basculer P1 / P2 / P3)"
                                                     >
-                                                        <Trash2 size={10} />
+                                                        {pri || '·'}
                                                     </button>
+                                                    <input
+                                                        type="text"
+                                                        value={item.text || ''}
+                                                        disabled={isLocked}
+                                                        onKeyDown={handleFieldKeyDown}
+                                                        onChange={(e) => updateItem(item.id, { text: e.target.value })}
+                                                        className="flex-1 min-w-0 bg-transparent outline-none text-[11px] text-zinc-900 dark:text-zinc-100"
+                                                    />
+                                                    {!isLocked && (
+                                                        <div className="flex items-center gap-0.5 opacity-0 group-hover/mit:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setOpenNoteIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                                                                className={`p-0.5 rounded ${noteOpen || item.note ? 'text-blue-500' : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'}`}
+                                                                title="Note / précision"
+                                                            >
+                                                                <MessageSquare size={10} />
+                                                            </button>
+                                                            <select
+                                                                value={item.quadrantId}
+                                                                onChange={(e) => moveItemToQuadrant(item.id, e.target.value)}
+                                                                className="bg-transparent text-[9px] font-mono text-zinc-500 outline-none cursor-pointer max-w-[54px]"
+                                                                title="Déplacer vers un autre quadrant"
+                                                            >
+                                                                {quadrants.map((opt) => (
+                                                                    <option key={opt.id} value={opt.id}>{opt.title}</option>
+                                                                ))}
+                                                            </select>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => deleteItem(item.id)}
+                                                                className="p-0.5 text-zinc-400 hover:text-rose-500"
+                                                                title="Supprimer"
+                                                            >
+                                                                <Trash2 size={10} />
+                                                            </button>
+                                                        </div>
+                                                    )}
                                                 </div>
-                                            )}
-                                        </div>
-                                    ))}
+                                                {(noteOpen || Boolean(item.note)) && (
+                                                    <input
+                                                        type="text"
+                                                        value={item.note || ''}
+                                                        disabled={isLocked}
+                                                        onKeyDown={handleFieldKeyDown}
+                                                        onChange={(e) => updateItem(item.id, { note: e.target.value })}
+                                                        placeholder="Contexte / précision..."
+                                                        className="w-full bg-transparent outline-none text-[10px] text-zinc-500 dark:text-zinc-400 pl-6"
+                                                    />
+                                                )}
+                                            </div>
+                                        );
+                                    })}
                                 </div>
 
                                 {!isLocked && (
@@ -240,7 +350,7 @@ export default function WhiteboardMatrixBlock({
                                             value={drafts[q.id] || ''}
                                             onKeyDown={handleFieldKeyDown}
                                             onChange={(e) => setDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                                            placeholder="+ Idée..."
+                                            placeholder="+ Élément..."
                                             className="flex-1 min-w-0 bg-transparent outline-none text-[11px] text-zinc-800 dark:text-zinc-200 placeholder-zinc-400"
                                         />
                                         <button

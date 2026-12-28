@@ -1,6 +1,16 @@
 import { useState } from 'react';
-import { CalendarDays, Plus, Trash2, GripVertical, ArrowLeft, ArrowRight, Check } from 'lucide-react';
-import { createElementId, getWhiteboardColor, WHITEBOARD_COLORS } from '../../utils/whiteboardEngine';
+import {
+    CalendarDays, Plus, Trash2, GripVertical, ArrowLeft, ArrowRight,
+    Check, Star, Clock, Copy
+} from 'lucide-react';
+import {
+    createElementId,
+    formatMinutesCompact,
+    getWhiteboardColor,
+    parseDurationToMinutes,
+    parseTimeSortMinutes,
+    WHITEBOARD_COLORS,
+} from '../../utils/whiteboardEngine';
 
 const DAY_NAMES_EXTRA = ['Sam', 'Dim'];
 
@@ -15,12 +25,14 @@ const handleFieldKeyDown = (e) => {
 export default function WhiteboardWeekPlannerBlock({
     el,
     canEdit,
+    isFocusMode = false,
     onUpdateElement,
     onDeleteElement,
     onSelectElement,
 }) {
     const [draftTitles, setDraftTitles] = useState({});
     const [draftTimes, setDraftTimes] = useState({});
+    const [draftDurations, setDraftDurations] = useState({});
     const [dragOverColId, setDragOverColId] = useState(null);
 
     const color = getWhiteboardColor(el.color);
@@ -61,23 +73,36 @@ export default function WhiteboardWeekPlannerBlock({
         });
     };
 
+    const handleSortAllByTime = () => {
+        if (isLocked || items.length < 2) return;
+        const sorted = [...items].sort((a, b) => {
+            if (a.columnId !== b.columnId) return 0;
+            return parseTimeSortMinutes(a.time) - parseTimeSortMinutes(b.time);
+        });
+        onUpdateElement(el.id, { items: sorted });
+    };
+
     const handleAddItem = (e, colId) => {
         e?.preventDefault();
         if (isLocked) return;
         const title = String(draftTitles[colId] || '').trim();
         if (!title) return;
         const time = String(draftTimes[colId] || '').trim();
+        const duration = String(draftDurations[colId] || '').trim();
         const nextItem = {
             id: createElementId('pitem'),
             columnId: colId,
             time,
+            duration,
             title,
             color: 'blue',
             done: false,
+            priority: false,
         };
         onUpdateElement(el.id, { items: [...items, nextItem] });
         setDraftTitles((prev) => ({ ...prev, [colId]: '' }));
         setDraftTimes((prev) => ({ ...prev, [colId]: '' }));
+        setDraftDurations((prev) => ({ ...prev, [colId]: '' }));
     };
 
     const updateItem = (itemId, patch) => {
@@ -85,6 +110,19 @@ export default function WhiteboardWeekPlannerBlock({
         onUpdateElement(el.id, {
             items: items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
         });
+    };
+
+    const duplicateItem = (item) => {
+        if (isLocked) return;
+        const curColIdx = columns.findIndex((c) => c.id === item.columnId);
+        const nextCol = columns[curColIdx + 1] || columns[curColIdx];
+        const clone = {
+            ...item,
+            id: createElementId('pitem'),
+            columnId: nextCol?.id || item.columnId,
+            done: false,
+        };
+        onUpdateElement(el.id, { items: [...items, clone] });
     };
 
     const deleteItem = (itemId) => {
@@ -123,6 +161,9 @@ export default function WhiteboardWeekPlannerBlock({
         updateItem(item.id, { color: next.id });
     };
 
+    const totalWeekMinutes = items.reduce((acc, it) => acc + parseDurationToMinutes(it.duration), 0);
+    const totalWeekLabel = formatMinutesCompact(totalWeekMinutes);
+
     return (
         <div className={`w-full h-full rounded-xl border-2 ${color.cardBorder} bg-white dark:bg-[#141417] shadow-md flex flex-col overflow-hidden select-none`}>
             <div className="px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex items-center justify-between gap-2 shrink-0">
@@ -141,6 +182,21 @@ export default function WhiteboardWeekPlannerBlock({
                     />
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0" onPointerDown={keepSelectNoDrag}>
+                    {totalWeekLabel && (
+                        <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1">
+                            <Clock size={10} /> {totalWeekLabel}
+                        </span>
+                    )}
+                    {!isLocked && items.length >= 2 && (
+                        <button
+                            type="button"
+                            onClick={handleSortAllByTime}
+                            className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+                            title="Trier les créneaux par heure dans chaque journée"
+                        >
+                            Trier h
+                        </button>
+                    )}
                     {!isLocked && columns.length < 7 && (
                         <button
                             type="button"
@@ -170,6 +226,8 @@ export default function WhiteboardWeekPlannerBlock({
             >
                 {columns.map((col, colIdx) => {
                     const colItems = items.filter((it) => it.columnId === col.id);
+                    const dayMins = colItems.reduce((acc, it) => acc + parseDurationToMinutes(it.duration), 0);
+                    const dayLoadLabel = formatMinutesCompact(dayMins);
                     const isOver = dragOverColId === col.id;
                     return (
                         <div
@@ -182,7 +240,7 @@ export default function WhiteboardWeekPlannerBlock({
                             }}
                             onDragLeave={() => setDragOverColId((cur) => (cur === col.id ? null : cur))}
                             onDrop={(e) => handleDropItem(e, col.id)}
-                            className={`flex-1 min-w-[132px] h-full rounded-xl border flex flex-col overflow-hidden transition-colors ${
+                            className={`flex-1 ${isFocusMode ? 'min-w-[175px]' : 'min-w-[140px]'} h-full rounded-xl border flex flex-col overflow-hidden transition-colors ${
                                 isOver
                                     ? 'border-blue-500 bg-blue-500/5'
                                     : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#141417]'
@@ -197,7 +255,11 @@ export default function WhiteboardWeekPlannerBlock({
                                     onChange={(e) => handleRenameColumn(col.id, e.target.value)}
                                     className="bg-transparent text-[11px] font-mono font-bold uppercase text-zinc-900 dark:text-white outline-none min-w-0 flex-1 truncate"
                                 />
-                                <span className="text-[10px] font-mono text-zinc-400 shrink-0">{colItems.length}</span>
+                                {dayLoadLabel ? (
+                                    <span className="text-[9px] font-mono font-bold text-blue-600 dark:text-blue-400 shrink-0">{dayLoadLabel}</span>
+                                ) : (
+                                    <span className="text-[10px] font-mono text-zinc-400 shrink-0">{colItems.length}</span>
+                                )}
                                 {!isLocked && columns.length > 1 && (
                                     <button
                                         type="button"
@@ -228,7 +290,9 @@ export default function WhiteboardWeekPlannerBlock({
                                             className={`group/pit rounded-lg border p-2 space-y-1 transition-all ${
                                                 it.done
                                                     ? 'border-zinc-200 dark:border-zinc-800/70 bg-zinc-50 dark:bg-zinc-900/50 opacity-65'
-                                                    : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090b] shadow-sm'
+                                                    : it.priority
+                                                        ? 'border-amber-400/60 dark:border-amber-500/40 bg-amber-500/5 shadow-sm'
+                                                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090b] shadow-sm'
                                             }`}
                                             style={!it.done ? { borderLeftWidth: 3, borderLeftColor: ic.swatch } : undefined}
                                         >
@@ -252,13 +316,49 @@ export default function WhiteboardWeekPlannerBlock({
                                                         value={it.time || ''}
                                                         disabled={isLocked}
                                                         onKeyDown={handleFieldKeyDown}
-                                                        onChange={(e) => updateItem(it.id, { time: e.target.value.slice(0, 12) })}
-                                                        placeholder="Heure"
-                                                        className="w-12 bg-transparent outline-none text-[10px] font-mono font-bold text-zinc-500 dark:text-zinc-400"
+                                                        onChange={(e) => updateItem(it.id, { time: e.target.value.slice(0, 10) })}
+                                                        placeholder="09h"
+                                                        className="w-11 bg-transparent outline-none text-[10px] font-mono font-bold text-zinc-500 dark:text-zinc-400"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        value={it.duration || ''}
+                                                        disabled={isLocked}
+                                                        onKeyDown={handleFieldKeyDown}
+                                                        onChange={(e) => updateItem(it.id, { duration: e.target.value.slice(0, 8) })}
+                                                        placeholder="durée"
+                                                        className="w-10 bg-transparent outline-none text-[9px] font-mono text-zinc-400 dark:text-zinc-500"
+                                                        title="Durée (ex: 45m, 1h30)"
                                                     />
                                                 </div>
+                                                <button
+                                                    type="button"
+                                                    disabled={isLocked}
+                                                    onClick={() => updateItem(it.id, { priority: !it.priority })}
+                                                    className={`p-0.5 rounded shrink-0 transition-opacity ${
+                                                        it.priority
+                                                            ? 'text-amber-500 opacity-100'
+                                                            : 'text-zinc-300 dark:text-zinc-700 opacity-0 group-hover/pit:opacity-100 hover:text-amber-400'
+                                                    }`}
+                                                    title="Marquer prioritaire"
+                                                >
+                                                    <Star size={10} fill={it.priority ? 'currentColor' : 'none'} />
+                                                </button>
+                                            </div>
+                                            <div className="flex items-center justify-between gap-1">
+                                                <input
+                                                    type="text"
+                                                    value={it.title || ''}
+                                                    disabled={isLocked}
+                                                    onKeyDown={handleFieldKeyDown}
+                                                    onChange={(e) => updateItem(it.id, { title: e.target.value })}
+                                                    placeholder="Créneau..."
+                                                    className={`flex-1 min-w-0 bg-transparent outline-none text-[11px] font-medium ${
+                                                        it.done ? 'line-through text-zinc-400' : 'text-zinc-900 dark:text-zinc-100'
+                                                    }`}
+                                                />
                                                 {!isLocked && (
-                                                    <div className="flex items-center gap-0.5 opacity-0 group-hover/pit:opacity-100 transition-opacity shrink-0">
+                                                    <div className="flex items-center gap-0.5 opacity-0 group-hover/pit:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
                                                         <button
                                                             type="button"
                                                             onClick={() => cycleItemColor(it)}
@@ -266,6 +366,14 @@ export default function WhiteboardWeekPlannerBlock({
                                                             style={{ backgroundColor: ic.swatch }}
                                                             title="Couleur"
                                                         />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => duplicateItem(it)}
+                                                            className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                                                            title="Dupliquer au jour suivant"
+                                                        >
+                                                            <Copy size={9} />
+                                                        </button>
                                                         {colIdx > 0 && (
                                                             <button type="button" onClick={() => moveItemStep(it, -1)} className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
                                                                 <ArrowLeft size={9} />
@@ -282,17 +390,6 @@ export default function WhiteboardWeekPlannerBlock({
                                                     </div>
                                                 )}
                                             </div>
-                                            <input
-                                                type="text"
-                                                value={it.title || ''}
-                                                disabled={isLocked}
-                                                onKeyDown={handleFieldKeyDown}
-                                                onChange={(e) => updateItem(it.id, { title: e.target.value })}
-                                                placeholder="Créneau..."
-                                                className={`w-full bg-transparent outline-none text-[11px] font-medium ${
-                                                    it.done ? 'line-through text-zinc-400' : 'text-zinc-900 dark:text-zinc-100'
-                                                }`}
-                                            />
                                         </div>
                                     );
                                 })}
@@ -311,10 +408,18 @@ export default function WhiteboardWeekPlannerBlock({
                                         />
                                         <input
                                             type="text"
+                                            value={draftDurations[col.id] || ''}
+                                            onKeyDown={handleFieldKeyDown}
+                                            onChange={(e) => setDraftDurations((prev) => ({ ...prev, [col.id]: e.target.value.slice(0, 8) }))}
+                                            placeholder="1h"
+                                            className="w-9 px-1 py-0.5 rounded bg-white dark:bg-[#141417] border border-zinc-200 dark:border-zinc-800 outline-none text-[10px] font-mono text-zinc-700 dark:text-zinc-300"
+                                        />
+                                        <input
+                                            type="text"
                                             value={draftTitles[col.id] || ''}
                                             onKeyDown={handleFieldKeyDown}
                                             onChange={(e) => setDraftTitles((prev) => ({ ...prev, [col.id]: e.target.value }))}
-                                            placeholder="+ Tâche..."
+                                            placeholder="+ Bloc..."
                                             className="flex-1 min-w-0 bg-transparent outline-none text-[11px] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400"
                                         />
                                         <button
