@@ -1912,7 +1912,7 @@ export default function WhiteboardCanvas({
 
     const handleSelectCapture = (el) => {
         if (!canEdit || !el) return;
-        if (spacePressed || tool === 'hand' || tool === 'laser' || tool === 'pen' || tool === 'highlighter' || tool === 'eraser' || tool === 'connector') return;
+        if (spacePressed || tool !== 'select') return;
         if (editingId && editingId !== el.id) {
             setEditingId(null);
         }
@@ -1923,65 +1923,12 @@ export default function WhiteboardCanvas({
 
     const handleElementPointerDown = (e, el) => {
         setContextMenu(null);
-        if (e.button === 1 || e.button === 2 || spacePressed || tool === 'hand') return;
+        if (e.button === 1 || e.button === 2 || spacePressed || tool !== 'select') return;
         e.stopPropagation();
 
         if (!canEdit) return;
-        const worldPt = screenToWorld(e.clientX, e.clientY);
-
-        if (tool === 'laser') {
-            interactionRef.current = { mode: 'laser_stroke' };
-            setLaserCursor(worldPt);
-            pushLaserPoint(worldPt);
-            return;
-        }
-
-        if (tool === 'pen' || tool === 'highlighter') {
-            startPathStrokeAt(worldPt);
-            return;
-        }
-
-        if (tool === 'eraser') {
-            interactionRef.current = { mode: 'erase' };
-            eraseAtPoint(worldPt);
-            return;
-        }
-
-        if (tool === 'line') {
-            interactionRef.current = {
-                mode: 'draw_connector',
-                style: 'straight',
-                fromId: null,
-                fromAnchor: 'right',
-                fromPoint: worldPt,
-                toId: null,
-                toAnchor: 'left',
-                toPoint: worldPt,
-            };
-            setConnectorDraft({ ...interactionRef.current });
-            return;
-        }
-
-        if (tool === 'connector') {
-            const snap = findNearestAnchor(worldPt.x, worldPt.y) || {
-                elementId: el.id,
-                anchor: 'right',
-                point: getElementAnchorPoint(el, 'right'),
-            };
-            interactionRef.current = {
-                mode: 'draw_connector',
-                fromId: snap.elementId,
-                fromAnchor: snap.anchor,
-                fromPoint: snap.point,
-                toId: null,
-                toAnchor: 'left',
-                toPoint: worldPt,
-            };
-            setConnectorDraft({ ...interactionRef.current });
-            return;
-        }
-
         if (editingId === el.id) return;
+        const worldPt = screenToWorld(e.clientX, e.clientY);
         setEditingId(null);
 
         let nextSelected = selectedIds;
@@ -3888,6 +3835,8 @@ export default function WhiteboardCanvas({
                                 allElements={needsTables ? tableElements : EMPTY_ELEMENTS}
                                 isSelected={isSelected}
                                 isSearchHighlight={searchHighlightId === el.id}
+                                isFramePassThrough={el.type === 'frame' && (Boolean(el.locked) || (tool !== 'select' && tool !== 'hand'))}
+                                allowFrameHeader={el.type === 'frame' && tool === 'select'}
                                 isEditing={editingId === el.id}
                                 canEdit={canEdit}
                                 showAnchors={tool === 'connector' || Boolean(connectorDraft) || hoverAnchorHint?.elementId === el.id || (el.type !== 'mindmap_node' && el.type !== 'comment' && isSelected)}

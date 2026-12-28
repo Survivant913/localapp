@@ -90,6 +90,8 @@ function WhiteboardElementCard({
     allElements = [],
     isSelected,
     isSearchHighlight = false,
+    isFramePassThrough = false,
+    allowFrameHeader = false,
     isEditing,
     canEdit,
     showAnchors,
@@ -133,6 +135,7 @@ function WhiteboardElementCard({
                     style={{ backgroundColor: color.fill }}
                 >
                     <div
+                        style={{ pointerEvents: allowFrameHeader ? 'auto' : 'none' }}
                         className="absolute -top-7 left-0 flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg border border-b-0 border-zinc-300 dark:border-zinc-700 bg-white/90 dark:bg-[#141417]/95 backdrop-blur-sm shadow-sm max-w-full"
                         onDoubleClick={(e) => {
                             e.stopPropagation();
@@ -875,6 +878,15 @@ function WhiteboardElementCard({
         return null;
     };
 
+    const cardPointerEvents =
+        el.type === 'path' && !isSelected
+            ? 'none'
+            : el.type === 'frame' && !allowFrameHeader
+                ? 'none'
+                : isFramePassThrough && !isSelected
+                    ? 'none'
+                    : 'auto';
+
     return (
         <div
             data-wb-id={el.id}
@@ -884,7 +896,7 @@ function WhiteboardElementCard({
                 top: el.y,
                 width: el.width,
                 height: el.height,
-                pointerEvents: el.type === 'path' && !isSelected ? 'none' : 'auto',
+                pointerEvents: cardPointerEvents,
                 zIndex: isCommentOpen ? 950 : (el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10))),
             }}
             onPointerDownCapture={(e) => {
