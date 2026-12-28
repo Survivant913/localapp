@@ -1,11 +1,10 @@
 import { useState, useEffect } from 'react';
 import { 
-  LayoutDashboard, FolderKanban, Wallet, 
-  StickyNote, CheckSquare, Settings, LogOut, X, Coffee, Menu,
-  Users, Box, Target, Book, CalendarRange, Clock, Activity,
-  MessageSquare, Search, Bell, PhoneCall, PenTool
+  Settings, LogOut, X, Coffee, Menu,
+  Users, Clock, Search, Bell, Home
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
+import { getTaskbarModules } from './utils/appModules';
 
 export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobile, labels, darkMode, toggleTheme, unreadCount, settings, onSearchClick, unreadNotificationsCount, toggleNotifications, toggleContacts }) {
   // MODIFICATION ICI : useState(true) pour que la sidebar soit fermée au démarrage
@@ -50,46 +49,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
     }
   };
 
-  const menuItems = [
-    { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
-    { id: 'workspace', label: 'Workspace', icon: Box }, 
-    { id: 'whiteboard', label: 'Atelier', icon: PenTool },
-    { id: 'chat', label: 'Messages', icon: MessageSquare, badge: unreadCount },
-    { id: 'planning', label: 'Agenda', icon: CalendarRange },
-    { id: 'projects', label: 'Mes Projets', icon: FolderKanban },
-    { id: 'goals', label: 'Objectifs', icon: Target },
-    { id: 'habits', label: 'Suivi Habitudes', icon: Activity },
-    { id: 'budget', label: 'Budget & Finance', icon: Wallet },
-    { id: 'prospection', label: 'Démarchage', icon: PhoneCall },
-    
-    // --- AFFICHÉ ---
-    { id: 'clients', label: 'Gestion Client', icon: Users },
-    
-    { id: 'notes', label: 'Bloc-notes', icon: StickyNote },
-    { id: 'journal', label: 'Carnet', icon: Book },
-    { id: 'todo', label: 'Tâches Rapides', icon: CheckSquare },
-    { id: 'settings', label: 'Paramètres', icon: Settings },
-  ].filter(item => {
-      // Les anciens (par défaut false)
-      if (item.id === 'clients') return settings?.showClients === true;
-      if (item.id === 'goals') return settings?.showGoals === true;
-      if (item.id === 'projects') return settings?.showProjects === true;
-      if (item.id === 'habits') return settings?.showHabits === true;
-      
-      // Les nouveaux (par défaut true)
-      if (item.id === 'dashboard') return settings?.showDashboard !== false;
-      if (item.id === 'workspace') return settings?.showWorkspace !== false;
-      if (item.id === 'whiteboard') return settings?.showWhiteboard !== false;
-      if (item.id === 'chat') return settings?.showChat !== false;
-      if (item.id === 'planning') return settings?.showPlanning !== false;
-      if (item.id === 'budget') return settings?.showBudget !== false;
-      if (item.id === 'prospection') return settings?.showProspection !== false;
-      if (item.id === 'notes') return settings?.showNotesSide !== false;
-      if (item.id === 'journal') return settings?.showJournal !== false;
-      if (item.id === 'todo') return settings?.showTodo !== false;
-      
-      return true; // paramétres etc
-    });
+  const menuItems = getTaskbarModules(settings, unreadCount);
 
   return (
     <>
@@ -112,10 +72,14 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
         {/* Header */}
         <div className={`h-20 flex items-center ${isCollapsed ? 'justify-center' : 'justify-between px-6'} border-b border-zinc-800/80 relative z-10`}>
           {!isCollapsed && (
-            <h1 className="text-lg font-bold tracking-tight text-white whitespace-nowrap overflow-hidden flex items-center gap-3">
-
+            <button
+              type="button"
+              onClick={() => { setView('home'); if (isMobileOpen && toggleMobile) toggleMobile(); }}
+              className="text-lg font-bold tracking-tight text-white whitespace-nowrap overflow-hidden flex items-center gap-3 hover:opacity-80 transition-opacity text-left"
+              title="Revenir au menu d’accueil"
+            >
               {labels?.appName || 'Mon Espace'}
-            </h1>
+            </button>
           )}
 
           <button 
@@ -139,7 +103,7 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                 <button
                     onClick={onSearchClick}
                     className={`
-                    w-full flex items-center gap-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 group relative mb-4
+                    w-full flex items-center gap-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 group relative mb-2
                     ${isCollapsed ? 'justify-center px-0' : 'px-3'}
                     text-zinc-400 hover:bg-zinc-900 hover:text-white border border-zinc-800/60 hover:border-zinc-700
                     `}
@@ -155,6 +119,28 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                     )}
                 </button>
             )}
+
+            <button
+              onClick={() => { setView('home'); if (isMobileOpen) toggleMobile(); }}
+              className={`
+                w-full flex items-center gap-3 py-2.5 rounded-lg text-sm transition-all duration-150 group relative mb-2
+                ${isCollapsed ? 'justify-center px-0' : 'px-3'}
+                ${currentView === 'home'
+                  ? 'bg-white text-[#09090b] font-semibold'
+                  : 'text-zinc-400 font-medium hover:bg-zinc-900/80 hover:text-zinc-100'
+                }
+              `}
+              title="Menu principal"
+            >
+              <Home size={18} className={`shrink-0 transition-colors ${currentView === 'home' ? 'text-[#09090b]' : 'text-zinc-500 group-hover:text-zinc-200'}`} />
+              {!isCollapsed && <span className="truncate">Menu principal</span>}
+              {isCollapsed && (
+                <div className="absolute left-16 ml-2 bg-[#111113] text-white text-xs px-3 py-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 z-50 whitespace-nowrap border border-zinc-800 shadow-xl font-medium tracking-wide">
+                  Menu principal
+                  <div className="absolute top-1/2 -left-1 -mt-1 w-2 h-2 bg-[#111113] border-l border-b border-zinc-800 transform rotate-45"></div>
+                </div>
+              )}
+            </button>
 
           {menuItems.map(item => {
             const Icon = item.icon;

@@ -17,6 +17,7 @@ import Sidebar from './Sidebar';
 import NotificationCenter from './NotificationCenter';
 import ContactsPanel from './ContactsPanel';
 import FloatingChatsManager from './FloatingChatsManager';
+import HomeHub from './HomeHub';
 import Dashboard from './Dashboard';
 import GlobalSearch from './GlobalSearch';
 
@@ -141,8 +142,9 @@ class ErrorBoundary extends React.Component {
 export default function App() {
  const [session, setSession] = useState(null);
  const [loading, setLoading] = useState(true);
- const [currentView, setView] = useState('dashboard');
+ const [currentView, setView] = useState('home');
  const [isSearchOpen, setIsSearchOpen] = useState(false);
+ const [searchSeed, setSearchSeed] = useState('');
  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
    const [isWorkspaceFocus, setIsWorkspaceFocus] = useState(false);
    const [isWhiteboardFocus, setIsWhiteboardFocus] = useState(false);
@@ -167,6 +169,7 @@ export default function App() {
  const budgetChannelRef = useRef(null);
  const journalChannelRef = useRef(null);
  const loadSuccess = useRef(false); // --- SÉCURITÉ ANTI-EFFACEMENT ---
+ const startupAppliedRef = useRef(false);
  
  // --- AJOUT 2 : ÉTATS POUR SON ET COMPTEUR ---
  const [unreadCount, setUnreadCount] = useState(0);
@@ -1551,7 +1554,14 @@ export default function App() {
 
      setData(newData);
      setLoadError(null);
-     loadSuccess.current = true; 
+     loadSuccess.current = true;
+     if (!startupAppliedRef.current) {
+       startupAppliedRef.current = true;
+       const prefStart = newData.settings?.startup_view;
+       if (prefStart === 'dashboard' || prefStart === 'home') {
+         setView(curr => (curr === 'home' ? prefStart : curr));
+       }
+     }
      if (newData.settings?.pin) setIsLocked(true);
 
    } catch (error) {
@@ -2021,6 +2031,7 @@ export default function App() {
  // --- RENDU CONTENT : TOUTES LES VUES RÉTABLIES (AUCUNE LIGNE EN MOINS) ---
  const renderContent = () => {
    switch(currentView) {
+     case 'home': return <HomeHub data={data} updateData={updateData} user={session?.user} setView={setView} onSearchOpen={(seed = '') => { setSearchSeed(seed || ''); setIsSearchOpen(true); }} darkMode={data.settings?.theme === 'dark'} toggleTheme={toggleTheme} unreadCount={unreadCount} unreadNotificationsCount={unreadNotificationsCount} toggleNotifications={() => setIsNotificationCenterOpen(!isNotificationCenterOpen)} toggleContacts={() => setIsContactsOpen(!isContactsOpen)} />;
      case 'dashboard': return <Dashboard data={data} updateData={updateData} setView={setView} />;
      case 'calendar': return <BudgetManager data={data} updateData={updateData} initialTab="calendar" />;
      case 'projects': return <ProjectsManager data={data} updateData={updateData} setView={setView} />;
@@ -2041,8 +2052,10 @@ export default function App() {
    }
  };
 
- const isWorkspace = currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection' || currentView === 'whiteboard';
- const hideAppChrome = (isWorkspaceFocus && currentView === 'workspace') || (isWhiteboardFocus && currentView === 'whiteboard'); 
+ const isHomeScreen = currentView === 'home';
+ const isWorkspace = isHomeScreen || currentView === 'workspace' || currentView === 'planning' || currentView === 'journal' || currentView === 'habits' || currentView === 'chat' || currentView === 'prospection' || currentView === 'whiteboard';
+ const hideAppChrome = isHomeScreen || (isWorkspaceFocus && currentView === 'workspace') || (isWhiteboardFocus && currentView === 'whiteboard');
+ const hideUtilityOverlays = (isWorkspaceFocus && currentView === 'workspace') || (isWhiteboardFocus && currentView === 'whiteboard'); 
 
  return (
    <div className="flex h-screen overflow-hidden bg-zinc-100 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 font-sans transition-colors duration-200">
@@ -2088,25 +2101,28 @@ export default function App() {
        </div>
      )}
 
-     {currentView === 'zen' && <ZenMode data={data} updateData={updateData} close={() => setView('dashboard')} />}
+     {currentView === 'zen' && <ZenMode data={data} updateData={updateData} close={() => setView('home')} />}
      
      {!hideAppChrome && (
+        <Sidebar 
+         currentView={currentView} 
+         setView={setView} 
+         isMobileOpen={isMobileMenuOpen} 
+         toggleMobile={() => setIsMobileMenuOpen(!isMobileMenuOpen)} 
+         labels={data.customLabels}
+         darkMode={data.settings?.theme === 'dark'}
+         toggleTheme={toggleTheme}
+         unreadCount={unreadCount}
+         settings={data.settings}
+         onSearchClick={() => { setSearchSeed(''); setIsSearchOpen(true); }}
+         unreadNotificationsCount={unreadNotificationsCount}
+         toggleNotifications={() => setIsNotificationCenterOpen(!isNotificationCenterOpen)}
+         toggleContacts={() => setIsContactsOpen(!isContactsOpen)}
+       />
+     )}
+
+     {!hideUtilityOverlays && (
         <>
-            <Sidebar 
-             currentView={currentView} 
-             setView={setView} 
-             isMobileOpen={isMobileMenuOpen} 
-             toggleMobile={() => setIsMobileMenuOpen(!isMobileMenuOpen)} 
-             labels={data.customLabels}
-             darkMode={data.settings?.theme === 'dark'}
-             toggleTheme={toggleTheme}
-             unreadCount={unreadCount}
-             settings={data.settings}
-             onSearchClick={() => setIsSearchOpen(true)}
-             unreadNotificationsCount={unreadNotificationsCount}
-             toggleNotifications={() => setIsNotificationCenterOpen(!isNotificationCenterOpen)}
-             toggleContacts={() => setIsContactsOpen(!isContactsOpen)}
-           />
            {isNotificationCenterOpen && (
                <NotificationCenter 
                    notifications={data.notifications || []}
@@ -2154,8 +2170,9 @@ export default function App() {
          data={data} 
          setView={setView} 
          isOpen={isSearchOpen} 
-         onClose={() => setIsSearchOpen(false)} 
-         onToggle={() => setIsSearchOpen(prev => !prev)} 
+         initialQuery={searchSeed}
+         onClose={() => { setIsSearchOpen(false); setSearchSeed(''); }} 
+         onToggle={() => { setSearchSeed(''); setIsSearchOpen(prev => !prev); }} 
      />
    </div>
  );

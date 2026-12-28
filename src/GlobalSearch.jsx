@@ -5,18 +5,40 @@ import {
     Target, Users, Book, MessageSquare, PhoneCall, PenTool
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { normalizeBoardData } from './utils/prospectionDefaults';
-import { hasJournalAccess as checkJournalItemAccess } from './utils/journalAccess';
-import { extractSearchableWhiteboardText, filterAccessibleWhiteboards } from './utils/whiteboardEngine';
+import { buildGlobalSearchResults, dispatchSearchItemNavigation } from './utils/globalSearchEngine';
 
-export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle }) {
+const ICON_COMPONENTS = {
+    dashboard: LayoutDashboard,
+    workspace: Box,
+    whiteboard: PenTool,
+    chat: MessageSquare,
+    planning: CalendarRange,
+    calendar: CalendarIcon,
+    projects: FolderKanban,
+    goals: Target,
+    habits: Activity,
+    budget: Wallet,
+    prospection: PhoneCall,
+    clients: Users,
+    notes: StickyNote,
+    journal: Book,
+    todo: CheckSquare,
+    settings: Settings,
+};
+
+export function renderSearchIcon(iconKey, size = 16) {
+    const Comp = ICON_COMPONENTS[iconKey] || Search;
+    return <Comp size={size} />;
+}
+
+export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle, initialQuery = '' }) {
     const [query, setQuery] = useState('');
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [prospectionBoards, setProspectionBoards] = useState([]);
     const [prospectionShares, setProspectionShares] = useState([]);
     const [whiteboards, setWhiteboards] = useState([]);
     const [whiteboardShares, setWhiteboardShares] = useState([]);
-    const [liveCollab, setLiveCollab] = useState(null); // État collaboratif rafraîchi à l'ouverture
+    const [liveCollab, setLiveCollab] = useState(null);
     const inputRef = useRef(null);
     const itemRefs = useRef([]);
 
@@ -25,11 +47,17 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
     useEffect(() => {
         if (isOpen && inputRef.current) {
-            setTimeout(() => inputRef.current?.focus(), 100);
-            setQuery('');
+            setTimeout(() => {
+                inputRef.current?.focus();
+                if (initialQuery && inputRef.current) {
+                    const len = inputRef.current.value.length;
+                    inputRef.current.setSelectionRange(len, len);
+                }
+            }, 60);
+            setQuery(initialQuery || '');
             setSelectedIndex(0);
         }
-    }, [isOpen]);
+    }, [isOpen, initialQuery]);
 
     // Chargement frais + synchro temps réel de tous les modules collaboratifs tant que Ctrl+K est ouvert
     useEffect(() => {
@@ -109,7 +137,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             'todo_list_shares', 'todo_lists', 'todos',
         ];
         let ch = supabase.channel(`global-search-live-${myId}`);
-        liveTables.forEach(tbl => {
+        liveTables.forEach((tbl) => {
             ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: tbl }, () => {
                 fetchLiveModules();
             });
@@ -122,323 +150,21 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         };
     }, [isOpen, myId]);
 
-    const results = useMemo(() => {
-        if (!query.trim()) return [];
-
-        const q = query.toLowerCase();
-        let res = [];
-
-        // 1. Modules de navigation
-        const modules = [
-            { id: 'dashboard', title: 'Tableau de bord', type: 'module', icon: <LayoutDashboard size={16}/> },
-            { id: 'workspace', title: 'Workspace', type: 'module', icon: <Box size={16}/> },
-            { id: 'whiteboard', title: 'Atelier', type: 'module', icon: <PenTool size={16}/> },
-            { id: 'chat', title: 'Messages', type: 'module', icon: <MessageSquare size={16}/> },
-            { id: 'planning', title: 'Agenda', type: 'module', icon: <CalendarRange size={16}/> },
-            { id: 'calendar', title: 'Calendrier Financier', type: 'module', icon: <CalendarIcon size={16}/> },
-            { id: 'projects', title: 'Mes Projets', type: 'module', icon: <FolderKanban size={16}/> },
-            { id: 'goals', title: 'Objectifs', type: 'module', icon: <Target size={16}/> },
-            { id: 'habits', title: 'Suivi Habitudes', type: 'module', icon: <Activity size={16}/> },
-            { id: 'budget', title: 'Budget & Finance', type: 'module', icon: <Wallet size={16}/> },
-            { id: 'prospection', title: 'Démarchage', type: 'module', icon: <PhoneCall size={16}/> },
-            { id: 'clients', title: 'Gestion Client', type: 'module', icon: <Users size={16}/> },
-            { id: 'notes', title: 'Bloc-notes', type: 'module', icon: <StickyNote size={16}/> },
-            { id: 'journal', title: 'Carnet', type: 'module', icon: <Book size={16}/> },
-            { id: 'todo', title: 'Tâches Rapides', type: 'module', icon: <CheckSquare size={16}/> },
-            { id: 'settings', title: 'Paramètres', type: 'module', icon: <Settings size={16}/> },
-        ];
-        
-        modules.forEach(m => {
-            if (m.title.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)) {
-                res.push({ ...m, score: 100 }); // High priority for modules
-            }
-        });
-
-        // 2. Projets (avec vérification stricte propriétaire ou partagé)
-        const journalFolders = liveCollab?.journal_folders || data?.journal_folders || [];
-        const journalPages = liveCollab?.journal_pages || data?.journal_pages || [];
-        const journalShares = liveCollab?.journal_shares || data?.journal_shares || [];
-        const venturesList = liveCollab?.ventures || data?.ventures || [];
-        const ventureSharesList = liveCollab?.venture_shares || data?.venture_shares || [];
-        const projectsList = liveCollab?.projects || data?.projects || [];
-        const projectSharesList = liveCollab?.project_shares || data?.project_shares || [];
-        const todoListsSource = liveCollab?.todoLists || data?.todoLists || [];
-        const todoSharesSource = liveCollab?.todo_list_shares || data?.todo_list_shares || [];
-        const todosSource = liveCollab?.todos || data?.todos || [];
-
-        const myProjectShares = new Set(projectSharesList
-            .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
-            .map(s => String(s.project_id)));
-
-        projectsList.forEach(p => {
-            if (p.user_id && myId && p.user_id !== myId && !myProjectShares.has(String(p.id))) return;
-            if (p.title?.toLowerCase().includes(q) || p.description?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'projects',
-                    itemId: p.id,
-                    title: p.title,
-                    subtitle: p.user_id && myId && p.user_id !== myId ? 'Projet (Partagé)' : 'Projet',
-                    type: 'project',
-                    icon: <FolderKanban size={16}/>,
-                    score: 80
-                });
-            }
-        });
-
-        // 2b. Workspace Projets (Ventures)
-        const myShares = new Set(ventureSharesList
-            .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
-            .map(s => String(s.venture_id)));
-
-        venturesList.forEach(v => {
-            if (!v) return;
-            if (v.user_id && myId && v.user_id !== myId && !myShares.has(String(v.id))) return;
-            if (v.title?.toLowerCase().includes(q) || v.description?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'workspace',
-                    itemId: v.id,
-                    title: v.title,
-                    subtitle: v.user_id && myId && v.user_id !== myId ? 'Workspace (Partagé)' : 'Projet Workspace',
-                    type: 'venture',
-                    icon: <Box size={16}/>,
-                    score: 85
-                });
-            }
-        });
-
-        // 3. Notes (Bloc-notes)
-        (data.notes || []).forEach(n => {
-            if (n.user_id && myId && n.user_id !== myId) return;
-            if (n.title?.toLowerCase().includes(q) || n.content?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'notes',
-                    itemId: n.id,
-                    title: n.title || 'Note sans titre',
-                    subtitle: n.isPinned ? 'Bloc-notes (Épinglée)' : 'Bloc-notes',
-                    type: 'note',
-                    icon: <StickyNote size={16}/>,
-                    score: 60
-                });
-            }
-        });
-
-        // 3b. Carnet (Dossiers)
-        journalFolders.forEach(f => {
-            if (!checkJournalItemAccess(f, journalFolders, journalShares, myId, myEmail)) return;
-            if (f.name?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'journal',
-                    itemId: f.id,
-                    title: f.name,
-                    subtitle: 'Dossier (Carnet)',
-                    type: 'journal_folder',
-                    icon: <Book size={16}/>,
-                    score: 75
-                });
-            }
-        });
-
-        // 3c. Carnet (Pages - exclut les documents dont le carnet parent est supprimé ou orphelin)
-        journalPages.forEach(p => {
-            if (!checkJournalItemAccess(p, journalFolders, journalShares, myId, myEmail)) return;
-            if (p.title?.toLowerCase().includes(q) || p.content?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'journal',
-                    itemId: p.id,
-                    title: p.title || 'Page sans titre',
-                    subtitle: 'Page (Carnet)',
-                    type: 'journal_page',
-                    icon: <StickyNote size={16}/>,
-                    score: 70
-                });
-            }
-        });
-
-        // 4. Tâches (avec cloisonnement strict privé/partagé)
-        const todoShares = new Set(
-            todoSharesSource
-                .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
-                .map(s => String(s.list_id))
-        );
-        const accessibleListNames = new Map([['default', 'To-Do']]);
-        todoListsSource.forEach(l => {
-            if (!l || l.id === 'default') return;
-            if (!l.user_id || !myId || l.user_id === myId || todoShares.has(String(l.id))) {
-                accessibleListNames.set(String(l.id), l.name || 'Liste');
-            }
-        });
-
-        todosSource.forEach(t => {
-            if (!t) return;
-            const lid = String(t.listId || t.list_id || 'default');
-            if (lid === 'default' && t.user_id && myId && t.user_id !== myId) return;
-            if (!accessibleListNames.has(lid)) return;
-            if (t.text?.toLowerCase().includes(q)) {
-                const listLabel = accessibleListNames.get(lid);
-                res.push({
-                    id: 'todo',
-                    title: t.text,
-                    subtitle: `${listLabel}${t.completed ? ' · Terminée' : ''}`,
-                    type: 'task',
-                    icon: <CheckSquare size={16}/>,
-                    score: 50
-                });
-            }
-        });
-
-        // 5. Objectifs (Goals)
-        (data.goals || []).forEach(g => {
-            if (g.user_id && myId && g.user_id !== myId) return;
-            if (g.title?.toLowerCase().includes(q) || g.description?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'goals',
-                    title: g.title,
-                    subtitle: 'Objectif',
-                    type: 'goal',
-                    icon: <Target size={16}/>,
-                    score: 75
-                });
-            }
-        });
-
-        // 6. Habitudes (Habits)
-        (data.habits || []).forEach(h => {
-            if (h.user_id && myId && h.user_id !== myId) return;
-            if (h.name?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'habits',
-                    title: h.name,
-                    subtitle: 'Habitude',
-                    type: 'habit',
-                    icon: <Activity size={16}/>,
-                    score: 75
-                });
-            }
-        });
-
-        // 7. Clients
-        (data.clients || []).forEach(c => {
-            if (c.user_id && myId && c.user_id !== myId) return;
-            if (c.name?.toLowerCase().includes(q) || c.email?.toLowerCase().includes(q) || c.company?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'clients',
-                    title: c.name || c.company,
-                    subtitle: 'Client',
-                    type: 'client',
-                    icon: <Users size={16}/>,
-                    score: 75
-                });
-            }
-        });
-
-        // 8. Factures & Devis
-        (data.invoices || []).forEach(i => {
-            if (i.user_id && myId && i.user_id !== myId) return;
-            const num = i.number || i.invoice_number || '';
-            if (i.client_name?.toLowerCase().includes(q) || num.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'clients',
-                    itemId: i.id,
-                    title: `Facture ${num || '—'}`,
-                    subtitle: i.client_name || 'Facture',
-                    type: 'invoice',
-                    icon: <Wallet size={16}/>,
-                    score: 65
-                });
-            }
-        });
-        
-        (data.quotes || []).forEach(quote => {
-            if (quote.user_id && myId && quote.user_id !== myId) return;
-            const num = quote.number || quote.quote_number || '';
-            if (quote.client_name?.toLowerCase().includes(q) || num.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'clients',
-                    itemId: quote.id,
-                    title: `Devis ${num || '—'}`,
-                    subtitle: quote.client_name || 'Devis',
-                    type: 'quote',
-                    icon: <StickyNote size={16}/>,
-                    score: 65
-                });
-            }
-        });
-
-        // 9. Démarchage (Campagnes & Prospects avec vérification stricte propriétaire/partagé)
-        const myProspectionBoardIds = new Set(
-            (prospectionShares || [])
-                .filter(s => s.user_email?.trim().toLowerCase() === myEmail)
-                .map(s => String(s.board_id))
-        );
-
-        (prospectionBoards || []).forEach(board => {
-            if (!board) return;
-            const isOwner = !board.user_id || (myId && board.user_id === myId);
-            const isInvited = myProspectionBoardIds.has(String(board.id));
-            if (!isOwner && !isInvited) return;
-
-            const norm = normalizeBoardData(board.data || {});
-            if (board.title?.toLowerCase().includes(q)) {
-                res.push({
-                    id: 'prospection',
-                    itemId: board.id,
-                    title: board.title,
-                    subtitle: isOwner
-                        ? `Campagne Démarchage · ${norm.companies.length} prospect(s)`
-                        : `Campagne Démarchage (Partagée) · ${norm.companies.length} prospect(s)`,
-                    type: 'prospection_board',
-                    icon: <PhoneCall size={16}/>,
-                    score: board.title.toLowerCase().startsWith(q) ? 88 : 82
-                });
-            }
-
-            norm.companies.forEach(c => {
-                if (!c || !c.name) return;
-                const hay = `${c.name || ''} ${c.phone || ''} ${c.email || ''} ${c.dept || ''} ${c.address || ''} ${c.status || ''} ${c.notes || ''} ${c.action || ''}`.toLowerCase();
-                if (hay.includes(q)) {
-                    res.push({
-                        id: 'prospection',
-                        itemId: board.id,
-                        companyId: c.id,
-                        title: c.name,
-                        subtitle: `Prospect (${c.status || 'À appeler'}) · ${board.title}${c.dept ? ` · Dept ${c.dept}` : ''}`,
-                        type: 'prospection_company',
-                        icon: <PhoneCall size={16}/>,
-                        score: c.name.toLowerCase().includes(q) ? 78 : 68
-                    });
-                }
-            });
-        });
-
-        // 10. Ateliers / Toiles (isolation stricte propriétaire/invité)
-        const accessibleWhiteboards = filterAccessibleWhiteboards({
-            boards: whiteboards,
-            shares: whiteboardShares,
-            currentUserId: myId,
-            currentEmail: myEmail,
-        });
-
-        accessibleWhiteboards.forEach(wb => {
-            const title = String(wb.title || 'Atelier');
-            const bodyText = extractSearchableWhiteboardText(wb);
-            const hay = `${title} ${bodyText}`.toLowerCase();
-            if (hay.includes(q)) {
-                const isOwner = !wb.user_id || (myId && String(wb.user_id) === String(myId));
-                res.push({
-                    id: 'whiteboard',
-                    itemId: wb.id,
-                    title,
-                    subtitle: isOwner ? 'Atelier' : 'Atelier (Partagé)',
-                    type: 'whiteboard',
-                    icon: <PenTool size={16}/>,
-                    score: title.toLowerCase().startsWith(q) ? 89 : (title.toLowerCase().includes(q) ? 83 : 72),
-                });
-            }
-        });
-
-        // Tri par pertinence (score)
-        return res.sort((a, b) => b.score - a.score).slice(0, 12);
-    }, [query, data, prospectionBoards, prospectionShares, whiteboards, whiteboardShares, liveCollab, myId, myEmail]);
+    const results = useMemo(
+        () => buildGlobalSearchResults({
+            query,
+            data,
+            prospectionBoards,
+            prospectionShares,
+            whiteboards,
+            whiteboardShares,
+            liveCollab,
+            myId,
+            myEmail,
+            limit: 12,
+        }),
+        [query, data, prospectionBoards, prospectionShares, whiteboards, whiteboardShares, liveCollab, myId, myEmail]
+    );
 
     const safeSelectedIndex = results.length === 0
         ? -1
@@ -446,24 +172,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
 
     const handleSelect = useCallback((item) => {
         if (!item) return;
-        const deepLinkTypes = new Set([
-            'venture', 'project', 'journal_folder', 'journal_page', 'note',
-            'invoice', 'quote', 'prospection_board', 'prospection_company', 'whiteboard',
-        ]);
-        if (deepLinkTypes.has(item.type)) {
-            const payload = {
-                type: item.type,
-                itemId: item.itemId,
-                companyId: item.companyId || null,
-                timestamp: Date.now(),
-            };
-            try {
-                localStorage.setItem('pendingDeepLink', JSON.stringify(payload));
-            } catch (_) {}
-            window.dispatchEvent(new CustomEvent('alife:deeplink', { detail: payload }));
-        }
-
-        setView(item.id);
+        dispatchSearchItemNavigation(item, setView);
         onClose();
     }, [setView, onClose]);
 
@@ -485,7 +194,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             if (e.key === 'ArrowDown') {
                 if (results.length === 0) return;
                 e.preventDefault();
-                setSelectedIndex(prev => {
+                setSelectedIndex((prev) => {
                     const base = prev < 0 || prev >= results.length ? -1 : prev;
                     return (base + 1) % results.length;
                 });
@@ -494,7 +203,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
             if (e.key === 'ArrowUp') {
                 if (results.length === 0) return;
                 e.preventDefault();
-                setSelectedIndex(prev => {
+                setSelectedIndex((prev) => {
                     const base = prev < 0 || prev >= results.length ? 0 : prev;
                     return (base - 1 + results.length) % results.length;
                 });
@@ -524,7 +233,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
         <div className="fixed inset-0 z-[200] flex items-start justify-center pt-[15vh] px-4">
             <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose}></div>
             <div className="bg-white dark:bg-[#111113] rounded-2xl w-full max-w-2xl shadow-2xl relative z-10 border border-zinc-200 dark:border-zinc-800 overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col">
-                
+
                 {/* Search Header */}
                 <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-4 bg-zinc-50 dark:bg-[#09090b]">
                     <Search className="text-zinc-500 shrink-0 ml-2" size={20} />
@@ -579,7 +288,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                                                     ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white'
                                                     : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800'
                                             }`}>
-                                                {item.icon}
+                                                {renderSearchIcon(item.iconKey, 16)}
                                             </div>
                                             <div className="min-w-0">
                                                 <p className="font-semibold text-zinc-900 dark:text-white text-sm transition-colors truncate">{item.title}</p>
@@ -597,7 +306,7 @@ export default function GlobalSearch({ data, setView, isOpen, onClose, onToggle 
                         </div>
                     )}
                 </div>
-                
+
                 {/* Footer Shortcuts hint */}
                 <div className="p-3 bg-zinc-50 dark:bg-[#09090b] border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap justify-center items-center gap-4 sm:gap-6 text-[10px] font-mono text-zinc-500 uppercase tracking-widest shrink-0">
                     <span className="flex items-center gap-1.5"><kbd className="px-2 py-0.5 bg-zinc-200 dark:bg-zinc-900 rounded text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-800">↑↓</kbd> naviguer</span>

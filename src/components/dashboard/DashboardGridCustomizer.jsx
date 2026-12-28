@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
     GripVertical, ChevronUp, ChevronDown, RotateCcw,
-    Eye, EyeOff, LayoutGrid, Sparkles, Columns3
+    Eye, EyeOff, LayoutGrid, SlidersHorizontal, Columns3
 } from 'lucide-react';
 import {
     WIDGET_DEF_MAP,
@@ -70,7 +70,7 @@ export default function DashboardGridCustomizer({ layout, onChange }) {
             <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
-                        <Sparkles size={12} /> Préréglages rapides
+                        <SlidersHorizontal size={12} /> Préréglages rapides
                     </span>
                     <button
                         type="button"

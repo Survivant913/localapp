@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-    Wallet, Plus, Trash2, Check, Pin, Sparkles
+    Wallet, Plus, Trash2, Check, Pin
 } from 'lucide-react';
 import {
     DEFAULT_BUDGET_CATEGORIES,
@@ -231,7 +231,7 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
                     onClick={loadStandardCategories}
                     className="px-3 py-1.5 rounded-lg border border-emerald-500/50 text-emerald-500 hover:bg-emerald-500 hover:text-black text-xs font-mono font-bold flex items-center gap-1.5 transition-colors"
                 >
-                    <Sparkles size={13} /> + CHARGER CATÉGORIES STANDARDS
+                    <Plus size={13} /> CHARGER CATÉGORIES STANDARDS
                 </button>
             </div>
 

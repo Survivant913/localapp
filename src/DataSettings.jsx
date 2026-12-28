@@ -23,6 +23,8 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     
     // Sécurisation : on s'assure qu'une couleur est toujours définie (défaut 'blue')
     const [grayShade, setGrayShade] = useState(data.settings?.grayShade || 'slate');
+    const [startupView, setStartupView] = useState(data.settings?.startup_view === 'dashboard' ? 'dashboard' : 'home');
+    const [homeSecretaryEnabled, setHomeSecretaryEnabled] = useState(data.settings?.home_secretary_enabled ?? true);
 
     // VISIBILITÉ SIDEBAR
     const [showClients, setShowClients] = useState(data.settings?.showClients ?? false);
@@ -74,6 +76,8 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
         if (data.customLabels) setAppName(data.customLabels.appName || 'Mon Espace');
         if (data.settings) {
             setGrayShade(data.settings.grayShade || 'slate');
+            setStartupView(data.settings.startup_view === 'dashboard' ? 'dashboard' : 'home');
+            setHomeSecretaryEnabled(data.settings.home_secretary_enabled ?? true);
             setShowClients(data.settings.showClients ?? false);
             setShowGoals(data.settings.showGoals ?? false);
             setShowProjects(data.settings.showProjects ?? false);
@@ -158,6 +162,8 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             ...(data?.settings || {}),
             accentColor: 'mono',
             grayShade,
+            startup_view: startupView,
+            home_secretary_enabled: homeSecretaryEnabled,
             showClients,
             showGoals,
             showProjects,
@@ -281,6 +287,43 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                             </button>
                         </div>
                     </div>
+
+                    <hr className="border-zinc-200 dark:border-zinc-800"/>
+
+                    {/* Page d'ouverture au démarrage */}
+                    <div className="flex flex-col md:flex-row justify-between items-center gap-4">
+                        <div>
+                            <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Page d'ouverture au démarrage</h4>
+                            <p className="text-xs text-zinc-500">Choisissez l'écran affiché lors de votre connexion.</p>
+                        </div>
+                        <div className="flex bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-1 rounded-xl">
+                            <button
+                                type="button"
+                                onClick={() => setStartupView('home')}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${startupView === 'home' ? 'bg-white dark:bg-zinc-800 shadow text-zinc-900 dark:text-white' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}
+                            >
+                                Menu immersif
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setStartupView('dashboard')}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${startupView === 'dashboard' ? 'bg-white dark:bg-zinc-800 shadow text-zinc-900 dark:text-white' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'}`}
+                            >
+                                Tableau de bord
+                            </button>
+                        </div>
+                    </div>
+
+                    <hr className="border-zinc-200 dark:border-zinc-800"/>
+
+                    {/* Bilan sur l'accueil */}
+                    <label className="flex items-center justify-between gap-4 cursor-pointer">
+                        <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">Bilan (Menu d’accueil)</h4>
+                        <div className="relative inline-flex items-center shrink-0">
+                            <input type="checkbox" checked={homeSecretaryEnabled} onChange={(e) => setHomeSecretaryEnabled(e.target.checked)} className="sr-only peer" />
+                            <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-500"></div>
+                        </div>
+                    </label>
 
                     <hr className="border-zinc-200 dark:border-zinc-800"/>
 

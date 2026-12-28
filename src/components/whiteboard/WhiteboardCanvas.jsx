@@ -13,7 +13,7 @@ import {
     BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
     FileText, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
-    Shapes, Search, Sparkles, X, ChevronUp, Filter, Calculator, Images, SlidersHorizontal
+    Shapes, Search, X, ChevronUp, Filter, Calculator, Images, SlidersHorizontal
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -4043,7 +4043,7 @@ export default function WhiteboardCanvas({
                                 className="px-2 py-0.5 rounded text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 flex items-center gap-1 ml-0.5"
                                 title="Ranger proprement la sélection en grille (Tidy Up)"
                             >
-                                <Sparkles size={11} /> Ranger
+                                <LayoutGrid size={11} /> Ranger
                             </button>
                         </div>
                     )}
