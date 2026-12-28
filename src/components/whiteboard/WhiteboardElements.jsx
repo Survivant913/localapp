@@ -8,6 +8,8 @@ import { WhiteboardChecklistBlock, WhiteboardCardBlock } from './WhiteboardExtra
 import WhiteboardKanbanBlock from './WhiteboardKanbanBlock';
 import WhiteboardCommentPin from './WhiteboardCommentPin';
 import WhiteboardPortalBlock from './WhiteboardPortalBlock';
+import WhiteboardMatrixBlock from './WhiteboardMatrixBlock';
+import WhiteboardTimelineBlock from './WhiteboardTimelineBlock';
 
 const STAMP_ICON_MAP = {
     'VALIDÉ': CheckCircle2,
@@ -478,6 +480,30 @@ export default function WhiteboardElementCard({
                     onSelectElement={() => onSelectCapture?.(el)}
                     onOpenPortal={onOpenPortal}
                     onSplitPortal={onSplitPortal}
+                />
+            );
+        }
+
+        if (el.type === 'matrix') {
+            return (
+                <WhiteboardMatrixBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
+                />
+            );
+        }
+
+        if (el.type === 'timeline') {
+            return (
+                <WhiteboardTimelineBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={() => onSelectCapture?.(el)}
                 />
             );
         }

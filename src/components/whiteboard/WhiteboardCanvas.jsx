@@ -11,7 +11,7 @@ import {
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
     ThumbsUp, BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
-    MessageSquare, Box, History, FileDown
+    MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { SupabaseBroadcastProvider } from '../../SupabaseBroadcastProvider';
@@ -21,6 +21,7 @@ import {
     buildPdfFromJpegPages,
     buildWhiteboardExportSvg,
     cloneElementsGroupWithConnectors,
+    computeGatherViewport,
     computeMindmapChildPlacement,
     computeSnapshotDiff,
     computeTopVotedElements,
@@ -43,6 +44,7 @@ import {
     normalizePathPointsToBox,
     pathIntersectsPoint,
     pointsToSmoothSvgPath,
+    pruneLaserPoints,
     readElementsFromYDoc,
     rectsIntersect,
     snapToGrid,
@@ -58,6 +60,7 @@ import WhiteboardSplitPanel from './WhiteboardSplitPanel';
 const TOOLS = [
     { id: 'select', label: 'Sélection (V)', icon: MousePointer2, key: 'v' },
     { id: 'hand', label: 'Main / Déplacer (H)', icon: Hand, key: 'h' },
+    { id: 'laser', label: 'Pointeur Laser (L)', icon: Crosshair, key: 'l' },
     { id: 'pen', label: 'Stylo libre (P)', icon: PenTool, key: 'p' },
     { id: 'highlighter', label: 'Surligneur (M)', icon: Highlighter, key: 'm' },
     { id: 'eraser', label: 'Gomme (E)', icon: Eraser, key: 'e' },
@@ -65,7 +68,9 @@ const TOOLS = [
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
     { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
-    { id: 'checklist', label: 'Checklist (L)', icon: ListChecks, key: 'l' },
+    { id: 'matrix', label: 'Matrice 2×2 (Q)', icon: LayoutGrid, key: 'q' },
+    { id: 'timeline', label: 'Frise Timeline (J)', icon: Milestone, key: 'j' },
+    { id: 'checklist', label: 'Checklist (X)', icon: ListChecks, key: 'x' },
     { id: 'card', label: 'Carte Fiche / Étape (U)', icon: Layers, key: 'u' },
     { id: 'stamp', label: 'Tampon rapide (S)', icon: Stamp, key: 's' },
     { id: 'comment', label: 'Commentaire (A)', icon: MessageSquare, key: 'a' },
@@ -83,6 +88,8 @@ const getMinSizeForElement = (el) => {
         case 'frame': return { minW: 240, minH: 160 };
         case 'table': return { minW: 280, minH: 180 };
         case 'kanban': return { minW: 360, minH: 240 };
+        case 'matrix': return { minW: 440, minH: 340 };
+        case 'timeline': return { minW: 460, minH: 210 };
         case 'checklist': return { minW: 220, minH: 150 };
         case 'card': return { minW: 230, minH: 150 };
         case 'portal': return { minW: 200, minH: 120 };
@@ -204,6 +211,16 @@ export default function WhiteboardCanvas({
     const [remotePeers, setRemotePeers] = useState([]);
     const [followClientId, setFollowClientId] = useState(null);
 
+    // Pointeur Laser éphémère & Rassembler ici (temps réel)
+    const [laserPoints, setLaserPoints] = useState([]);
+    const laserPointsRef = useRef([]);
+    const [laserNowTs, setLaserNowTs] = useState(() => Date.now());
+    const [laserCursor, setLaserCursor] = useState(null);
+    const lastLaserEmitRef = useRef(0);
+    const [gatherPulse, setGatherPulse] = useState(null);
+    const [gatherInvite, setGatherInvite] = useState(null);
+    const pendingGatherJumpRef = useRef(null);
+
     // Interactions en cours
     const [marqueeRect, setMarqueeRect] = useState(null);
     const [connectorDraft, setConnectorDraft] = useState(null);
@@ -216,6 +233,45 @@ export default function WhiteboardCanvas({
     const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
     const [contextMenu, setContextMenu] = useState(null); // { screenX, screenY, worldX, worldY, targetId }
     const [deleteToast, setDeleteToast] = useState(null); // { count, at }
+
+    useEffect(() => {
+        if (!gatherPulse) return;
+        const t = setTimeout(() => setGatherPulse(null), 3200);
+        return () => clearTimeout(t);
+    }, [gatherPulse]);
+
+    useEffect(() => {
+        if (!gatherInvite) return;
+        const t = setTimeout(() => setGatherInvite(null), 12000);
+        return () => clearTimeout(t);
+    }, [gatherInvite]);
+
+    useEffect(() => {
+        if (tool !== 'laser') setLaserCursor(null);
+    }, [tool]);
+
+    const hasRemoteLaser = remotePeers.some((p) => Array.isArray(p.laser?.points) && p.laser.points.length > 0);
+    useEffect(() => {
+        if (laserPoints.length === 0 && !hasRemoteLaser) return undefined;
+        let rafId = 0;
+        const step = () => {
+            const now = Date.now();
+            setLaserNowTs(now);
+            const activeLocal = pruneLaserPoints(laserPointsRef.current, now, 1500);
+            if (activeLocal.length !== laserPointsRef.current.length) {
+                laserPointsRef.current = activeLocal;
+                setLaserPoints(activeLocal);
+                if (activeLocal.length === 0) {
+                    providerRef.current?.awareness?.setLocalStateField('laser', null);
+                }
+            }
+            if (activeLocal.length > 0 || hasRemoteLaser) {
+                rafId = requestAnimationFrame(step);
+            }
+        };
+        rafId = requestAnimationFrame(step);
+        return () => cancelAnimationFrame(rafId);
+    }, [laserPoints.length, hasRemoteLaser]);
 
     useEffect(() => {
         if (!deleteToast) return;
@@ -513,10 +569,26 @@ export default function WhiteboardCanvas({
                     viewportCenter: state.viewportCenter || null,
                     editingId: state.editingId || null,
                     portalId: state.portalId || null,
+                    laser: state.laser || null,
                 });
             });
             setRemotePeers(list);
         };
+
+        provider.channel.on('broadcast', { event: 'gather_attention' }, ({ payload }) => {
+            if (!payload || payload.senderClientId === ydoc.clientID) return;
+            setGatherInvite({
+                ...payload,
+                receivedAt: Date.now(),
+            });
+            setGatherPulse({
+                x: Number(payload.worldX || 0),
+                y: Number(payload.worldY || 0),
+                portalId: payload.portalId || null,
+                color: payload.senderColor || '#3b82f6',
+                name: payload.senderName || 'Collaborateur',
+            });
+        });
 
         provider.awareness.on('change', refreshPeers);
         const pruneInterval = setInterval(refreshPeers, 5000);
@@ -586,6 +658,18 @@ export default function WhiteboardCanvas({
 
         const raf = requestAnimationFrame(() => {
             const rect = containerRef.current?.getBoundingClientRect();
+            const pendingJump = pendingGatherJumpRef.current;
+            if (rect && pendingJump) {
+                pendingGatherJumpRef.current = null;
+                setViewport(computeGatherViewport({
+                    worldX: pendingJump.worldX,
+                    worldY: pendingJump.worldY,
+                    zoom: pendingJump.zoom,
+                    canvasWidth: rect.width,
+                    canvasHeight: rect.height,
+                }));
+                return;
+            }
             const curEls = readElementsFromYDoc(ydoc, activePortalId);
             if (rect && curEls.length === 0) {
                 setViewport({ x: rect.width / 2, y: rect.height / 2, zoom: 1 });
@@ -906,8 +990,8 @@ export default function WhiteboardCanvas({
 
     const quickCreateAt = (type, worldPt, extra = {}) => {
         if (!canEdit) return;
-        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : type === 'portal' ? 260 : type === 'comment' ? 40 : 220;
-        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : type === 'portal' ? 148 : type === 'comment' ? 40 : 170;
+        const w = type === 'table' ? 480 : type === 'kanban' ? 680 : type === 'matrix' ? 640 : type === 'timeline' ? 720 : type === 'frame' ? 640 : type === 'card' ? 310 : type === 'checklist' ? 290 : type === 'text' ? 280 : type === 'mindmap_node' ? 224 : type === 'stamp' ? 156 : type === 'portal' ? 260 : type === 'comment' ? 40 : 220;
+        const h = type === 'table' ? 250 : type === 'kanban' ? 360 : type === 'matrix' ? 480 : type === 'timeline' ? 280 : type === 'frame' ? 420 : type === 'card' ? 200 : type === 'checklist' ? 230 : type === 'mindmap_node' ? 78 : type === 'text' ? 120 : type === 'stamp' ? 48 : type === 'portal' ? 148 : type === 'comment' ? 40 : 170;
         const stampPreset = type === 'stamp' ? STAMP_PRESETS.find((s) => s.id === (extra.stampKind || selectedStampKind)) : null;
         const el = makeDefaultElement(type, {
             x: Math.round(worldPt.x - w / 2),
@@ -1530,6 +1614,92 @@ export default function WhiteboardCanvas({
         setPathDraft(draft);
     };
 
+    const pushLaserPoint = (worldPt) => {
+        const now = Date.now();
+        const pt = {
+            x: Math.round(worldPt.x * 10) / 10,
+            y: Math.round(worldPt.y * 10) / 10,
+            t: now,
+        };
+        const next = pruneLaserPoints([...laserPointsRef.current, pt], now, 1500);
+        laserPointsRef.current = next;
+        setLaserPoints(next);
+        setLaserNowTs(now);
+        if (providerRef.current?.awareness && now - lastLaserEmitRef.current >= 40) {
+            lastLaserEmitRef.current = now;
+            providerRef.current.awareness.setLocalStateField('laser', {
+                points: next.slice(-64),
+                color: '#f43f5e',
+            });
+        }
+    };
+
+    const handleGatherAttention = () => {
+        if (!canEdit) return;
+        const center = getViewportCenterWorld();
+        const currentPortal = activePortalId || null;
+        setGatherPulse({
+            x: center.x,
+            y: center.y,
+            portalId: currentPortal,
+            color: myColor,
+            name: displayName,
+        });
+        const provider = providerRef.current;
+        const ydoc = ydocRef.current;
+        if (provider?.channel && ydoc) {
+            provider.channel.send({
+                type: 'broadcast',
+                event: 'gather_attention',
+                payload: {
+                    senderClientId: ydoc.clientID,
+                    senderName: displayName,
+                    senderColor: myColor,
+                    worldX: center.x,
+                    worldY: center.y,
+                    zoom: viewport.zoom,
+                    portalId: currentPortal,
+                    portalStack: portalStack.slice(),
+                },
+            }).catch(() => {});
+        }
+        setTemplateNotice(
+            remotePeers.length > 0
+                ? `Signal « Rassembler ici » envoyé (${remotePeers.length})`
+                : 'Point d’attention affiché au centre de votre vue'
+        );
+    };
+
+    const handleAcceptGatherInvite = () => {
+        if (!gatherInvite) return;
+        const targetPortal = gatherInvite.portalId || null;
+        setFollowClientId(null);
+        setGatherPulse({
+            x: gatherInvite.worldX,
+            y: gatherInvite.worldY,
+            portalId: targetPortal,
+            color: gatherInvite.senderColor || '#3b82f6',
+            name: gatherInvite.senderName || 'Collaborateur',
+        });
+        if (targetPortal !== (activePortalId || null)) {
+            pendingGatherJumpRef.current = {
+                worldX: gatherInvite.worldX,
+                worldY: gatherInvite.worldY,
+                zoom: gatherInvite.zoom || 1,
+            };
+            setPortalStack(Array.isArray(gatherInvite.portalStack) ? gatherInvite.portalStack : []);
+        } else {
+            setViewport(computeGatherViewport({
+                worldX: gatherInvite.worldX,
+                worldY: gatherInvite.worldY,
+                zoom: gatherInvite.zoom || 1,
+                canvasWidth: canvasSize.width,
+                canvasHeight: canvasSize.height,
+            }));
+        }
+        setGatherInvite(null);
+    };
+
     const eraseAtPoint = (worldPt) => {
         setEraserCursor(worldPt);
         const radius = 14 / Math.max(0.35, viewport.zoom);
@@ -1582,6 +1752,13 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (tool === 'laser') {
+            interactionRef.current = { mode: 'laser_stroke' };
+            setLaserCursor(worldPt);
+            pushLaserPoint(worldPt);
+            return;
+        }
+
         if (tool === 'pen' || tool === 'highlighter') {
             startPathStrokeAt(worldPt);
             return;
@@ -1623,7 +1800,7 @@ export default function WhiteboardCanvas({
 
     const handleSelectCapture = (el) => {
         if (!canEdit || !el) return;
-        if (spacePressed || tool === 'hand' || tool === 'pen' || tool === 'highlighter' || tool === 'eraser' || tool === 'connector') return;
+        if (spacePressed || tool === 'hand' || tool === 'laser' || tool === 'pen' || tool === 'highlighter' || tool === 'eraser' || tool === 'connector') return;
         if (editingId && editingId !== el.id) {
             setEditingId(null);
         }
@@ -1639,6 +1816,13 @@ export default function WhiteboardCanvas({
 
         if (!canEdit) return;
         const worldPt = screenToWorld(e.clientX, e.clientY);
+
+        if (tool === 'laser') {
+            interactionRef.current = { mode: 'laser_stroke' };
+            setLaserCursor(worldPt);
+            pushLaserPoint(worldPt);
+            return;
+        }
 
         if (tool === 'pen' || tool === 'highlighter') {
             startPathStrokeAt(worldPt);
@@ -1750,6 +1934,9 @@ export default function WhiteboardCanvas({
         emitAwarenessCursor(worldPt.x, worldPt.y);
 
         const inter = interactionRef.current;
+        if (tool === 'laser' && canEdit) {
+            setLaserCursor(worldPt);
+        }
         if (!inter) {
             if (tool === 'eraser' && canEdit) {
                 setEraserCursor(worldPt);
@@ -1761,6 +1948,11 @@ export default function WhiteboardCanvas({
             } else if (hoverAnchorHint) {
                 setHoverAnchorHint(null);
             }
+            return;
+        }
+
+        if (inter.mode === 'laser_stroke') {
+            pushLaserPoint(worldPt);
             return;
         }
 
@@ -1965,6 +2157,14 @@ export default function WhiteboardCanvas({
             return;
         }
 
+        if (inter.mode === 'laser_stroke') {
+            if (providerRef.current?.awareness) {
+                const pruned = pruneLaserPoints(laserPointsRef.current, Date.now(), 1500);
+                providerRef.current.awareness.setLocalStateField('laser', pruned.length > 0 ? { points: pruned.slice(-64), color: '#f43f5e' } : null);
+            }
+            return;
+        }
+
         if (inter.mode === 'erase') {
             return;
         }
@@ -2060,6 +2260,26 @@ export default function WhiteboardCanvas({
                     width: w,
                     height: h,
                     title: 'Tableau Kanban',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'matrix') {
+                const w = isClickDrop ? 640 : Math.max(440, draggedW);
+                const h = isClickDrop ? 480 : Math.max(340, draggedH);
+                newEl = makeDefaultElement('matrix', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'timeline') {
+                const w = isClickDrop ? 720 : Math.max(460, draggedW);
+                const h = isClickDrop ? 280 : Math.max(210, draggedH);
+                newEl = makeDefaultElement('timeline', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
                     zIndex: Date.now(),
                 });
             } else if (inter.tool === 'stamp') {
@@ -2791,6 +3011,19 @@ export default function WhiteboardCanvas({
                         )}
                     </div>
 
+                    {/* RASSEMBLER TOUT LE MONDE ICI */}
+                    {canEdit && (
+                        <button
+                            type="button"
+                            onClick={handleGatherAttention}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600 flex items-center gap-1.5 shadow-lg transition-colors"
+                            title="Attirer l'attention et rassembler les collaborateurs sur votre vue"
+                        >
+                            <LocateFixed size={13} className="text-rose-500" />
+                            <span className="hidden xl:inline">Rassembler</span>
+                        </button>
+                    )}
+
                     {/* MODE ATELIER VERROUILLÉ (PROPRIÉTAIRE UNIQUEMENT) */}
                     {isOwner && (
                         <button
@@ -2909,7 +3142,32 @@ export default function WhiteboardCanvas({
                 </div>
             </div>
 
-            {(followClientId || !canEdit || (workshopLock?.locked && isOwner && selectedElements.length === 0)) && (
+            {gatherInvite && (
+                <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute top-[68px] left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-black text-[11px] font-mono font-bold shadow-2xl border border-zinc-700 dark:border-zinc-300 flex items-center gap-2.5"
+                >
+                    <span className="w-2.5 h-2.5 rounded-full animate-pulse shrink-0" style={{ backgroundColor: gatherInvite.senderColor || '#f43f5e' }} />
+                    <span>{gatherInvite.senderName || 'Un collaborateur'} vous appelle sur sa vue</span>
+                    <button
+                        type="button"
+                        onClick={handleAcceptGatherInvite}
+                        className="px-2.5 py-0.5 rounded-full bg-rose-500 text-white hover:bg-rose-400 transition-colors"
+                    >
+                        Rejoindre
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setGatherInvite(null)}
+                        className="opacity-70 hover:opacity-100 px-1"
+                        title="Ignorer"
+                    >
+                        ×
+                    </button>
+                </div>
+            )}
+
+            {!gatherInvite && (followClientId || !canEdit || (workshopLock?.locked && isOwner && selectedElements.length === 0)) && (
                 <div className="absolute top-[68px] left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-zinc-900/95 dark:bg-white/95 text-white dark:text-black text-[11px] font-mono font-bold shadow-xl flex items-center gap-2">
                     {isWorkshopLockedForMe || workshopLock?.locked ? <Lock size={12} /> : <Eye size={12} />}
                     {followClientId
@@ -3464,6 +3722,102 @@ export default function WhiteboardCanvas({
                                 strokeWidth={1.5 / Math.max(0.35, viewport.zoom)}
                             />
                         )}
+
+                        {tool === 'laser' && laserCursor && (
+                            <g>
+                                <circle
+                                    cx={laserCursor.x}
+                                    cy={laserCursor.y}
+                                    r={10 / Math.max(0.45, viewport.zoom)}
+                                    fill="rgba(244, 63, 94, 0.2)"
+                                />
+                                <circle
+                                    cx={laserCursor.x}
+                                    cy={laserCursor.y}
+                                    r={4 / Math.max(0.45, viewport.zoom)}
+                                    fill="#f43f5e"
+                                />
+                            </g>
+                        )}
+
+                        {[
+                            { id: 'local', color: '#f43f5e', points: laserPoints },
+                            ...remotePeers
+                                .filter((p) => (p.portalId || null) === (activePortalId || null) && Array.isArray(p.laser?.points) && p.laser.points.length > 0)
+                                .map((p) => ({
+                                    id: `peer_${p.clientId}`,
+                                    color: p.laser?.color || '#f43f5e',
+                                    points: pruneLaserPoints(p.laser.points, laserNowTs, 1500),
+                                })),
+                        ].map((stream) => {
+                            if (!stream.points || stream.points.length === 0) return null;
+                            const zScale = 1 / Math.max(0.45, viewport.zoom);
+                            const tip = stream.points[stream.points.length - 1];
+                            return (
+                                <g key={`laser_${stream.id}`}>
+                                    {stream.points.slice(1).map((pt, idx) => {
+                                        const prevPt = stream.points[idx];
+                                        const life = Math.max(0, Math.min(1, 1 - (laserNowTs - pt.t) / 1500));
+                                        if (life <= 0.02) return null;
+                                        return (
+                                            <line
+                                                key={`${stream.id}_${idx}_${pt.t}`}
+                                                x1={prevPt.x}
+                                                y1={prevPt.y}
+                                                x2={pt.x}
+                                                y2={pt.y}
+                                                stroke={stream.color}
+                                                strokeOpacity={life * 0.92}
+                                                strokeWidth={(1.8 + 4.5 * life) * zScale}
+                                                strokeLinecap="round"
+                                            />
+                                        );
+                                    })}
+                                    <circle
+                                        cx={tip.x}
+                                        cy={tip.y}
+                                        r={8 * zScale}
+                                        fill={stream.color}
+                                        fillOpacity={0.28}
+                                    />
+                                    <circle
+                                        cx={tip.x}
+                                        cy={tip.y}
+                                        r={3.5 * zScale}
+                                        fill={stream.color}
+                                    />
+                                </g>
+                            );
+                        })}
+
+                        {gatherPulse && (gatherPulse.portalId || null) === (activePortalId || null) && (
+                            <g>
+                                <circle
+                                    cx={gatherPulse.x}
+                                    cy={gatherPulse.y}
+                                    r={54 / Math.max(0.45, viewport.zoom)}
+                                    fill={gatherPulse.color || '#f43f5e'}
+                                    fillOpacity={0.14}
+                                    stroke={gatherPulse.color || '#f43f5e'}
+                                    strokeWidth={2.5 / Math.max(0.45, viewport.zoom)}
+                                    strokeDasharray="6 4"
+                                />
+                                <circle
+                                    cx={gatherPulse.x}
+                                    cy={gatherPulse.y}
+                                    r={18 / Math.max(0.45, viewport.zoom)}
+                                    fill="none"
+                                    stroke={gatherPulse.color || '#f43f5e'}
+                                    strokeWidth={2 / Math.max(0.45, viewport.zoom)}
+                                />
+                                <circle
+                                    cx={gatherPulse.x}
+                                    cy={gatherPulse.y}
+                                    r={5 / Math.max(0.45, viewport.zoom)}
+                                    fill={gatherPulse.color || '#f43f5e'}
+                                />
+                            </g>
+                        )}
                     </svg>
 
                     {marqueeRect && (
@@ -3618,6 +3972,12 @@ export default function WhiteboardCanvas({
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('kanban', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Columns3 size={13} /> Tableau Kanban
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('matrix', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <LayoutGrid size={13} /> Matrice 2×2
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('timeline', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Milestone size={13} /> Frise Timeline
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('checklist', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <ListChecks size={13} /> Checklist

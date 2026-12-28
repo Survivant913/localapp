@@ -83,6 +83,45 @@ export const STAMP_PRESETS = [
     { id: 'BLOQUÉ', label: 'BLOQUÉ', color: 'zinc' },
 ];
 
+export const MATRIX_PRESETS = [
+    {
+        id: 'impact_effort',
+        title: 'Matrice Impact / Effort',
+        xAxisLabel: 'Effort →',
+        yAxisLabel: '↑ Impact',
+        quadrants: [
+            { id: 'q1', title: 'Quick Wins', color: 'emerald' },
+            { id: 'q2', title: 'Projets Majeurs', color: 'blue' },
+            { id: 'q3', title: 'À faire si temps', color: 'amber' },
+            { id: 'q4', title: 'À éviter', color: 'rose' },
+        ],
+    },
+    {
+        id: 'eisenhower',
+        title: 'Matrice d’Eisenhower',
+        xAxisLabel: 'Urgence →',
+        yAxisLabel: '↑ Importance',
+        quadrants: [
+            { id: 'q1', title: 'Planifier', color: 'blue' },
+            { id: 'q2', title: 'Faire maintenant', color: 'rose' },
+            { id: 'q3', title: 'Éliminer', color: 'zinc' },
+            { id: 'q4', title: 'Déléguer', color: 'amber' },
+        ],
+    },
+    {
+        id: 'value_risk',
+        title: 'Valeur / Complexité',
+        xAxisLabel: 'Complexité →',
+        yAxisLabel: '↑ Valeur',
+        quadrants: [
+            { id: 'q1', title: 'Priorité absolue', color: 'emerald' },
+            { id: 'q2', title: 'Pari stratégique', color: 'violet' },
+            { id: 'q3', title: 'Bonus rapide', color: 'amber' },
+            { id: 'q4', title: 'Hors périmètre', color: 'zinc' },
+        ],
+    },
+];
+
 export const CURSOR_PALETTE = [
     '#3b82f6', '#10b981', '#f59e0b', '#f43f5e', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16',
 ];
@@ -528,6 +567,81 @@ export const makeDefaultElement = (type, partial = {}) => {
         };
     }
 
+    if (type === 'matrix') {
+        const defaultQuad = MATRIX_PRESETS[0];
+        const rawQuads = Array.isArray(partial.quadrants) && partial.quadrants.length === 4
+            ? partial.quadrants
+            : defaultQuad.quadrants;
+        const quadrants = rawQuads.map((q, idx) => ({
+            id: String(q?.id || `q${idx + 1}`),
+            title: String(q?.title || defaultQuad.quadrants[idx].title),
+            color: q?.color || defaultQuad.quadrants[idx].color,
+        }));
+        const qIds = new Set(quadrants.map((q) => q.id));
+        const items = Array.isArray(partial.items)
+            ? partial.items
+                .filter((it) => it && typeof it.text === 'string')
+                .map((it) => ({
+                    id: String(it.id || createElementId('mit')),
+                    quadrantId: qIds.has(String(it.quadrantId)) ? String(it.quadrantId) : quadrants[0].id,
+                    text: String(it.text),
+                    note: String(it.note || ''),
+                }))
+            : [
+                { id: createElementId('mit'), quadrantId: quadrants[0].id, text: 'Action rapide à fort impact', note: '' },
+                { id: createElementId('mit'), quadrantId: quadrants[1].id, text: 'Chantier clé', note: '' },
+            ];
+        return {
+            id,
+            type: 'matrix',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(440, Number(partial.width ?? 640)),
+            height: Math.max(340, Number(partial.height ?? 480)),
+            title: String(partial.title ?? defaultQuad.title),
+            xAxisLabel: String(partial.xAxisLabel ?? defaultQuad.xAxisLabel),
+            yAxisLabel: String(partial.yAxisLabel ?? defaultQuad.yAxisLabel),
+            quadrants,
+            items,
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'timeline') {
+        const validStatuses = ['todo', 'in_progress', 'done'];
+        const milestones = Array.isArray(partial.milestones)
+            ? partial.milestones
+                .filter((m) => m && typeof m.title === 'string')
+                .map((m) => ({
+                    id: String(m.id || createElementId('mls')),
+                    date: String(m.date || 'Étape'),
+                    title: String(m.title),
+                    status: validStatuses.includes(m.status) ? m.status : 'todo',
+                    color: m.color || (m.status === 'done' ? 'emerald' : m.status === 'in_progress' ? 'blue' : 'amber'),
+                    note: String(m.note || ''),
+                }))
+            : [
+                { id: createElementId('mls'), date: 'Sem. 1', title: 'Cadrage', status: 'done', color: 'emerald', note: '' },
+                { id: createElementId('mls'), date: 'Sem. 3', title: 'Prototype', status: 'in_progress', color: 'blue', note: '' },
+                { id: createElementId('mls'), date: 'Sem. 6', title: 'Lancement', status: 'todo', color: 'amber', note: '' },
+            ];
+        return {
+            id,
+            type: 'timeline',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(460, Number(partial.width ?? 720)),
+            height: Math.max(210, Number(partial.height ?? 280)),
+            title: String(partial.title ?? 'Frise Chronologique'),
+            milestones,
+            color: partial.color || 'blue',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
     return null;
 };
 
@@ -818,6 +932,28 @@ const collectSearchableFromList = (list = [], parts = []) => {
                         }
                     }
                 }
+            }
+        }
+        if (el.type === 'matrix') {
+            if (el.xAxisLabel) parts.push(el.xAxisLabel);
+            if (el.yAxisLabel) parts.push(el.yAxisLabel);
+            if (Array.isArray(el.quadrants)) {
+                for (const q of el.quadrants) {
+                    if (q?.title) parts.push(q.title);
+                }
+            }
+            if (Array.isArray(el.items)) {
+                for (const it of el.items) {
+                    if (it?.text) parts.push(it.text);
+                    if (it?.note) parts.push(it.note);
+                }
+            }
+        }
+        if (el.type === 'timeline' && Array.isArray(el.milestones)) {
+            for (const m of el.milestones) {
+                if (m?.date) parts.push(m.date);
+                if (m?.title) parts.push(m.title);
+                if (m?.note) parts.push(m.note);
             }
         }
     }
@@ -1361,6 +1497,54 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
             continue;
         }
 
+        if (el.type === 'matrix') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Matrice 2×2').slice(0, 42))}</text>`);
+            const gx = x + 18;
+            const gy = y + 40;
+            const gw = Math.max(120, w - 36);
+            const gh = Math.max(80, h - 62);
+            const qw = gw / 2;
+            const qh = gh / 2;
+            chunks.push(`<rect x="${gx}" y="${gy}" width="${gw}" height="${gh}" rx="8" fill="none" stroke="${c.swatch}" stroke-opacity="0.35" stroke-width="1"/>`);
+            chunks.push(`<line x1="${gx + qw}" y1="${gy}" x2="${gx + qw}" y2="${gy + gh}" stroke="${c.swatch}" stroke-opacity="0.5" stroke-width="1.5"/>`);
+            chunks.push(`<line x1="${gx}" y1="${gy + qh}" x2="${gx + gw}" y2="${gy + qh}" stroke="${c.swatch}" stroke-opacity="0.5" stroke-width="1.5"/>`);
+            const quads = Array.isArray(el.quadrants) ? el.quadrants : [];
+            const items = Array.isArray(el.items) ? el.items : [];
+            quads.slice(0, 4).forEach((q, idx) => {
+                const col = idx % 2;
+                const row = Math.floor(idx / 2);
+                const qx = gx + col * qw + 10;
+                const qy = gy + row * qh + 20;
+                const qc = getWhiteboardColor(q.color);
+                chunks.push(`<text x="${qx}" y="${qy}" font-family="monospace" font-size="10" font-weight="bold" fill="${qc.swatch}">${escapeXml(String(q.title || '').slice(0, 22))}</text>`);
+                const qItems = items.filter((it) => it.quadrantId === q.id).slice(0, 3);
+                qItems.forEach((it, itemIdx) => {
+                    chunks.push(`<text x="${qx}" y="${qy + 16 + itemIdx * 15}" font-family="sans-serif" font-size="10" fill="${inkHex}">• ${escapeXml(String(it.text || '').slice(0, 28))}</text>`);
+                });
+            });
+            continue;
+        }
+
+        if (el.type === 'timeline') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Frise Chronologique').slice(0, 42))}</text>`);
+            const milestones = Array.isArray(el.milestones) ? el.milestones : [];
+            const axisY = y + Math.round(h * 0.56);
+            chunks.push(`<line x1="${x + 28}" y1="${axisY}" x2="${x + w - 28}" y2="${axisY}" stroke="${c.swatch}" stroke-width="2.5" stroke-opacity="0.5"/>`);
+            const count = Math.max(1, Math.min(8, milestones.length));
+            milestones.slice(0, 8).forEach((m, idx) => {
+                const px = milestones.length === 1
+                    ? x + w / 2
+                    : x + 48 + (idx * (w - 96)) / Math.max(1, count - 1);
+                const mc = getWhiteboardColor(m.color || (m.status === 'done' ? 'emerald' : m.status === 'in_progress' ? 'blue' : 'amber'));
+                chunks.push(`<circle cx="${px}" cy="${axisY}" r="7" fill="${mc.swatch}" stroke="${cardBgHex}" stroke-width="2"/>`);
+                chunks.push(`<text x="${px}" y="${axisY - 16}" text-anchor="middle" font-family="monospace" font-size="10" font-weight="bold" fill="${mc.swatch}">${escapeXml(String(m.date || '').slice(0, 14))}</text>`);
+                chunks.push(`<text x="${px}" y="${axisY + 24}" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="bold" fill="${inkHex}">${escapeXml(String(m.title || '').slice(0, 18))}</text>`);
+            });
+            continue;
+        }
+
         const boxFill = el.type === 'sticky' ? (dark ? '#27272a' : '#fef3c7') : cardBgHex;
         chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${boxFill}" stroke="${c.swatch}" stroke-width="2"/>`);
         const header = el.title || el.text || el.url || '';
@@ -1678,4 +1862,23 @@ export const buildInitialWhiteboardState = (template = 'blank', bgStyle = 'dots'
     } finally {
         tempDoc.destroy();
     }
+};
+
+// --- HELPERS TEMPS RÉEL : POINTEUR LASER ÉPHÉMÈRE & RASSEMBLEMENT CAMÉRA ---
+
+export const pruneLaserPoints = (points = [], nowTs = Date.now(), maxAgeMs = 1500) => {
+    if (!Array.isArray(points) || points.length === 0) return [];
+    const cutoff = Number(nowTs) - Math.max(100, Number(maxAgeMs) || 1500);
+    return points.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number(p.t) >= cutoff);
+};
+
+export const computeGatherViewport = ({ worldX = 0, worldY = 0, zoom = 1, canvasWidth = 1000, canvasHeight = 700 }) => {
+    const safeZoom = Math.max(0.15, Math.min(2.5, Number(zoom) || 1));
+    const safeW = Math.max(200, Number(canvasWidth) || 1000);
+    const safeH = Math.max(200, Number(canvasHeight) || 700);
+    return {
+        zoom: safeZoom,
+        x: safeW / 2 - Number(worldX || 0) * safeZoom,
+        y: safeH / 2 - Number(worldY || 0) * safeZoom,
+    };
 };

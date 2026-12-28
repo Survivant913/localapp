@@ -149,6 +149,18 @@ export default function WhiteboardSplitPanel({
                                         {(item.columns || []).length} colonnes · {(item.cards || []).length} cartes
                                     </div>
                                 )}
+
+                                {item.type === 'matrix' && (
+                                    <div className="text-[11px] font-mono text-zinc-500">
+                                        Matrice 2×2 · {(item.items || []).length} élément(s)
+                                    </div>
+                                )}
+
+                                {item.type === 'timeline' && (
+                                    <div className="text-[11px] font-mono text-zinc-500">
+                                        Frise · {(item.milestones || []).length} jalon(s)
+                                    </div>
+                                )}
                             </div>
                         );
                     })
