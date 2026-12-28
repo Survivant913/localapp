@@ -5,7 +5,7 @@ import {
   Plus, FileText, Users, ArrowLeft, Trash2,
   Activity, DollarSign, Share2, X,
   Maximize, Minimize, Swords, Printer, Loader2, LogOut,
-  LayoutList, MessageSquare, LayoutDashboard, LayoutGrid, ArrowRight, Folder
+  LayoutList, MessageSquare, LayoutDashboard, LayoutGrid, ArrowRight
 } from 'lucide-react';
 import { isWorkspaceFolderRecord, parseWorkspaceRecord } from './utils/workspaceTree';
 import WorkspaceEditor from './components/WorkspaceEditor';
@@ -19,14 +19,14 @@ import WorkspaceChat from './components/WorkspaceChat';
 
 // --- MODULES ---
 const MODULES = [
-    { id: 'editor', label: 'Carnet', menuTitle: 'Carnet & Dossiers', desc: 'Dossiers, sous-dossiers et documents structurés', icon: FileText },
-    { id: 'business', label: 'Stratégie', menuTitle: 'Stratégie', desc: 'Business Model Canvas et analyse SWOT', icon: Users },
-    { id: 'mindmap', label: 'Mindmap', menuTitle: 'Mindmap', desc: 'Arborescence d’idées et structure visuelle', icon: Activity },
-    { id: 'finance', label: 'Finance', menuTitle: 'Finance', desc: 'Scénarios financiers et rentabilité', icon: DollarSign },
-    { id: 'competitors', label: 'Concurrence', menuTitle: 'Concurrence', desc: 'Radar comparatif, forces et faiblesses', icon: Swords },
-    { id: 'kanban', label: 'Tâches', menuTitle: 'Tâches', desc: 'Tableau Kanban et suivi d’équipe', icon: LayoutList },
-    { id: 'analytics', label: 'Analyses', menuTitle: 'Analyses', desc: 'Graphiques, métriques et objectifs', icon: LayoutDashboard },
-    { id: 'chat', label: 'Discussion', menuTitle: 'Discussion', desc: 'Messagerie dédiée à cet espace', icon: MessageSquare },
+    { id: 'editor', label: 'Carnet', menuTitle: 'Carnet & Dossiers', icon: FileText },
+    { id: 'business', label: 'Stratégie', menuTitle: 'Stratégie', icon: Users },
+    { id: 'mindmap', label: 'Mindmap', menuTitle: 'Mindmap', icon: Activity },
+    { id: 'finance', label: 'Finance', menuTitle: 'Finance', icon: DollarSign },
+    { id: 'competitors', label: 'Concurrence', menuTitle: 'Concurrence', icon: Swords },
+    { id: 'kanban', label: 'Tâches', menuTitle: 'Tâches', icon: LayoutList },
+    { id: 'analytics', label: 'Analyses', menuTitle: 'Analyses', icon: LayoutDashboard },
+    { id: 'chat', label: 'Discussion', menuTitle: 'Discussion', icon: MessageSquare },
 ];
 
 // ==========================================
@@ -253,14 +253,14 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
             const msgCount = chatRes.status === 'fulfilled' ? (chatRes.value.count || 0) : 0;
 
             setHubStats({
-                editor: `${foldersCount} dossier${foldersCount > 1 ? 's' : ''} · ${docsCount} doc${docsCount > 1 ? 's' : ''}`,
-                business: stratCount > 0 ? `${stratCount} section${stratCount > 1 ? 's' : ''} active${stratCount > 1 ? 's' : ''}` : 'Canvas & SWOT',
-                mindmap: mindNodes > 0 ? `${mindNodes} nœud${mindNodes > 1 ? 's' : ''}` : 'Carte mentale',
-                finance: '3 scénarios',
-                competitors: compCount > 0 ? `${compCount} concurrent${compCount > 1 ? 's' : ''}` : 'Analyse marché',
-                kanban: kanbanCount > 0 ? `${kanbanCount} tâche${kanbanCount > 1 ? 's' : ''}` : 'Tableau Kanban',
-                analytics: chartsCount > 0 ? `${chartsCount} graphique${chartsCount > 1 ? 's' : ''}` : 'Suivi KPI',
-                chat: msgCount > 0 ? `${msgCount} message${msgCount > 1 ? 's' : ''}` : 'Échanges équipe',
+                editor: (foldersCount > 0 || docsCount > 0) ? `${foldersCount} dossier${foldersCount > 1 ? 's' : ''} · ${docsCount} doc${docsCount > 1 ? 's' : ''}` : null,
+                business: stratCount > 0 ? `${stratCount} section${stratCount > 1 ? 's' : ''}` : null,
+                mindmap: mindNodes > 0 ? `${mindNodes} nœud${mindNodes > 1 ? 's' : ''}` : null,
+                finance: null,
+                competitors: compCount > 0 ? `${compCount} concurrent${compCount > 1 ? 's' : ''}` : null,
+                kanban: kanbanCount > 0 ? `${kanbanCount} tâche${kanbanCount > 1 ? 's' : ''}` : null,
+                analytics: chartsCount > 0 ? `${chartsCount} graphique${chartsCount > 1 ? 's' : ''}` : null,
+                chat: msgCount > 0 ? `${msgCount} message${msgCount > 1 ? 's' : ''}` : null,
             });
         });
 
@@ -678,8 +678,6 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
         );
     }
 
-    const activeModuleObj = MODULES.find(m => m.id === activeModuleId) || null;
-
     return (
         <div className="h-full flex flex-col bg-zinc-50 dark:bg-[#09090b]">
             <header className="h-12 bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between px-4 shrink-0 z-20">
@@ -693,16 +691,6 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                         <span className="truncate">{activeVenture.title}</span>
                         {activeVenture.isShared && <span className="bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-[10px] px-2 py-0.5 rounded font-mono uppercase shrink-0">Partagé</span>}
                     </h2>
-                    {activeModuleObj && (
-                        <button
-                            type="button"
-                            onClick={() => setActiveModuleId('menu')}
-                            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 shrink-0"
-                            title="Revenir au menu des modules"
-                        >
-                            <LayoutGrid size={12} /> Menu <span className="opacity-40">/</span> <span className="font-bold text-zinc-900 dark:text-white">{activeModuleObj.label}</span>
-                        </button>
-                    )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                     {!activeVenture.isShared && (
@@ -731,96 +719,92 @@ export default function Workspace({ data, updateData, workspaceFocus, setWorkspa
                     </button>
                 </div>
             </header>
-            {showShareModal && <ShareModal venture={activeVenture} data={data} updateData={updateData} onClose={() => setShowShareModal(false)} />}
-            <div className="flex-1 flex overflow-hidden">
-                <nav className="w-14 bg-[#09090b] border-r border-zinc-800/80 flex flex-col items-center py-4 gap-2 z-30 shrink-0">
+            {activeModuleId !== 'menu' && (
+                <nav className="bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-4 py-1.5 flex items-center gap-1 overflow-x-auto scrollbar-none shrink-0 z-20">
                     <button
+                        type="button"
                         onClick={() => setActiveModuleId('menu')}
-                        className={`p-2.5 rounded-xl transition-all ${activeModuleId === 'menu' ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-white transition-colors shrink-0"
                         title="Menu du Workspace"
                     >
-                        <LayoutGrid size={18}/>
+                        <LayoutGrid size={14} />
+                        <span>Menu</span>
                     </button>
-                    <div className="w-6 h-px bg-zinc-800 my-1" />
-                    {MODULES.map(module => (
-                        <button key={module.id} onClick={() => setActiveModuleId(module.id)} className={`p-2.5 rounded-xl transition-all ${activeModuleId === module.id ? 'bg-white text-[#09090b]' : 'text-zinc-500 hover:text-white hover:bg-zinc-900'}`} title={module.label}>
-                            <module.icon size={18}/>
-                        </button>
-                    ))}
+                    <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-800 mx-1 shrink-0" />
+                    {MODULES.map((module) => {
+                        const isActive = activeModuleId === module.id;
+                        return (
+                            <button
+                                key={module.id}
+                                type="button"
+                                onClick={() => setActiveModuleId(module.id)}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0 ${
+                                    isActive
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] shadow-sm'
+                                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900'
+                                }`}
+                            >
+                                <module.icon size={14} />
+                                <span>{module.label}</span>
+                            </button>
+                        );
+                    })}
                 </nav>
-                <main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">
-                    {activeModuleId === 'menu' && (
-                        <div className="h-full overflow-y-auto custom-scrollbar p-6 md:p-10 bg-zinc-50/60 dark:bg-[#09090b]">
-                            <div className="max-w-5xl mx-auto space-y-6">
-                                <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
-                                    <div>
-                                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-400">
-                                            Espace de travail
-                                        </span>
-                                        <h1 className="text-2xl sm:text-3xl font-black text-zinc-900 dark:text-white tracking-tight mt-0.5">
-                                            {activeVenture.title}
-                                        </h1>
-                                        <p className="text-xs text-zinc-500 mt-1">
-                                            Choisissez l’outil dans lequel vous souhaitez travailler.
-                                        </p>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveModuleId('editor')}
-                                        className="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90 flex items-center gap-2"
-                                    >
-                                        <Folder size={14} /> Ouvrir le Carnet
-                                    </button>
-                                </div>
+            )}
+            {showShareModal && <ShareModal venture={activeVenture} data={data} updateData={updateData} onClose={() => setShowShareModal(false)} />}
+            <main className="flex-1 overflow-hidden relative bg-white dark:bg-[#09090b]">
+                {activeModuleId === 'menu' && (
+                    <div className="h-full overflow-y-auto custom-scrollbar p-6 md:p-10 bg-zinc-50/60 dark:bg-[#09090b]">
+                        <div className="max-w-5xl mx-auto space-y-6">
+                            <div className="border-b border-zinc-200 dark:border-zinc-800 pb-4">
+                                <h1 className="text-2xl sm:text-3xl font-black text-zinc-900 dark:text-white tracking-tight">
+                                    {activeVenture.title}
+                                </h1>
+                            </div>
 
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                                    {MODULES.map((m) => {
-                                        const IconComp = m.icon;
-                                        const stat = hubStats?.[m.id];
-                                        return (
-                                            <button
-                                                key={m.id}
-                                                type="button"
-                                                onClick={() => setActiveModuleId(m.id)}
-                                                className="group text-left p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] hover:border-zinc-400 dark:hover:border-zinc-600 transition-all flex flex-col justify-between gap-4 shadow-sm hover:shadow-md"
-                                            >
-                                                <div className="space-y-3">
-                                                    <div className="flex items-center justify-between gap-2">
-                                                        <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-[#09090b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-100 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b] transition-colors">
-                                                            <IconComp size={18} />
-                                                        </div>
-                                                        <ArrowRight size={15} className="text-zinc-300 dark:text-zinc-700 group-hover:text-zinc-900 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
-                                                    </div>
-                                                    <div>
-                                                        <h3 className="text-sm font-bold text-zinc-900 dark:text-white">
-                                                            {m.menuTitle || m.label}
-                                                        </h3>
-                                                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
-                                                            {m.desc}
-                                                        </p>
-                                                    </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                                {MODULES.map((m) => {
+                                    const IconComp = m.icon;
+                                    const stat = hubStats?.[m.id];
+                                    return (
+                                        <button
+                                            key={m.id}
+                                            type="button"
+                                            onClick={() => setActiveModuleId(m.id)}
+                                            className="group text-left p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] hover:border-zinc-400 dark:hover:border-zinc-600 transition-all flex flex-col justify-between gap-5 shadow-sm hover:shadow-md"
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-[#09090b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-100 group-hover:bg-zinc-900 group-hover:text-white dark:group-hover:bg-white dark:group-hover:text-[#09090b] transition-colors">
+                                                    <IconComp size={18} />
                                                 </div>
-                                                <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-[10px] font-mono text-zinc-400 flex items-center justify-between">
-                                                    <span>{stat || 'Ouvrir'}</span>
-                                                    <span className="uppercase tracking-wider text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-white font-bold">Accéder</span>
-                                                </div>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
+                                                <ArrowRight size={15} className="text-zinc-300 dark:text-zinc-700 group-hover:text-zinc-900 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all" />
+                                            </div>
+                                            <div className="flex items-end justify-between gap-2">
+                                                <h3 className="text-base font-bold text-zinc-900 dark:text-white">
+                                                    {m.menuTitle || m.label}
+                                                </h3>
+                                                {stat && (
+                                                    <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                                                        {stat}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </button>
+                                    );
+                                })}
                             </div>
                         </div>
-                    )}
-                    {activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}
-                    {activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}
-                    {activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}
-                    {activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}
-                    {activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}
-                    {activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}
-                    {activeModuleId === 'analytics' && <WorkspaceAnalytics venture={activeVenture} currentUserEmail={currentUserEmail} />}
-                    {activeModuleId === 'chat' && <WorkspaceChat venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}
-                </main>
-            </div>
+                    </div>
+                )}
+                {activeModuleId === 'editor' && <WorkspaceEditor venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                {activeModuleId === 'business' && <WorkspaceStrategy venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                {activeModuleId === 'mindmap' && <WorkspaceMindmap venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                {activeModuleId === 'finance' && <WorkspaceFinance venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                {activeModuleId === 'competitors' && <WorkspaceCompetitors venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                {activeModuleId === 'kanban' && <WorkspaceKanban venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}
+                {activeModuleId === 'analytics' && <WorkspaceAnalytics venture={activeVenture} currentUserEmail={currentUserEmail} />}
+                {activeModuleId === 'chat' && <WorkspaceChat venture={activeVenture} currentUserEmail={currentUserEmail} ventureShares={data?.venture_shares || []} />}
+            </main>
         </div>
     );
 }
