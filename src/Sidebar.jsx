@@ -110,27 +110,29 @@ export default function Sidebar({ currentView, setView, isMobileOpen, toggleMobi
                 </button>
             )}
 
-            <button
-              onClick={() => { setView('home'); if (isMobileOpen) toggleMobile(); }}
-              className={`
-                w-full flex items-center gap-3 py-2.5 rounded-lg text-sm transition-all duration-150 group relative mb-2
-                ${isCollapsed ? 'justify-center px-0' : 'px-3'}
-                ${currentView === 'home'
-                  ? 'bg-white text-[#09090b] font-semibold'
-                  : 'text-zinc-400 font-medium hover:bg-zinc-900/80 hover:text-zinc-100'
-                }
-              `}
-              title="Menu principal"
-            >
-              <Home size={18} className={`shrink-0 transition-colors ${currentView === 'home' ? 'text-[#09090b]' : 'text-zinc-500 group-hover:text-zinc-200'}`} />
-              {!isCollapsed && <span className="truncate">Menu principal</span>}
-              {isCollapsed && (
-                <div className="absolute left-16 ml-2 bg-[#111113] text-white text-xs px-3 py-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 z-50 whitespace-nowrap border border-zinc-800 shadow-xl font-medium tracking-wide">
-                  Menu principal
-                  <div className="absolute top-1/2 -left-1 -mt-1 w-2 h-2 bg-[#111113] border-l border-b border-zinc-800 transform rotate-45"></div>
-                </div>
-              )}
-            </button>
+            {settings?.showHome !== false && (
+              <button
+                onClick={() => { setView('home'); if (isMobileOpen) toggleMobile(); }}
+                className={`
+                  w-full flex items-center gap-3 py-2.5 rounded-lg text-sm transition-all duration-150 group relative mb-2
+                  ${isCollapsed ? 'justify-center px-0' : 'px-3'}
+                  ${currentView === 'home'
+                    ? 'bg-white text-[#09090b] font-semibold'
+                    : 'text-zinc-400 font-medium hover:bg-zinc-900/80 hover:text-zinc-100'
+                  }
+                `}
+                title="Menu principal"
+              >
+                <Home size={18} className={`shrink-0 transition-colors ${currentView === 'home' ? 'text-[#09090b]' : 'text-zinc-500 group-hover:text-zinc-200'}`} />
+                {!isCollapsed && <span className="truncate">Menu principal</span>}
+                {isCollapsed && (
+                  <div className="absolute left-16 ml-2 bg-[#111113] text-white text-xs px-3 py-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 z-50 whitespace-nowrap border border-zinc-800 shadow-xl font-medium tracking-wide">
+                    Menu principal
+                    <div className="absolute top-1/2 -left-1 -mt-1 w-2 h-2 bg-[#111113] border-l border-b border-zinc-800 transform rotate-45"></div>
+                  </div>
+                )}
+              </button>
+            )}
 
           {menuItems.map(item => {
             const Icon = item.icon;

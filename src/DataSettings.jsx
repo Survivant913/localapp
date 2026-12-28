@@ -43,6 +43,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     const [showHabits, setShowHabits] = useState(data.settings?.showHabits ?? false);
     
     const [showDashboard, setShowDashboard] = useState(data.settings?.showDashboard ?? true);
+    const [showHome, setShowHome] = useState(data.settings?.showHome ?? true);
     const [showWorkspace, setShowWorkspace] = useState(data.settings?.showWorkspace ?? true);
     const [showWhiteboard, setShowWhiteboard] = useState(data.settings?.showWhiteboard ?? true);
     const [showChat, setShowChat] = useState(data.settings?.showChat ?? true);
@@ -99,6 +100,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             setShowHabits(data.settings.showHabits ?? false);
             
             setShowDashboard(data.settings.showDashboard ?? true);
+            setShowHome(data.settings.showHome ?? true);
             setShowWorkspace(data.settings.showWorkspace ?? true);
             setShowWhiteboard(data.settings.showWhiteboard ?? true);
             setShowChat(data.settings.showChat ?? true);
@@ -188,6 +190,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             showProjects,
             showHabits,
             showDashboard,
+            showHome,
             showWorkspace,
             showWhiteboard,
             showChat,
@@ -427,6 +430,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             {[
+                                { label: 'Menu principal', desc: 'Bouton d’accueil', state: showHome, setter: setShowHome },
                                 { label: 'Tableau de bord', desc: 'Vue principale', state: showDashboard, setter: setShowDashboard },
                                 { label: 'Workspace', desc: 'Espaces de travail', state: showWorkspace, setter: setShowWorkspace },
                                 { label: 'Atelier', desc: 'Toile infinie collaborative', state: showWhiteboard, setter: setShowWhiteboard },
