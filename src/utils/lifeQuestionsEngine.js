@@ -118,6 +118,7 @@ const describeHorizon = (estBase) => {
 };
 
 export const QUESTION_CATEGORIES = [
+    { id: 'favorites', label: 'Favoris' },
     { id: 'all', label: 'Toutes' },
     { id: 'agenda', label: 'Agenda & Dispos' },
     { id: 'finance', label: 'Finances & Planificateur' },

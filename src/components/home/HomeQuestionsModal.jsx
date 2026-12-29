@@ -5,6 +5,7 @@ import {
     Clock,
     HelpCircle,
     Search,
+    Star,
     X,
 } from 'lucide-react';
 import { QUESTION_CATEGORIES } from '../../utils/lifeQuestionsEngine';
@@ -31,10 +32,16 @@ const metricBoxCls = (tone) => {
     return 'border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/85 dark:bg-white/[0.03] text-zinc-900 dark:text-white';
 };
 
-export default function HomeQuestionsModal({ questions = [], onNavigate, onClose }) {
-    const [activeCategory, setActiveCategory] = useState('all');
+export default function HomeQuestionsModal({
+    questions = [],
+    favoriteIds = [],
+    onToggleFavorite,
+    onNavigate,
+    onClose,
+}) {
+    const [activeCategory, setActiveCategory] = useState('favorites');
     const [filterText, setFilterText] = useState('');
-    const [selectedId, setSelectedId] = useState(() => questions[0]?.id || null);
+    const [selectedId, setSelectedId] = useState(null);
 
     useEffect(() => {
         const onKey = (e) => {
@@ -44,10 +51,24 @@ export default function HomeQuestionsModal({ questions = [], onNavigate, onClose
         return () => window.removeEventListener('keydown', onKey);
     }, [onClose]);
 
+    const favoriteSet = useMemo(
+        () => new Set((favoriteIds || []).map(String)),
+        [favoriteIds]
+    );
+
+    const favoriteCount = useMemo(
+        () => (questions || []).filter((q) => favoriteSet.has(String(q.id))).length,
+        [questions, favoriteSet]
+    );
+
     const filteredQuestions = useMemo(() => {
         const q = filterText.trim().toLowerCase();
         return (questions || []).filter((item) => {
-            if (activeCategory !== 'all' && item.category !== activeCategory) return false;
+            if (activeCategory === 'favorites') {
+                if (!favoriteSet.has(String(item.id))) return false;
+            } else if (activeCategory !== 'all' && item.category !== activeCategory) {
+                return false;
+            }
             if (!q) return true;
             return (
                 item.question.toLowerCase().includes(q) ||
@@ -56,14 +77,12 @@ export default function HomeQuestionsModal({ questions = [], onNavigate, onClose
                 item.categoryLabel.toLowerCase().includes(q)
             );
         });
-    }, [questions, activeCategory, filterText]);
+    }, [questions, activeCategory, filterText, favoriteSet]);
 
+    // Ne sélectionne rien automatiquement : reste vide tant que l'utilisateur n'a pas cliqué une question
     const activeItem = useMemo(() => {
-        return (
-            filteredQuestions.find((q) => q.id === selectedId) ||
-            filteredQuestions[0] ||
-            null
-        );
+        if (!selectedId) return null;
+        return filteredQuestions.find((q) => String(q.id) === String(selectedId)) || null;
     }, [filteredQuestions, selectedId]);
 
     const renderVisual = (visual) => {
@@ -208,20 +227,37 @@ export default function HomeQuestionsModal({ questions = [], onNavigate, onClose
 
                 {/* Filtres catégories */}
                 <div className="px-5 sm:px-7 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center gap-1.5 overflow-x-auto custom-scrollbar">
-                    {QUESTION_CATEGORIES.map((cat) => (
-                        <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => setActiveCategory(cat.id)}
-                            className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
-                                activeCategory === cat.id
-                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
-                                    : 'bg-zinc-100/80 dark:bg-white/[0.04] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
-                            }`}
-                        >
-                            {cat.label}
-                        </button>
-                    ))}
+                    {QUESTION_CATEGORIES.map((cat) => {
+                        const active = activeCategory === cat.id;
+                        const isFavTab = cat.id === 'favorites';
+                        return (
+                            <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => {
+                                    setActiveCategory(cat.id);
+                                    setSelectedId(null);
+                                }}
+                                className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
+                                    active
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                        : 'bg-zinc-100/80 dark:bg-white/[0.04] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                                }`}
+                            >
+                                {isFavTab && (
+                                    <Star size={12} className={active ? 'fill-amber-400 text-amber-400' : 'text-amber-500'} />
+                                )}
+                                <span>{cat.label}</span>
+                                {isFavTab && favoriteCount > 0 && (
+                                    <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                                        active ? 'bg-white/20 dark:bg-zinc-900/15' : 'bg-zinc-200/80 dark:bg-white/10'
+                                    }`}>
+                                        {favoriteCount}
+                                    </span>
+                                )}
+                            </button>
+                        );
+                    })}
                 </div>
 
                 {/* Corps 2 colonnes : Questions / Réponse Visuelle */}
@@ -229,89 +265,157 @@ export default function HomeQuestionsModal({ questions = [], onNavigate, onClose
                     {/* Colonne Gauche : Liste des questions */}
                     <div className="md:col-span-4 lg:col-span-4 border-b md:border-b-0 md:border-r border-zinc-200/80 dark:border-white/[0.08] overflow-y-auto custom-scrollbar p-3 sm:p-4 space-y-1.5 max-h-[34vh] md:max-h-none">
                         {filteredQuestions.length === 0 ? (
-                            <p className="text-xs text-zinc-500 text-center py-8">Aucune question correspondante.</p>
+                            <div className="py-10 px-4 text-center space-y-3">
+                                <p className="text-xs text-zinc-500">
+                                    {activeCategory === 'favorites' && filterText.trim() === ''
+                                        ? 'Aucune question en favori pour le moment.'
+                                        : 'Aucune question correspondante.'}
+                                </p>
+                                {activeCategory === 'favorites' && filterText.trim() === '' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setActiveCategory('all');
+                                            setSelectedId(null);
+                                        }}
+                                        className="px-3.5 py-1.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-bold hover:opacity-90 transition-opacity"
+                                    >
+                                        Parcourir toutes les questions
+                                    </button>
+                                )}
+                            </div>
                         ) : (
                             filteredQuestions.map((item) => {
                                 const selected = activeItem?.id === item.id;
+                                const isFav = favoriteSet.has(String(item.id));
                                 return (
-                                    <button
+                                    <div
                                         key={item.id}
-                                        type="button"
-                                        onClick={() => setSelectedId(item.id)}
-                                        className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2.5 ${
+                                        className={`rounded-xl border transition-all flex items-stretch overflow-hidden ${
                                             selected
                                                 ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-zinc-900 dark:border-white shadow-sm'
                                                 : 'bg-zinc-50/70 dark:bg-white/[0.02] border-zinc-200/70 dark:border-white/[0.06] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-white/25'
                                         }`}
                                     >
-                                        <div className="min-w-0">
-                                            <span className={`block text-[9px] font-mono uppercase tracking-wider mb-0.5 ${
-                                                selected ? 'opacity-70' : 'text-zinc-400'
-                                            }`}>
-                                                {item.categoryLabel}
-                                            </span>
-                                            <span className="block text-xs sm:text-[13px] font-semibold leading-snug">
-                                                {item.question}
-                                            </span>
-                                        </div>
-                                        <ChevronRight size={14} className="shrink-0 opacity-60" />
-                                    </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setSelectedId(item.id)}
+                                            className="flex-1 min-w-0 text-left px-3.5 py-2.5 flex items-center justify-between gap-2"
+                                        >
+                                            <div className="min-w-0">
+                                                <span className={`block text-[9px] font-mono uppercase tracking-wider mb-0.5 ${
+                                                    selected ? 'opacity-70' : 'text-zinc-400'
+                                                }`}>
+                                                    {item.categoryLabel}
+                                                </span>
+                                                <span className="block text-xs sm:text-[13px] font-semibold leading-snug">
+                                                    {item.question}
+                                                </span>
+                                            </div>
+                                            <ChevronRight size={14} className="shrink-0 opacity-60" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => onToggleFavorite?.(item.id)}
+                                            title={isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                                            aria-label={isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                                            className={`px-2.5 flex items-center justify-center border-l transition-colors shrink-0 ${
+                                                selected
+                                                    ? 'border-white/15 dark:border-zinc-900/15 hover:bg-white/10 dark:hover:bg-black/5'
+                                                    : 'border-zinc-200/60 dark:border-white/[0.05] hover:bg-zinc-200/50 dark:hover:bg-white/[0.05]'
+                                            }`}
+                                        >
+                                            <Star
+                                                size={14}
+                                                className={
+                                                    isFav
+                                                        ? 'fill-amber-400 text-amber-400'
+                                                        : selected
+                                                            ? 'opacity-50 hover:opacity-100'
+                                                            : 'text-zinc-400 hover:text-amber-500'
+                                                }
+                                            />
+                                        </button>
+                                    </div>
                                 );
                             })
                         )}
                     </div>
 
-                    {/* Colonne Droite : Phrase intelligente + Visuel + Détails */}
+                    {/* Colonne Droite : Vide tant qu'aucune question n'est sélectionnée */}
                     <div className="md:col-span-8 lg:col-span-8 overflow-y-auto custom-scrollbar p-5 sm:p-7 flex flex-col justify-between gap-6">
                         {activeItem ? (
-                            <div className="space-y-5">
-                                <div className="space-y-1.5">
-                                    <span className="inline-block px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-white/[0.07] text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-300">
-                                        {activeItem.categoryLabel}
-                                    </span>
-                                    <h4 className="text-xl sm:text-2xl font-black tracking-tight text-zinc-900 dark:text-white">
-                                        {activeItem.question}
-                                    </h4>
+                            <>
+                                <div className="space-y-5">
+                                    <div className="flex items-start justify-between gap-3">
+                                        <div className="space-y-1.5 min-w-0">
+                                            <span className="inline-block px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-white/[0.07] text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-300">
+                                                {activeItem.categoryLabel}
+                                            </span>
+                                            <h4 className="text-xl sm:text-2xl font-black tracking-tight text-zinc-900 dark:text-white">
+                                                {activeItem.question}
+                                            </h4>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => onToggleFavorite?.(activeItem.id)}
+                                            title={favoriteSet.has(String(activeItem.id)) ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                                            className="p-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.09] hover:border-amber-400/60 transition-colors shrink-0"
+                                        >
+                                            <Star
+                                                size={16}
+                                                className={
+                                                    favoriteSet.has(String(activeItem.id))
+                                                        ? 'fill-amber-400 text-amber-400'
+                                                        : 'text-zinc-400 hover:text-amber-500'
+                                                }
+                                            />
+                                        </button>
+                                    </div>
+
+                                    {/* Phrase intelligente façon Bilan */}
+                                    <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-zinc-100/90 to-zinc-50/70 dark:from-white/[0.06] dark:to-white/[0.02] border border-zinc-200/80 dark:border-white/[0.09]">
+                                        <p className="text-[14px] sm:text-base font-medium leading-relaxed text-zinc-900 dark:text-zinc-100">
+                                            {activeItem.summaryText || activeItem.headline}
+                                        </p>
+                                    </div>
+
+                                    {/* Visuel direct structuré */}
+                                    {renderVisual(activeItem.visual)}
+
+                                    {/* Précisions complémentaires */}
+                                    {activeItem.details?.length > 0 && (
+                                        <div className="p-4 rounded-2xl bg-zinc-50/80 dark:bg-white/[0.025] border border-zinc-200/75 dark:border-white/[0.07] space-y-2">
+                                            {activeItem.details.map((line, i) => (
+                                                <p key={i} className="text-xs sm:text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
+                                                    {line}
+                                                </p>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
 
-                                {/* Phrase intelligente façon Bilan */}
-                                <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-zinc-100/90 to-zinc-50/70 dark:from-white/[0.06] dark:to-white/[0.02] border border-zinc-200/80 dark:border-white/[0.09]">
-                                    <p className="text-[14px] sm:text-base font-medium leading-relaxed text-zinc-900 dark:text-zinc-100">
-                                        {activeItem.summaryText || activeItem.headline}
-                                    </p>
-                                </div>
-
-                                {/* Visuel direct structuré */}
-                                {renderVisual(activeItem.visual)}
-
-                                {/* Précisions complémentaires */}
-                                {activeItem.details?.length > 0 && (
-                                    <div className="p-4 rounded-2xl bg-zinc-50/80 dark:bg-white/[0.025] border border-zinc-200/75 dark:border-white/[0.07] space-y-2">
-                                        {activeItem.details.map((line, i) => (
-                                            <p key={i} className="text-xs sm:text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
-                                                {line}
-                                            </p>
-                                        ))}
+                                {activeItem.view && (
+                                    <div className="flex items-center justify-end pt-3 border-t border-zinc-200/70 dark:border-white/[0.08]">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                onClose?.();
+                                                onNavigate?.(activeItem.view);
+                                            }}
+                                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-bold shadow-sm hover:opacity-90 transition-opacity"
+                                        >
+                                            <span>{activeItem.actionLabel || 'Ouvrir'}</span>
+                                            <ArrowUpRight size={14} />
+                                        </button>
                                     </div>
                                 )}
-                            </div>
+                            </>
                         ) : (
-                            <p className="text-sm text-zinc-500 my-auto text-center">Aucune question correspondante.</p>
-                        )}
-
-                        {activeItem && activeItem.view && (
-                            <div className="flex items-center justify-end pt-3 border-t border-zinc-200/70 dark:border-white/[0.08]">
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        onClose?.();
-                                        onNavigate?.(activeItem.view);
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-bold shadow-sm hover:opacity-90 transition-opacity"
-                                >
-                                    <span>{activeItem.actionLabel || 'Ouvrir'}</span>
-                                    <ArrowUpRight size={14} />
-                                </button>
+                            <div className="flex-1 flex items-center justify-center">
+                                <span className="text-xs text-zinc-400/70 select-none">
+                                    Sélectionnez une question
+                                </span>
                             </div>
                         )}
                     </div>

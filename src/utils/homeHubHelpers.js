@@ -69,6 +69,9 @@ export function normalizeHomeSettings(rawSettings = {}) {
     const secretaryEnabled = src.home_secretary_enabled !== false;
     const autoSummaryEnabled = src.home_auto_summary_enabled !== false;
     const questionsEnabled = src.home_questions_enabled !== false;
+    const favoriteQuestionIds = Array.isArray(src.home_question_favorites)
+        ? [...new Set(src.home_question_favorites.map(String).filter(Boolean))]
+        : [];
 
     return {
         homeTheme: {
@@ -86,6 +89,7 @@ export function normalizeHomeSettings(rawSettings = {}) {
         secretaryEnabled,
         autoSummaryEnabled,
         questionsEnabled,
+        favoriteQuestionIds,
     };
 }
 
@@ -101,6 +105,7 @@ export function mergeHomeSettings(baseSettings = {}, patch = {}) {
         ...(patch.secretaryEnabled !== undefined ? { home_secretary_enabled: Boolean(patch.secretaryEnabled) } : {}),
         ...(patch.autoSummaryEnabled !== undefined ? { home_auto_summary_enabled: Boolean(patch.autoSummaryEnabled) } : {}),
         ...(patch.questionsEnabled !== undefined ? { home_questions_enabled: Boolean(patch.questionsEnabled) } : {}),
+        ...(patch.favoriteQuestionIds !== undefined ? { home_question_favorites: patch.favoriteQuestionIds } : {}),
     };
     const norm = normalizeHomeSettings(nextRaw);
     return {
@@ -113,6 +118,7 @@ export function mergeHomeSettings(baseSettings = {}, patch = {}) {
         home_secretary_enabled: norm.secretaryEnabled,
         home_auto_summary_enabled: norm.autoSummaryEnabled,
         home_questions_enabled: norm.questionsEnabled,
+        home_question_favorites: norm.favoriteQuestionIds,
     };
 }
 

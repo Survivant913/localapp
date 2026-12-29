@@ -218,6 +218,15 @@ export default function HomeHub({
         updateData(nextData, dbReq);
     };
 
+    const toggleFavoriteQuestion = (questionId) => {
+        const strId = String(questionId);
+        const cur = homeConfig.favoriteQuestionIds || [];
+        const next = cur.includes(strId)
+            ? cur.filter((id) => id !== strId)
+            : [...cur, strId];
+        handleSaveHomePatch({ favoriteQuestionIds: next });
+    };
+
     const visibleModules = useMemo(
         () => getTaskbarModules(settings, unreadCount),
         [settings, unreadCount]
@@ -1145,6 +1154,8 @@ export default function HomeHub({
             {questionsList && (
                 <HomeQuestionsModal
                     questions={questionsList}
+                    favoriteIds={homeConfig.favoriteQuestionIds}
+                    onToggleFavorite={toggleFavoriteQuestion}
                     onNavigate={(view) => setView(view)}
                     onClose={() => setQuestionsList(null)}
                 />
