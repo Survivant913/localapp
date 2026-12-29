@@ -20,7 +20,7 @@ import {
     normalizeEmail,
 } from './projectHelpers.js';
 import { evaluateCategoryBudgetCeilings } from './telegramBriefing.js';
-import { isTodoCompleted } from './todoAccess.js';
+import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
 
 const formatEuroTxt = (val, isPrivacyMode = false, signed = false) => {
     if (isPrivacyMode) return '•••• €';
@@ -404,7 +404,7 @@ export function generateLifeSecretaryReport({
         (inv) => inv && (!inv.user_id || !myId || String(inv.user_id) === String(myId)) && inv.status !== 'Paid' && inv.status !== 'Draft'
     );
     const overdueInvoices = openInvoices.filter((inv) => {
-        const due = toISODate(inv.dueDate || inv.due_date);
+        const due = parseStrictISODate(inv.dueDate) || parseStrictISODate(inv.due_date);
         return Boolean(due && due < todayISO);
     });
     const pendingInvoicesTotal = openInvoices.reduce((s, inv) => s + (Number(inv.total) || 0), 0);
@@ -438,7 +438,7 @@ export function generateLifeSecretaryReport({
     const highPriorityBacklog = [];
 
     openTodos.forEach((t) => {
-        const dl = toISODate(t.deadline || t.scheduled_date);
+        const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
         if (dl) {
             if (dl < todayISO) overdueTodos.push(t);
             else if (dl === todayISO) todayTodos.push(t);
@@ -467,7 +467,7 @@ export function generateLifeSecretaryReport({
     const nextWeekProjectSteps = [];
 
     accessibleProjects.forEach((pr) => {
-        const dl = toISODate(pr.deadline);
+        const dl = parseStrictISODate(pr.deadline);
         const nextStep = getNextProjectStep(pr);
         const nextStepLabel = nextStep?.displayText || nextStep?.title || nextStep?.text || null;
 
@@ -481,7 +481,7 @@ export function generateLifeSecretaryReport({
         const steps = flattenProjectSteps(pr.objectives || []);
         steps.forEach((st) => {
             if (!st || st.completed || !st.dueDate) return;
-            const sDl = toISODate(st.dueDate);
+            const sDl = parseStrictISODate(st.dueDate);
             if (!sDl) return;
             if (sDl <= soonLimitISO) {
                 urgentProjectSteps.push({ projectId: pr.id, projectTitle: pr.title, stepTitle: st.displayText || st.title, dueISO: sDl });
@@ -623,8 +623,9 @@ export function generateLifeSecretaryReport({
     // Recommandations dynamiques priorisées et précises
     const recommendedActions = [];
     if (overdueTodos.length > 0) {
+        const dl0 = parseStrictISODate(overdueTodos[0].deadline) || parseStrictISODate(overdueTodos[0].scheduled_date);
         recommendedActions.push({
-            label: cleanSentence(`Rattraper « ${overdueTodos[0].text} » (${formatRelativeWhen(toISODate(overdueTodos[0].deadline || overdueTodos[0].scheduled_date), todayISO, 'prevu_f')})${overdueTodos.length > 1 ? ` · +${overdueTodos.length - 1} autre${overdueTodos.length > 2 ? 's' : ''}` : ''}`),
+            label: cleanSentence(`Rattraper « ${overdueTodos[0].text} »${dl0 ? ` (${formatRelativeWhen(dl0, todayISO, 'prevu_f')})` : ''}${overdueTodos.length > 1 ? ` · +${overdueTodos.length - 1} autre${overdueTodos.length > 2 ? 's' : ''}` : ''}`),
             view: 'todo',
             tone: 'rose',
         });
@@ -762,7 +763,7 @@ export function generateLifeSecretaryReport({
         const overdueNamed = formatNamedList(
             overdueTodos,
             (t) => {
-                const dl = toISODate(t.deadline || t.scheduled_date);
+                const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
                 return dl ? `« ${t.text} » (${formatRelativeWhen(dl, todayISO, 'prevu_f')})` : `« ${t.text} »`;
             },
             4
@@ -1066,7 +1067,7 @@ export function generateLifeSecretaryReport({
             label: 'Tâches',
             tone: 'rose',
             text: cleanSentence(`Attention, ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's sont' : ' est'} en retard : ${formatNamedList(overdueTodos, (t) => {
-                const dl = toISODate(t.deadline || t.scheduled_date);
+                const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
                 return dl ? `« ${t.text} » (${formatRelativeWhen(dl, todayISO, 'prevu_f')})` : `« ${t.text} »`;
             }, 3)}.`),
         });
@@ -1230,7 +1231,7 @@ export function generateLifeSecretaryReport({
 
     const projectCardsList = accessibleProjects
         .map((pr) => {
-            const dl = toISODate(pr.deadline);
+            const dl = parseStrictISODate(pr.deadline);
             const nextSt = getNextProjectStep(pr);
             const prog = calculateProjectProgress(pr.objectives || []);
             return {
@@ -1259,7 +1260,7 @@ export function generateLifeSecretaryReport({
         : 'Agenda de demain : entièrement libre côté rendez-vous.';
     const tasksOverdueDetailed = overdueTodos.length > 0
         ? cleanSentence(`Tâches en retard (${overdueTodos.length}) : ${formatNamedList(overdueTodos, (t) => {
-            const dl = toISODate(t.deadline || t.scheduled_date);
+            const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
             return dl ? `« ${t.text} » (${formatRelativeWhen(dl, todayISO, 'prevu_f')})` : `« ${t.text} »`;
         }, 4)}.`)
         : '';

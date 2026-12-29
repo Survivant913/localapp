@@ -1,7 +1,6 @@
-import { isTodoCompleted } from './todoAccess.js';
+import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
 import { computeWeeklySummary, toLocalISO } from './habitEngine.js';
 import { normalizeEmail } from './projectHelpers.js';
-import { toISODate } from './budgetEngine.js';
 
 export const HOME_THEME_PRESETS = [
     { id: 'architectural', label: 'Architectural' },
@@ -246,7 +245,7 @@ export function computeHomeAttentionItems({
             const lid = String(t.listId || t.list_id || 'default');
             if (lid === 'default' && t.user_id && myId && String(t.user_id) !== String(myId)) return;
             if (!allowedListIds.has(lid)) return;
-            const dl = toISODate(t.deadline || t.scheduled_date);
+            const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
             if (!dl) return;
             if (dl < curTodayISO) overdue += 1;
             else if (dl === curTodayISO) dueToday += 1;
@@ -276,7 +275,7 @@ export function computeHomeAttentionItems({
             if (!op || op.status === 'executed' || op.status === 'cancelled') return false;
             const acc = String(op.accountId || op.account_id || '');
             if (visibleAccSet.size > 0 && !visibleAccSet.has(acc)) return false;
-            const d = toISODate(op.date);
+            const d = parseStrictISODate(op.date);
             return Boolean(d && d <= curTodayISO);
         });
         if (dueScheduled.length > 0) {

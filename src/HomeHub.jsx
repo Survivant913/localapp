@@ -41,7 +41,7 @@ import {
     toISODate,
 } from './utils/budgetEngine';
 import { normalizeEmail } from './utils/projectHelpers';
-import { isTodoCompleted } from './utils/todoAccess';
+import { isTodoCompleted, parseStrictISODate } from './utils/todoAccess';
 import { computeWeeklySummary, toLocalISO } from './utils/habitEngine';
 import { emitDeepLink } from './utils/notificationRouting';
 import { filterAccessibleWhiteboards } from './utils/whiteboardEngine';
@@ -327,7 +327,7 @@ export default function HomeHub({
             return allowedListIds.has(lid);
         });
         const overdueTodosCount = openTodos.filter((t) => {
-            const dl = toISODate(t.deadline || t.scheduled_date);
+            const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
             return Boolean(dl && dl < todayISO);
         }).length;
 

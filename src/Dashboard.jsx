@@ -21,7 +21,7 @@ import {
     resolveProjectFundingState,
     toggleProjectStepInObjectives
 } from './utils/projectHelpers';
-import { isTodoCompleted } from './utils/todoAccess';
+import { isTodoCompleted, parseStrictISODate } from './utils/todoAccess';
 import { emitDeepLink } from './utils/notificationRouting';
 import FocusProjectModal from './FocusProjectModal';
 import DashboardCalendar from './DashboardCalendar';
@@ -1144,8 +1144,8 @@ export default function Dashboard({ data, updateData, setView }) {
         .map(t => {
             const lid = String(t.listId || t.list_id || 'default');
             const listMeta = accessibleTodoListMap.get(lid) || { id: 'default', name: 'To-Do', isShared: false };
-            const deadlineISO = t.deadline ? toISODate(t.deadline) : null;
-            const schedISO = t.scheduled_date ? toISODate(t.scheduled_date) : null;
+            const deadlineISO = parseStrictISODate(t.deadline);
+            const schedISO = parseStrictISODate(t.scheduled_date);
             const effectiveDueISO = deadlineISO || schedISO;
             const isOverdue = Boolean(effectiveDueISO && effectiveDueISO < todayEngineISO);
             const isDueToday = Boolean(effectiveDueISO && effectiveDueISO === todayEngineISO);

@@ -20,7 +20,7 @@ import {
     normalizeEmail,
 } from './projectHelpers.js';
 import { evaluateCategoryBudgetCeilings } from './telegramBriefing.js';
-import { isTodoCompleted } from './todoAccess.js';
+import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
 
 const formatEuroTxt = (val, isPrivacyMode = false, signed = false) => {
     if (isPrivacyMode) return '•••• €';
@@ -312,7 +312,7 @@ export function generateLifeQuestionsCatalog({
         (inv) => inv && (!inv.user_id || !myId || String(inv.user_id) === String(myId)) && inv.status !== 'Paid' && inv.status !== 'Draft'
     );
     const overdueInvoices = openInvoices.filter((inv) => {
-        const due = toISODate(inv.dueDate || inv.due_date);
+        const due = parseStrictISODate(inv.dueDate) || parseStrictISODate(inv.due_date);
         return Boolean(due && due < todayISO);
     });
 
@@ -370,7 +370,7 @@ export function generateLifeQuestionsCatalog({
     const next7Todos = [];
     const highBacklog = [];
     openTodos.forEach((t) => {
-        const dl = toISODate(t.deadline || t.scheduled_date);
+        const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
         if (dl) {
             if (dl < todayISO) overdueTodos.push(t);
             else if (dl === todayISO) todayTodos.push(t);
@@ -389,14 +389,14 @@ export function generateLifeQuestionsCatalog({
     (Array.isArray(data?.projects) ? data.projects : [])
         .filter((p) => p && !isProjectFinished(p) && hasProjectAccess({ project: p, currentUserId: myId, currentEmail: myEmail, projectShares }))
         .forEach((pr) => {
-            const dl = toISODate(pr.deadline);
+            const dl = parseStrictISODate(pr.deadline);
             const prog = Number.isFinite(Number(pr.progress)) && (pr.objectives || []).length === 0
                 ? Math.round(Number(pr.progress))
                 : calculateProjectProgress(pr.objectives || []);
             const nextStep = getNextProjectStep(pr);
             flattenProjectSteps(pr.objectives || []).forEach((st) => {
                 if (!st || st.completed || !st.dueDate) return;
-                const d = toISODate(st.dueDate);
+                const d = parseStrictISODate(st.dueDate);
                 if (d && d <= next7EndISO) {
                     urgentStepsList.push({
                         projectTitle: pr.title || 'Projet',
@@ -848,7 +848,7 @@ export function generateLifeQuestionsCatalog({
             visual: {
                 type: 'timeline',
                 items: openInvoices.slice(0, 6).map((inv) => {
-                    const due = toISODate(inv.dueDate || inv.due_date);
+                    const due = parseStrictISODate(inv.dueDate) || parseStrictISODate(inv.due_date);
                     const isLate = Boolean(due && due < todayISO);
                     return {
                         time: due ? formatFrDay(due) : 'Sans échéance',
