@@ -3,9 +3,9 @@ import {
     ArrowUpRight,
     ChevronRight,
     Clock,
+    Heart,
     HelpCircle,
     Search,
-    Star,
     X,
 } from 'lucide-react';
 import { QUESTION_CATEGORIES } from '../../utils/lifeQuestionsEngine';
@@ -244,9 +244,6 @@ export default function HomeQuestionsModal({
                                         : 'bg-zinc-100/80 dark:bg-white/[0.04] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
                                 }`}
                             >
-                                {isFavTab && (
-                                    <Star size={12} className={active ? 'fill-amber-400 text-amber-400' : 'text-amber-500'} />
-                                )}
                                 <span>{cat.label}</span>
                                 {isFavTab && favoriteCount > 0 && (
                                     <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
@@ -325,14 +322,14 @@ export default function HomeQuestionsModal({
                                                     : 'border-zinc-200/60 dark:border-white/[0.05] hover:bg-zinc-200/50 dark:hover:bg-white/[0.05]'
                                             }`}
                                         >
-                                            <Star
-                                                size={14}
+                                            <Heart
+                                                size={13}
                                                 className={
                                                     isFav
-                                                        ? 'fill-amber-400 text-amber-400'
+                                                        ? 'fill-rose-500 text-rose-500'
                                                         : selected
-                                                            ? 'opacity-50 hover:opacity-100'
-                                                            : 'text-zinc-400 hover:text-amber-500'
+                                                            ? 'opacity-45 hover:opacity-100'
+                                                            : 'text-zinc-400/75 hover:text-rose-500'
                                                 }
                                             />
                                         </button>
@@ -360,14 +357,15 @@ export default function HomeQuestionsModal({
                                             type="button"
                                             onClick={() => onToggleFavorite?.(activeItem.id)}
                                             title={favoriteSet.has(String(activeItem.id)) ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                                            className="p-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.09] hover:border-amber-400/60 transition-colors shrink-0"
+                                            aria-label={favoriteSet.has(String(activeItem.id)) ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                                            className="p-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.09] hover:border-rose-400/60 transition-colors shrink-0"
                                         >
-                                            <Star
-                                                size={16}
+                                            <Heart
+                                                size={15}
                                                 className={
                                                     favoriteSet.has(String(activeItem.id))
-                                                        ? 'fill-amber-400 text-amber-400'
-                                                        : 'text-zinc-400 hover:text-amber-500'
+                                                        ? 'fill-rose-500 text-rose-500'
+                                                        : 'text-zinc-400 hover:text-rose-500'
                                                 }
                                             />
                                         </button>
