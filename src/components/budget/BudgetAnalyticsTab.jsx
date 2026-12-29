@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Printer, TrendingUp, TrendingDown, Activity, ShieldCheck, Pin, Tag, ArrowRight
+    Printer, TrendingUp, TrendingDown, Activity, ShieldCheck, Pin, Tag, ArrowRight, RotateCcw, X
 } from 'lucide-react';
 import {
+    DEFAULT_CATEGORY_PALETTE,
     getTodayISO,
     toISODate,
     addDaysISO,
@@ -10,6 +11,7 @@ import {
     extractTags,
     stripTags,
     isTransferTx,
+    resolveCategoryChartColors,
     resolveCategoryLabel,
     getVisibleAccounts,
     calculateTotalBalance,
@@ -19,20 +21,21 @@ import {
     getAllWhatIfFlows,
 } from '../../utils/budgetEngine';
 
-const DONUT_PALETTE = [
-    '#ef4444', '#10b981', '#38bdf8', '#f59e0b', '#a855f7',
-    '#f97316', '#22c55e', '#06b6d4', '#ec4899', '#eab308',
-    '#8b5cf6', '#3b82f6', '#84cc16', '#14b8a6', '#fb923c',
-];
-
-function DonutChart({ dataMap, total, emptyLabel }) {
+function DonutChart({ dataMap, total, emptyLabel, customColors = {}, onChangeCategoryColor }) {
     const canvasRef = useRef(null);
+    const [editingCat, setEditingCat] = useState(null);
+
     const categories = useMemo(
         () => Object.keys(dataMap)
             .map(name => ({ name, amount: dataMap[name] }))
             .filter(c => c.amount > 0)
             .sort((a, b) => b.amount - a.amount),
         [dataMap]
+    );
+
+    const colorMap = useMemo(
+        () => resolveCategoryChartColors(categories.map(c => c.name), customColors),
+        [categories, customColors]
     );
 
     useEffect(() => {
@@ -51,11 +54,12 @@ function DonutChart({ dataMap, total, emptyLabel }) {
         const cx = size / 2;
         const cy = size / 2;
         const radius = 76;
+        const isDark = typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : true;
 
         if (categories.length === 0 || total <= 0) {
             ctx.beginPath();
             ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-            ctx.strokeStyle = '#27272a';
+            ctx.strokeStyle = isDark ? '#27272a' : '#e4e4e7';
             ctx.lineWidth = 20;
             ctx.stroke();
 
@@ -68,60 +72,132 @@ function DonutChart({ dataMap, total, emptyLabel }) {
         }
 
         let currentAngle = -Math.PI / 2;
-        categories.forEach((cat, i) => {
+        categories.forEach((cat) => {
             const slice = (cat.amount / total) * Math.PI * 2;
             ctx.beginPath();
             ctx.arc(cx, cy, radius, currentAngle, currentAngle + slice);
-            ctx.strokeStyle = DONUT_PALETTE[i % DONUT_PALETTE.length];
+            ctx.strokeStyle = colorMap[cat.name] || '#71717a';
             ctx.lineWidth = 22;
             ctx.stroke();
             currentAngle += slice;
         });
 
-        ctx.fillStyle = '#fafafa';
+        ctx.fillStyle = isDark ? '#fafafa' : '#18181b';
         ctx.font = 'bold 12px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(formatEuro(total), cx, cy);
-    }, [categories, total, emptyLabel]);
+    }, [categories, colorMap, total, emptyLabel]);
+
+    const activeHex = editingCat ? (colorMap[editingCat] || '#3b82f6') : '#3b82f6';
+    const hasCustomActive = Boolean(editingCat && customColors?.[editingCat]);
 
     return (
-        <div className="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-4 items-center">
-            <div className="mx-auto">
-                <canvas ref={canvasRef} />
+        <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-4 items-center">
+                <div className="mx-auto">
+                    <canvas ref={canvasRef} />
+                </div>
+                <div className="max-h-52 overflow-y-auto pr-1">
+                    {categories.length === 0 ? (
+                        <p className="text-xs text-zinc-500 py-4 text-center">Aucune donnée sur cette période.</p>
+                    ) : (
+                        <table className="w-full text-xs">
+                            <thead>
+                                <tr className="text-[10px] font-mono uppercase text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
+                                    <th className="text-left pb-1.5">Catégorie</th>
+                                    <th className="text-right pb-1.5">Montant</th>
+                                    <th className="text-right pb-1.5">%</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-zinc-200/60 dark:divide-zinc-800/60">
+                                {categories.map((cat) => {
+                                    const pct = total > 0 ? ((cat.amount / total) * 100).toFixed(1) : '0.0';
+                                    const catColor = colorMap[cat.name] || '#71717a';
+                                    const isEditing = editingCat === cat.name;
+                                    return (
+                                        <tr key={cat.name}>
+                                            <td className="py-1.5 pr-2">
+                                                <div className="flex items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingCat(isEditing ? null : cat.name)}
+                                                        className={`w-3.5 h-3.5 rounded-sm shrink-0 border transition-transform hover:scale-125 ${
+                                                            isEditing ? 'ring-2 ring-zinc-900 dark:ring-white scale-110 border-white' : 'border-black/20 dark:border-white/20'
+                                                        }`}
+                                                        style={{ backgroundColor: catColor }}
+                                                        title="Choisir la couleur de cette catégorie"
+                                                        aria-label={`Choisir la couleur pour ${cat.name}`}
+                                                    />
+                                                    <span className="text-zinc-800 dark:text-zinc-200 truncate max-w-[150px]">{cat.name}</span>
+                                                </div>
+                                            </td>
+                                            <td className="py-1.5 text-right font-mono font-bold text-zinc-900 dark:text-white whitespace-nowrap">{formatEuro(cat.amount)}</td>
+                                            <td className="py-1.5 text-right font-mono text-zinc-500 pl-2">{pct}%</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    )}
+                </div>
             </div>
-            <div className="max-h-52 overflow-y-auto pr-1">
-                {categories.length === 0 ? (
-                    <p className="text-xs text-zinc-500 py-4 text-center">Aucune donnée sur cette période.</p>
-                ) : (
-                    <table className="w-full text-xs">
-                        <thead>
-                            <tr className="text-[10px] font-mono uppercase text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
-                                <th className="text-left pb-1.5">Catégorie</th>
-                                <th className="text-right pb-1.5">Montant</th>
-                                <th className="text-right pb-1.5">%</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-zinc-200/60 dark:divide-zinc-800/60">
-                            {categories.map((cat, i) => {
-                                const pct = total > 0 ? ((cat.amount / total) * 100).toFixed(1) : '0.0';
-                                return (
-                                    <tr key={cat.name}>
-                                        <td className="py-1.5 pr-2">
-                                            <div className="flex items-center gap-2">
-                                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: DONUT_PALETTE[i % DONUT_PALETTE.length] }} />
-                                                <span className="text-zinc-800 dark:text-zinc-200 truncate max-w-[150px]">{cat.name}</span>
-                                            </div>
-                                        </td>
-                                        <td className="py-1.5 text-right font-mono font-bold text-zinc-900 dark:text-white whitespace-nowrap">{formatEuro(cat.amount)}</td>
-                                        <td className="py-1.5 text-right font-mono text-zinc-500 pl-2">{pct}%</td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                )}
-            </div>
+
+            {editingCat && onChangeCategoryColor && (
+                <div className="p-3 rounded-xl bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-3 h-3 rounded-sm shrink-0 border border-black/20" style={{ backgroundColor: activeHex }} />
+                        <span className="font-mono font-bold text-[11px] text-zinc-900 dark:text-white truncate max-w-[190px]">
+                            {editingCat}
+                        </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {DEFAULT_CATEGORY_PALETTE.slice(0, 14).map((hex) => (
+                            <button
+                                key={hex}
+                                type="button"
+                                onClick={() => onChangeCategoryColor(editingCat, hex)}
+                                className={`w-4 h-4 rounded-full border transition-transform hover:scale-125 ${
+                                    activeHex === hex ? 'ring-2 ring-zinc-900 dark:ring-white scale-110 border-white' : 'border-black/20'
+                                }`}
+                                style={{ backgroundColor: hex }}
+                                title={hex}
+                            />
+                        ))}
+                        <label
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090b] text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer hover:border-zinc-400"
+                            title="Palette libre"
+                        >
+                            <span>Perso</span>
+                            <input
+                                type="color"
+                                value={activeHex}
+                                onChange={(e) => onChangeCategoryColor(editingCat, e.target.value)}
+                                className="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
+                            />
+                        </label>
+                        {hasCustomActive && (
+                            <button
+                                type="button"
+                                onClick={() => onChangeCategoryColor(editingCat, null)}
+                                className="px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[10px] font-mono text-zinc-500 hover:text-zinc-900 dark:hover:text-white flex items-center gap-1"
+                                title="Revenir à une couleur automatique distincte"
+                            >
+                                <RotateCcw size={10} /> Auto
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setEditingCat(null)}
+                            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                            title="Fermer"
+                        >
+                            <X size={13} />
+                        </button>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
@@ -655,6 +731,14 @@ export default function BudgetAnalyticsTab({
         onUpdateSettings({ pinnedBudgets: next });
     };
 
+    const handleChangeCategoryColor = (catName, hexOrNull) => {
+        if (!onUpdateSettings || !catName) return;
+        const next = { ...(budgetConfig.categoryColors || {}) };
+        if (hexOrNull) next[catName] = String(hexOrNull).toLowerCase();
+        else delete next[catName];
+        onUpdateSettings({ categoryColors: next });
+    };
+
     const getAccountName = (id) => accounts.find(a => String(a.id) === String(id))?.name || 'Compte';
 
     return (
@@ -882,17 +966,33 @@ export default function BudgetAnalyticsTab({
             {/* Double Camembert */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl p-5">
-                    <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-rose-500 mb-4 pb-2 border-b border-zinc-200 dark:border-zinc-800">
-                        Répartition des Dépenses par Catégorie
-                    </h4>
-                    <DonutChart dataMap={analysis.expenseByCat} total={analysis.totalOut} />
+                    <div className="flex items-center justify-between gap-2 mb-4 pb-2 border-b border-zinc-200 dark:border-zinc-800">
+                        <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-rose-500">
+                            Répartition des Dépenses par Catégorie
+                        </h4>
+                        <span className="text-[10px] font-mono text-zinc-400">Cliquer une pastille pour changer la couleur</span>
+                    </div>
+                    <DonutChart
+                        dataMap={analysis.expenseByCat}
+                        total={analysis.totalOut}
+                        customColors={budgetConfig.categoryColors}
+                        onChangeCategoryColor={handleChangeCategoryColor}
+                    />
                 </div>
 
                 <div className="bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-xl p-5">
-                    <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-500 mb-4 pb-2 border-b border-zinc-200 dark:border-zinc-800">
-                        Répartition des Entrées par Catégorie
-                    </h4>
-                    <DonutChart dataMap={analysis.incomeByCat} total={analysis.totalIn} />
+                    <div className="flex items-center justify-between gap-2 mb-4 pb-2 border-b border-zinc-200 dark:border-zinc-800">
+                        <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-500">
+                            Répartition des Entrées par Catégorie
+                        </h4>
+                        <span className="text-[10px] font-mono text-zinc-400">Cliquer une pastille pour changer la couleur</span>
+                    </div>
+                    <DonutChart
+                        dataMap={analysis.incomeByCat}
+                        total={analysis.totalIn}
+                        customColors={budgetConfig.categoryColors}
+                        onChangeCategoryColor={handleChangeCategoryColor}
+                    />
                 </div>
             </div>
 

@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
-    Wallet, Plus, Trash2, Check, Pin
+    Wallet, Plus, Trash2, Check, Pin, RotateCcw
 } from 'lucide-react';
 import {
     DEFAULT_BUDGET_CATEGORIES,
     normalizeBudgetConfig,
+    resolveCategoryChartColors,
 } from '../../utils/budgetEngine';
 
 const PRESET_POLE_COLORS = [
@@ -94,6 +95,12 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
             delete nextBudgets[oldName];
         }
 
+        const nextColors = { ...(budgetConfig.categoryColors || {}) };
+        if (nextColors[oldName]) {
+            nextColors[newName] = nextColors[oldName];
+            delete nextColors[oldName];
+        }
+
         const nextPinned = (budgetConfig.pinnedBudgets || []).map(c => c === oldName ? newName : c);
         const nextPoles = {
             ...budgetConfig.diagnosticPoles,
@@ -106,6 +113,7 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
         saveBudgetPatch({
             budgetCategories: { ...budgetConfig.budgetCategories, [type]: nextList },
             categoryBudgets: nextBudgets,
+            categoryColors: nextColors,
             pinnedBudgets: nextPinned,
             diagnosticPoles: nextPoles,
         });
@@ -122,6 +130,8 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
         const nextList = budgetConfig.budgetCategories[type].filter((_, i) => i !== idx);
         const nextBudgets = { ...(budgetConfig.categoryBudgets || {}) };
         if (type === 'expense') delete nextBudgets[cat];
+        const nextColors = { ...(budgetConfig.categoryColors || {}) };
+        delete nextColors[cat];
         const nextPinned = (budgetConfig.pinnedBudgets || []).filter(c => c !== cat);
         const nextPoles = {
             ...budgetConfig.diagnosticPoles,
@@ -134,10 +144,27 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
         saveBudgetPatch({
             budgetCategories: { ...budgetConfig.budgetCategories, [type]: nextList },
             categoryBudgets: nextBudgets,
+            categoryColors: nextColors,
             pinnedBudgets: nextPinned,
             diagnosticPoles: nextPoles,
         });
     };
+
+    const setCategoryColor = (cat, hexOrNull) => {
+        const nextColors = { ...(budgetConfig.categoryColors || {}) };
+        if (hexOrNull) nextColors[cat] = String(hexOrNull).toLowerCase();
+        else delete nextColors[cat];
+        saveBudgetPatch({ categoryColors: nextColors });
+    };
+
+    const expenseColorMap = useMemo(
+        () => resolveCategoryChartColors(budgetConfig.budgetCategories?.expense || [], budgetConfig.categoryColors),
+        [budgetConfig.budgetCategories?.expense, budgetConfig.categoryColors]
+    );
+    const incomeColorMap = useMemo(
+        () => resolveCategoryChartColors(budgetConfig.budgetCategories?.income || [], budgetConfig.categoryColors),
+        [budgetConfig.budgetCategories?.income, budgetConfig.categoryColors]
+    );
 
     const saveBudgetCeiling = (cat) => {
         const val = parseFloat(budgetDrafts[cat] ?? (budgetConfig.categoryBudgets?.[cat] || 0)) || 0;
@@ -259,13 +286,32 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
                                 const pole = findPoleForCat('expense', cat);
                                 const bVal = budgetConfig.categoryBudgets?.[cat] || 0;
                                 const pinned = (budgetConfig.pinnedBudgets || []).includes(cat);
+                                const catColor = expenseColorMap[cat] || '#ef4444';
+                                const hasCustomColor = Boolean(budgetConfig.categoryColors?.[cat]);
                                 return (
                                     <div key={key} className="p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center gap-2 text-xs">
+                                        <input
+                                            type="color"
+                                            value={catColor}
+                                            onChange={(e) => setCategoryColor(cat, e.target.value)}
+                                            className="w-5 h-5 p-0 border border-zinc-200 dark:border-zinc-700 rounded cursor-pointer bg-transparent shrink-0"
+                                            title="Couleur de la catégorie dans les graphiques"
+                                        />
+                                        {hasCustomColor && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setCategoryColor(cat, null)}
+                                                className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                                                title="Réinitialiser la couleur automatique"
+                                            >
+                                                <RotateCcw size={11} />
+                                            </button>
+                                        )}
                                         <input
                                             type="text"
                                             value={catDrafts[key] ?? cat}
                                             onChange={(e) => setCatDrafts(prev => ({ ...prev, [key]: e.target.value }))}
-                                            className="flex-1 min-w-[140px] bg-transparent text-zinc-900 dark:text-white font-medium outline-none"
+                                            className="flex-1 min-w-[120px] bg-transparent text-zinc-900 dark:text-white font-medium outline-none"
                                         />
                                         {pole && (
                                             <span className="px-1.5 py-0.5 rounded text-[9px] font-mono border" style={{ borderColor: pole.couleur, color: pole.couleur }}>
@@ -319,8 +365,27 @@ export default function BudgetSettingsSection({ data, onSaveData }) {
                             {(budgetConfig.budgetCategories?.income || []).map((cat, idx) => {
                                 const key = `income-${idx}`;
                                 const pole = findPoleForCat('income', cat);
+                                const catColor = incomeColorMap[cat] || '#10b981';
+                                const hasCustomColor = Boolean(budgetConfig.categoryColors?.[cat]);
                                 return (
                                     <div key={key} className="p-2.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 flex items-center gap-2 text-xs">
+                                        <input
+                                            type="color"
+                                            value={catColor}
+                                            onChange={(e) => setCategoryColor(cat, e.target.value)}
+                                            className="w-5 h-5 p-0 border border-zinc-200 dark:border-zinc-700 rounded cursor-pointer bg-transparent shrink-0"
+                                            title="Couleur de la catégorie dans les graphiques"
+                                        />
+                                        {hasCustomColor && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setCategoryColor(cat, null)}
+                                                className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                                                title="Réinitialiser la couleur automatique"
+                                            >
+                                                <RotateCcw size={11} />
+                                            </button>
+                                        )}
                                         <input
                                             type="text"
                                             value={catDrafts[key] ?? cat}

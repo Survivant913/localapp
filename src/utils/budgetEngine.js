@@ -214,6 +214,85 @@ export const DEFAULT_DIAGNOSTIC_POLES = {
     ],
 };
 
+export const DEFAULT_CATEGORY_PALETTE = [
+    '#ef4444', '#10b981', '#3b82f6', '#f59e0b', '#a855f7',
+    '#06b6d4', '#f97316', '#ec4899', '#84cc16', '#6366f1',
+    '#14b8a6', '#eab308', '#f43f5e', '#0ea5e9', '#8b5cf6',
+    '#22c55e', '#fb923c', '#d946ef', '#2dd4bf', '#facc15',
+];
+
+const isValidHexColor = (val) => {
+    const s = String(val || '').trim().toLowerCase();
+    return /^#[0-9a-f]{6}$/.test(s) ? s : null;
+};
+
+const hslToHex = (h, s, l) => {
+    const hue = ((Number(h) % 360) + 360) % 360;
+    const sat = Math.max(0, Math.min(100, Number(s))) / 100;
+    const lit = Math.max(0, Math.min(100, Number(l))) / 100;
+    const a = sat * Math.min(lit, 1 - lit);
+    const f = (n) => {
+        const k = (n + hue / 30) % 12;
+        const color = lit - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+        return Math.round(255 * color).toString(16).padStart(2, '0');
+    };
+    return `#${f(0)}${f(8)}${f(4)}`;
+};
+
+/**
+ * Associe à chaque catégorie sa couleur personnalisée ou une couleur auto garantie
+ * distincte de toutes les autres catégories du graphique (même au-delà de 20+ catégories).
+ */
+export function resolveCategoryChartColors(categoryNames = [], customColors = {}) {
+    const names = Array.isArray(categoryNames) ? categoryNames : [];
+    const custom = (customColors && typeof customColors === 'object') ? customColors : {};
+    const result = {};
+    const used = new Set();
+
+    // 1. Respecter d'abord toutes les couleurs personnalisées valides
+    names.forEach((name) => {
+        const hex = isValidHexColor(custom[name]);
+        if (hex) {
+            result[name] = hex;
+            used.add(hex);
+        }
+    });
+
+    // 2. Attribuer aux autres catégories une couleur non utilisée de la palette,
+    // puis générer via l'angle d'or HSL -> HEX sans jamais réutiliser une couleur existante.
+    let paletteIdx = 0;
+    let goldenStep = 0;
+    names.forEach((name) => {
+        if (result[name]) return;
+
+        let chosen = null;
+        while (paletteIdx < DEFAULT_CATEGORY_PALETTE.length) {
+            const candidate = DEFAULT_CATEGORY_PALETTE[paletteIdx].toLowerCase();
+            paletteIdx += 1;
+            if (!used.has(candidate)) {
+                chosen = candidate;
+                break;
+            }
+        }
+
+        while (!chosen) {
+            const hue = (goldenStep * 137.508) % 360;
+            const sat = [78, 66, 86][goldenStep % 3];
+            const lit = [54, 44, 62][Math.floor(goldenStep / 3) % 3];
+            const candidate = hslToHex(hue, sat, lit);
+            goldenStep += 1;
+            if (!used.has(candidate) || goldenStep > 500) {
+                chosen = candidate;
+            }
+        }
+
+        result[name] = chosen;
+        used.add(chosen);
+    });
+
+    return result;
+}
+
 export function resolveCategoryLabel(cat, type = 'expense') {
     if (!cat) return type === 'income' ? 'Autre revenu' : 'Autre dépense';
     if (LEGACY_CATEGORY_LABELS[cat]) {
@@ -246,9 +325,19 @@ export function normalizeBudgetConfig(settings = {}) {
             : JSON.parse(JSON.stringify(DEFAULT_DIAGNOSTIC_POLES.income)),
     };
 
+    const rawColors = (s.categoryColors && typeof s.categoryColors === 'object' && !Array.isArray(s.categoryColors))
+        ? s.categoryColors
+        : {};
+    const categoryColors = {};
+    Object.keys(rawColors).forEach((k) => {
+        const hex = isValidHexColor(rawColors[k]);
+        if (k && hex) categoryColors[k] = hex;
+    });
+
     return {
         budgetCategories: { expense: expenseCats, income: incomeCats },
         categoryBudgets,
+        categoryColors,
         pinnedBudgets,
         diagnosticPoles,
         budgetDebts: Array.isArray(s.budgetDebts) ? s.budgetDebts : [],
