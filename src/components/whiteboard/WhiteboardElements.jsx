@@ -19,9 +19,10 @@ import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
 import WhiteboardFunnelBlock from './WhiteboardFunnelBlock';
 import WhiteboardProfitBlock from './WhiteboardProfitBlock';
 import WhiteboardMoodboardBlock from './WhiteboardMoodboardBlock';
+import WhiteboardNotebookBlock from './WhiteboardNotebookBlock';
 
 const FOCUSABLE_TYPES = new Set([
-    'doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
+    'doc', 'notebook', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
     'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
     'funnel', 'profitability', 'moodboard',
 ]);
@@ -580,6 +581,19 @@ function WhiteboardElementCard({
             );
         }
 
+        if (el.type === 'notebook') {
+            return (
+                <WhiteboardNotebookBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={handleSelectChild}
+                    onOpenFocus={onOpenFocus}
+                />
+            );
+        }
+
         if (el.type === 'chart') {
             return (
                 <WhiteboardChartBlock
@@ -928,6 +942,19 @@ function WhiteboardElementCard({
                     ? 'none'
                     : 'auto';
 
+    const isUnfoldedNotebook = el.type === 'notebook' && el.collapsed === false;
+    const rawZ = Number(el.zIndex) || 10;
+    const clampedZ = Math.min(2147483000, Math.max(10, rawZ));
+    const cardZ = isCommentOpen
+        ? 2147483645
+        : isUnfoldedNotebook
+            ? 2147483640
+            : el.type === 'frame'
+                ? 1
+                : isSelected
+                    ? Math.max(clampedZ, 2147483200)
+                    : clampedZ;
+
     return (
         <div
             data-wb-id={el.id}
@@ -938,7 +965,7 @@ function WhiteboardElementCard({
                 width: el.width,
                 height: el.height,
                 pointerEvents: cardPointerEvents,
-                zIndex: isCommentOpen ? 950 : (el.type === 'frame' ? 1 : (isSelected ? 500 : (Number(el.zIndex) || 10))),
+                zIndex: cardZ,
             }}
             onPointerDownCapture={(e) => {
                 if (e.button === 0 && !e.shiftKey) onSelectCapture?.(el);

@@ -152,7 +152,7 @@ export default function WhiteboardSplitPanel({
 
                                 {item.type === 'matrix' && (
                                     <div className="text-[11px] font-mono text-zinc-500">
-                                        Matrice 2×2 · {(item.items || []).length} élément(s)
+                                        Matrice {Math.max(1, Number(item.rows) || 2)}×{Math.max(1, Number(item.cols) || 2)} · {(item.items || []).length} élément(s)
                                     </div>
                                 )}
 
@@ -162,9 +162,9 @@ export default function WhiteboardSplitPanel({
                                     </div>
                                 )}
 
-                                {item.type === 'doc' && (
+                                {(item.type === 'doc' || item.type === 'notebook') && (
                                     <div className="text-[11px] text-zinc-600 dark:text-zinc-400 line-clamp-2">
-                                        {item.contentText || stripHtmlToText(item.contentHtml) || (item.blocks || []).filter((b) => b?.text).map((b) => b.text).slice(0, 2).join(' — ') || 'Document'}
+                                        {item.contentText || stripHtmlToText(item.contentHtml) || (item.blocks || []).filter((b) => b?.text).map((b) => b.text).slice(0, 2).join(' — ') || (item.type === 'notebook' ? 'Bloc Carnet' : 'Document')}
                                     </div>
                                 )}
                             </div>

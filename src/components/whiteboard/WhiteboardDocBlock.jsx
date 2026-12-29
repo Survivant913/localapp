@@ -250,7 +250,7 @@ export default function WhiteboardDocBlock({
                     }
                 }}
                 className={`flex-1 min-h-0 overflow-y-auto custom-scrollbar select-text cursor-text ${
-                    isFocusMode ? 'p-6 max-w-3xl w-full mx-auto' : 'p-3'
+                    isFocusMode ? 'p-6 sm:px-12 w-full' : 'p-3'
                 }`}
             >
                 <EditorContent editor={editor} />

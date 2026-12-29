@@ -14,9 +14,11 @@ import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
 import WhiteboardFunnelBlock from './WhiteboardFunnelBlock';
 import WhiteboardProfitBlock from './WhiteboardProfitBlock';
 import WhiteboardMoodboardBlock from './WhiteboardMoodboardBlock';
+import WhiteboardNotebookBlock from './WhiteboardNotebookBlock';
 
 const FOCUS_LABELS = {
     doc: 'Carte Document',
+    notebook: 'Bloc Carnet',
     table: 'Mini-tableur à formules',
     chart: 'Graphique Visuel',
     scorecard: 'Comparatif Pondéré',
@@ -26,7 +28,7 @@ const FOCUS_LABELS = {
     profitability: 'Simulateur Rentabilité',
     moodboard: 'Moodboard',
     kanban: 'Tableau Kanban',
-    matrix: 'Matrice 2×2',
+    matrix: 'Matrice modulable',
     timeline: 'Frise Chronologique',
     checklist: 'Checklist',
     card: 'Carte Fiche',
@@ -60,12 +62,24 @@ export default function WhiteboardFocusModal({
     if (!el) return null;
     const color = getWhiteboardColor(el.color);
     const isLocked = Boolean(el.locked) || !canEdit;
-    const label = FOCUS_LABELS[el.type] || 'Focus';
+    const label = el.type === 'matrix'
+        ? `Matrice ${Math.max(1, Number(el.rows) || 2)}×${Math.max(1, Number(el.cols) || 2)}`
+        : (FOCUS_LABELS[el.type] || 'Focus');
 
     const renderFocusedBody = () => {
         if (el.type === 'doc') {
             return (
                 <WhiteboardDocBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'notebook') {
+            return (
+                <WhiteboardNotebookBlock
                     el={el}
                     canEdit={canEdit}
                     isFocusMode
@@ -239,20 +253,17 @@ export default function WhiteboardFocusModal({
             }}
             onClick={(e) => {
                 e.stopPropagation();
-                if (backdropDownRef.current && e.target === e.currentTarget) {
-                    onClose?.();
-                }
                 backdropDownRef.current = false;
             }}
             onWheel={(e) => e.stopPropagation()}
-            className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 md:p-8 animate-in fade-in duration-150"
+            className="fixed inset-0 z-[130] w-screen h-screen bg-zinc-50 dark:bg-[#09090b] flex flex-col overflow-hidden animate-in fade-in duration-150"
         >
             <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-5xl h-[84vh] bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+                className="w-full h-full flex flex-col overflow-hidden"
             >
-                <div className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] flex items-center justify-between gap-3 shrink-0">
+                <div className="px-4 sm:px-6 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] flex items-center justify-between gap-3 shrink-0">
                     <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color.swatch }} />
                         <Maximize2 size={14} className="text-zinc-500 shrink-0" />
@@ -301,7 +312,7 @@ export default function WhiteboardFocusModal({
                     </div>
                 </div>
 
-                <div className="flex-1 min-h-0 p-4 md:p-5 overflow-hidden">
+                <div className="flex-1 min-h-0 p-2 sm:p-4 overflow-hidden flex flex-col">
                     {renderFocusedBody()}
                 </div>
             </div>

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
     Layers, X, Lock, Unlock, Crosshair, ChevronDown, ChevronRight,
-    Frame, Box, Table2, BarChart3, Scale, Gauge, CalendarDays, FileText,
+    Frame, Box, Table2, BarChart3, Scale, Gauge, CalendarDays, FileText, BookOpen,
     Columns3, LayoutGrid, Milestone, StickyNote, Type, Network, Heading1, PenTool
 } from 'lucide-react';
 import { getWhiteboardColor } from '../../utils/whiteboardEngine';
@@ -16,8 +16,9 @@ const TYPE_META = {
     kpi: { label: 'KPI', group: 'blocks', icon: Gauge },
     planner_week: { label: 'Planning', group: 'blocks', icon: CalendarDays },
     doc: { label: 'Document', group: 'blocks', icon: FileText },
+    notebook: { label: 'Bloc Carnet', group: 'blocks', icon: BookOpen },
     kanban: { label: 'Kanban', group: 'blocks', icon: Columns3 },
-    matrix: { label: 'Matrice 2×2', group: 'blocks', icon: LayoutGrid },
+    matrix: { label: 'Matrice', group: 'blocks', icon: LayoutGrid },
     timeline: { label: 'Timeline', group: 'blocks', icon: Milestone },
     sticky: { label: 'Post-it', group: 'notes', icon: StickyNote },
     text: { label: 'Texte', group: 'notes', icon: Type },

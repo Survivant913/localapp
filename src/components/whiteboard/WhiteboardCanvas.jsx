@@ -12,7 +12,7 @@ import {
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
     BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
-    FileText, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
+    FileText, BookOpen, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
     Shapes, Search, X, ChevronUp, Filter, Calculator, Images, SlidersHorizontal
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
@@ -68,7 +68,7 @@ import WhiteboardFocusModal from './WhiteboardFocusModal';
 import WhiteboardLayersPanel from './WhiteboardLayersPanel';
 
 const FOCUSABLE_TOOL_TYPES = new Set([
-    'doc', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
+    'doc', 'notebook', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
     'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
     'funnel', 'profitability', 'moodboard',
 ]);
@@ -84,6 +84,7 @@ const TOOLS = [
     { id: 'text', label: 'Texte / Note (T)', icon: Type, key: 't' },
     { id: 'section', label: 'Bandeau Section H1 (Z)', icon: Heading1, key: 'z' },
     { id: 'doc', label: 'Carte Document (Y)', icon: FileText, key: 'y' },
+    { id: 'notebook', label: 'Bloc Carnet dépliable', icon: BookOpen },
     { id: 'table', label: 'Tableau / Mini-tableur (B)', icon: Table2, key: 'b' },
     { id: 'chart', label: 'Graphique Visuel', icon: BarChart3 },
     { id: 'scorecard', label: 'Comparatif Pondéré', icon: Scale },
@@ -93,7 +94,7 @@ const TOOLS = [
     { id: 'planner_week', label: 'Planning Semaine', icon: CalendarDays },
     { id: 'moodboard', label: 'Moodboard / Galerie', icon: Images },
     { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
-    { id: 'matrix', label: 'Matrice 2×2 (Q)', icon: LayoutGrid, key: 'q' },
+    { id: 'matrix', label: 'Matrice modulable (Q)', icon: LayoutGrid, key: 'q' },
     { id: 'timeline', label: 'Frise Timeline (J)', icon: Milestone, key: 'j' },
     { id: 'checklist', label: 'Checklist (X)', icon: ListChecks, key: 'x' },
     { id: 'card', label: 'Carte Fiche / Étape (U)', icon: Layers, key: 'u' },
@@ -120,9 +121,14 @@ const getMinSizeForElement = (el) => {
         case 'moodboard': return { minW: 320, minH: 240 };
         case 'planner_week': return { minW: 460, minH: 250 };
         case 'kanban': return { minW: 360, minH: 240 };
-        case 'matrix': return { minW: 440, minH: 340 };
+        case 'matrix': {
+            const cols = Math.max(1, Number(el.cols) || 2);
+            const rows = Math.max(1, Number(el.rows) || 2);
+            return { minW: cols === 1 ? 260 : 320, minH: rows === 1 ? 210 : 300 };
+        }
         case 'timeline': return { minW: 460, minH: 210 };
         case 'doc': return { minW: 300, minH: 220 };
+        case 'notebook': return el.collapsed === false ? { minW: 360, minH: 260 } : { minW: 165, minH: 68 };
         case 'checklist': return { minW: 220, minH: 150 };
         case 'card': return { minW: 230, minH: 150 };
         case 'portal': return { minW: 200, minH: 120 };
@@ -1165,6 +1171,7 @@ export default function WhiteboardCanvas({
             matrix: [640, 480],
             timeline: [720, 280],
             doc: [420, 340],
+            notebook: [232, 108],
             section: [680, 88],
             frame: [640, 420],
             card: [310, 200],
@@ -2372,7 +2379,15 @@ export default function WhiteboardCanvas({
 
         if (inter.mode === 'resize') {
             if (inter.lastRect) {
-                updateElement(inter.elementId, inter.lastRect);
+                const resizedEl = elementsById.get(inter.elementId);
+                if (resizedEl?.type === 'notebook') {
+                    const sizeField = resizedEl.collapsed === false
+                        ? { expandedWidth: inter.lastRect.width, expandedHeight: inter.lastRect.height }
+                        : { compactWidth: inter.lastRect.width, compactHeight: inter.lastRect.height };
+                    updateElement(inter.elementId, { ...inter.lastRect, ...sizeField });
+                } else {
+                    updateElement(inter.elementId, inter.lastRect);
+                }
             }
             return;
         }
@@ -2480,6 +2495,19 @@ export default function WhiteboardCanvas({
                     width: w,
                     height: h,
                     title: 'Carte Document',
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'notebook') {
+                const w = isClickDrop ? 232 : Math.max(165, draggedW);
+                const h = isClickDrop ? 108 : Math.max(68, draggedH);
+                const startCollapsed = isClickDrop || !(w >= 360 && h >= 240);
+                newEl = makeDefaultElement('notebook', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    collapsed: startCollapsed,
+                    title: 'Bloc Carnet',
                     zIndex: Date.now(),
                 });
             } else if (inter.tool === 'section') {
@@ -2597,8 +2625,8 @@ export default function WhiteboardCanvas({
                     zIndex: Date.now(),
                 });
             } else if (inter.tool === 'matrix') {
-                const w = isClickDrop ? 640 : Math.max(440, draggedW);
-                const h = isClickDrop ? 480 : Math.max(340, draggedH);
+                const w = isClickDrop ? 640 : Math.max(320, draggedW);
+                const h = isClickDrop ? 480 : Math.max(210, draggedH);
                 newEl = makeDefaultElement('matrix', {
                     x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
                     y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
@@ -4048,6 +4076,38 @@ export default function WhiteboardCanvas({
                         </div>
                     )}
 
+                    {primarySelected?.type === 'notebook' && (
+                        <div className="flex items-center gap-1 pr-2 border-r border-zinc-200 dark:border-zinc-800 text-[10px] font-mono">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const unfold = primarySelected.collapsed !== false;
+                                    if (unfold) {
+                                        updateElement(primarySelected.id, {
+                                            collapsed: false,
+                                            compactWidth: Math.max(165, Number(primarySelected.width || primarySelected.compactWidth || 232)),
+                                            compactHeight: Math.max(68, Number(primarySelected.height || primarySelected.compactHeight || 108)),
+                                            width: Math.max(360, Number(primarySelected.expandedWidth || 580)),
+                                            height: Math.max(260, Number(primarySelected.expandedHeight || 480)),
+                                        });
+                                    } else {
+                                        updateElement(primarySelected.id, {
+                                            collapsed: true,
+                                            expandedWidth: Math.max(360, Number(primarySelected.width || primarySelected.expandedWidth || 580)),
+                                            expandedHeight: Math.max(260, Number(primarySelected.height || primarySelected.expandedHeight || 480)),
+                                            width: Math.max(165, Number(primarySelected.compactWidth || 232)),
+                                            height: Math.max(68, Number(primarySelected.compactHeight || 108)),
+                                        });
+                                    }
+                                }}
+                                className="px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold flex items-center gap-1"
+                            >
+                                {primarySelected.collapsed !== false ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
+                                {primarySelected.collapsed !== false ? 'Déplier' : 'Replier'}
+                            </button>
+                        </div>
+                    )}
+
                     <div className="flex items-center gap-1">
                         {primarySelected && FOCUSABLE_TOOL_TYPES.has(primarySelected.type) && (
                             <button
@@ -4701,6 +4761,9 @@ export default function WhiteboardCanvas({
                                     <button type="button" onClick={() => { quickCreateAt('doc', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <FileText size={13} /> Carte Document
                                     </button>
+                                    <button type="button" onClick={() => { quickCreateAt('notebook', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <BookOpen size={13} /> Bloc Carnet dépliable
+                                    </button>
                                     <button type="button" onClick={() => { quickCreateAt('section', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Heading1 size={13} /> Bandeau Section
                                     </button>
@@ -4732,7 +4795,7 @@ export default function WhiteboardCanvas({
                                         <Columns3 size={13} /> Tableau Kanban
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('matrix', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
-                                        <LayoutGrid size={13} /> Matrice 2×2
+                                        <LayoutGrid size={13} /> Matrice modulable
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('timeline', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Milestone size={13} /> Frise Timeline

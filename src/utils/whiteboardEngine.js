@@ -98,6 +98,9 @@ export const MATRIX_PRESETS = [
     {
         id: 'impact_effort',
         title: 'Matrice Impact / Effort',
+        rows: 2,
+        cols: 2,
+        showAxes: true,
         xAxisLabel: 'Effort →',
         yAxisLabel: '↑ Impact',
         quadrants: [
@@ -110,6 +113,9 @@ export const MATRIX_PRESETS = [
     {
         id: 'eisenhower',
         title: 'Matrice d’Eisenhower',
+        rows: 2,
+        cols: 2,
+        showAxes: true,
         xAxisLabel: 'Urgence →',
         yAxisLabel: '↑ Importance',
         quadrants: [
@@ -122,6 +128,9 @@ export const MATRIX_PRESETS = [
     {
         id: 'value_risk',
         title: 'Valeur / Complexité',
+        rows: 2,
+        cols: 2,
+        showAxes: true,
         xAxisLabel: 'Complexité →',
         yAxisLabel: '↑ Valeur',
         quadrants: [
@@ -131,7 +140,167 @@ export const MATRIX_PRESETS = [
             { id: 'q4', title: 'Hors périmètre', color: 'zinc' },
         ],
     },
+    {
+        id: 'swot',
+        title: 'Matrice SWOT',
+        rows: 2,
+        cols: 2,
+        showAxes: false,
+        xAxisLabel: 'Facteurs →',
+        yAxisLabel: '↑ Origine',
+        quadrants: [
+            { id: 'q1', title: 'Forces', color: 'emerald' },
+            { id: 'q2', title: 'Faiblesses', color: 'amber' },
+            { id: 'q3', title: 'Opportunités', color: 'blue' },
+            { id: 'q4', title: 'Menaces', color: 'rose' },
+        ],
+    },
+    {
+        id: 'moscow',
+        title: 'Priorités MoSCoW',
+        rows: 2,
+        cols: 2,
+        showAxes: false,
+        xAxisLabel: 'Priorité →',
+        yAxisLabel: '↑ Valeur',
+        quadrants: [
+            { id: 'q1', title: 'Must Have', color: 'rose' },
+            { id: 'q2', title: 'Should Have', color: 'amber' },
+            { id: 'q3', title: 'Could Have', color: 'blue' },
+            { id: 'q4', title: 'Won’t Have', color: 'zinc' },
+        ],
+    },
+    {
+        id: 'pros_cons',
+        title: 'Pour / Contre',
+        rows: 1,
+        cols: 2,
+        showAxes: false,
+        xAxisLabel: '',
+        yAxisLabel: '',
+        quadrants: [
+            { id: 'q1', title: 'Pour / Avantages', color: 'emerald' },
+            { id: 'q2', title: 'Contre / Risques', color: 'rose' },
+        ],
+    },
+    {
+        id: 'retro_1x3',
+        title: 'Start / Stop / Continue',
+        rows: 1,
+        cols: 3,
+        showAxes: false,
+        xAxisLabel: '',
+        yAxisLabel: '',
+        quadrants: [
+            { id: 'q1', title: 'Commencer', color: 'blue' },
+            { id: 'q2', title: 'Continuer', color: 'emerald' },
+            { id: 'q3', title: 'Arrêter', color: 'rose' },
+        ],
+    },
+    {
+        id: 'grid_3x3',
+        title: 'Matrice 3×3',
+        rows: 3,
+        cols: 3,
+        showAxes: true,
+        xAxisLabel: 'Effort / Coût →',
+        yAxisLabel: '↑ Impact / Valeur',
+        quadrants: [
+            { id: 'q1', title: 'Gain immédiat', color: 'emerald' },
+            { id: 'q2', title: 'Priorité haute', color: 'emerald' },
+            { id: 'q3', title: 'Grand chantier', color: 'blue' },
+            { id: 'q4', title: 'Facile utile', color: 'blue' },
+            { id: 'q5', title: 'Équilibré', color: 'amber' },
+            { id: 'q6', title: 'À évaluer', color: 'amber' },
+            { id: 'q7', title: 'Bonus mineur', color: 'zinc' },
+            { id: 'q8', title: 'Basse priorité', color: 'rose' },
+            { id: 'q9', title: 'À écarter', color: 'rose' },
+        ],
+    },
+    {
+        id: 'grid_4x4',
+        title: 'Grille 4×4',
+        rows: 4,
+        cols: 4,
+        showAxes: false,
+        xAxisLabel: 'Axe X →',
+        yAxisLabel: '↑ Axe Y',
+        quadrants: Array.from({ length: 16 }, (_, idx) => ({
+            id: `q${idx + 1}`,
+            title: `Case ${Math.floor(idx / 4) + 1}.${(idx % 4) + 1}`,
+            color: ['emerald', 'blue', 'amber', 'rose', 'violet', 'zinc'][idx % 6],
+        })),
+    },
 ];
+
+const MATRIX_CELL_PALETTE = ['emerald', 'blue', 'amber', 'rose', 'violet', 'zinc'];
+
+export const clampMatrixDim = (value, fallback = 2) => {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(1, Math.min(6, n));
+};
+
+export const buildMatrixCells = (rows, cols, existingCells = [], oldCols = null) => {
+    const rCount = clampMatrixDim(rows, 2);
+    const cCount = clampMatrixDim(cols, 2);
+    const src = Array.isArray(existingCells) ? existingCells : [];
+    const oldColsNum = oldCols ? clampMatrixDim(oldCols, cCount) : null;
+    const oldRowsNum = oldColsNum ? Math.max(1, Math.ceil(src.length / oldColsNum)) : 0;
+    const cells = [];
+
+    for (let r = 0; r < rCount; r += 1) {
+        for (let c = 0; c < cCount; c += 1) {
+            const idx = oldColsNum !== null
+                ? (r < oldRowsNum && c < oldColsNum ? r * oldColsNum + c : -1)
+                : r * cCount + c;
+            const prev = idx >= 0 && idx < src.length ? src[idx] : null;
+            cells.push({
+                id: String(prev?.id || createElementId('q')),
+                title: String(prev?.title || `Case ${r + 1}.${c + 1}`),
+                color: prev?.color || MATRIX_CELL_PALETTE[(r * cCount + c) % MATRIX_CELL_PALETTE.length],
+            });
+        }
+    }
+    return cells;
+};
+
+export const resizeMatrixElement = (matrixEl, nextRows, nextCols) => {
+    const oldQuads = Array.isArray(matrixEl?.quadrants) ? matrixEl.quadrants : MATRIX_PRESETS[0].quadrants;
+    const oldRows = clampMatrixDim(matrixEl?.rows ?? (oldQuads.length === 4 ? 2 : 1), 2);
+    const oldCols = clampMatrixDim(matrixEl?.cols ?? Math.max(1, Math.ceil(oldQuads.length / oldRows)), 2);
+    const newR = clampMatrixDim(nextRows, oldRows);
+    const newC = clampMatrixDim(nextCols, oldCols);
+
+    const oldCoordById = new Map();
+    oldQuads.forEach((q, idx) => {
+        if (!q?.id) return;
+        oldCoordById.set(String(q.id), {
+            r: Math.min(oldRows - 1, Math.floor(idx / oldCols)),
+            c: idx % oldCols,
+        });
+    });
+
+    const nextQuadrants = buildMatrixCells(newR, newC, oldQuads, oldCols);
+    const newIdSet = new Set(nextQuadrants.map((q) => String(q.id)));
+    const items = Array.isArray(matrixEl?.items) ? matrixEl.items : [];
+    const remappedItems = items.map((it) => {
+        const curQid = String(it?.quadrantId || '');
+        if (newIdSet.has(curQid)) return it;
+        const coord = oldCoordById.get(curQid);
+        const clampedR = coord ? Math.min(coord.r, newR - 1) : 0;
+        const clampedC = coord ? Math.min(coord.c, newC - 1) : 0;
+        const targetCell = nextQuadrants[clampedR * newC + clampedC] || nextQuadrants[0];
+        return { ...it, quadrantId: targetCell.id };
+    });
+
+    return {
+        rows: newR,
+        cols: newC,
+        quadrants: nextQuadrants,
+        items: remappedItems,
+    };
+};
 
 export const SHAPE_KINDS = [
     { id: 'rounded', label: 'Arrondi' },
@@ -652,14 +821,16 @@ export const makeDefaultElement = (type, partial = {}) => {
 
     if (type === 'matrix') {
         const defaultQuad = MATRIX_PRESETS[0];
-        const rawQuads = Array.isArray(partial.quadrants) && partial.quadrants.length === 4
+        const rawQuads = Array.isArray(partial.quadrants) && partial.quadrants.length > 0
             ? partial.quadrants
             : defaultQuad.quadrants;
-        const quadrants = rawQuads.map((q, idx) => ({
-            id: String(q?.id || `q${idx + 1}`),
-            title: String(q?.title || defaultQuad.quadrants[idx].title),
-            color: q?.color || defaultQuad.quadrants[idx].color,
-        }));
+        const inferredRows = partial.rows !== undefined
+            ? clampMatrixDim(partial.rows, 2)
+            : (rawQuads.length === 4 ? 2 : 1);
+        const inferredCols = partial.cols !== undefined
+            ? clampMatrixDim(partial.cols, 2)
+            : (rawQuads.length === 4 ? 2 : clampMatrixDim(rawQuads.length, 2));
+        const quadrants = buildMatrixCells(inferredRows, inferredCols, rawQuads);
         const qIds = new Set(quadrants.map((q) => q.id));
         const items = Array.isArray(partial.items)
             ? partial.items
@@ -673,20 +844,62 @@ export const makeDefaultElement = (type, partial = {}) => {
                 }))
             : [
                 { id: createElementId('mit'), quadrantId: quadrants[0].id, text: 'Action rapide à fort impact', note: '', priority: 'P1' },
-                { id: createElementId('mit'), quadrantId: quadrants[1].id, text: 'Chantier clé', note: '', priority: 'P2' },
+                ...(quadrants[1] ? [{ id: createElementId('mit'), quadrantId: quadrants[1].id, text: 'Chantier clé', note: '', priority: 'P2' }] : []),
             ];
+        const minW = inferredCols === 1 ? 260 : 320;
+        const minH = inferredRows === 1 ? 210 : 300;
+        const defaultW = inferredCols >= 3 ? Math.min(920, inferredCols * 220) : 640;
+        const defaultH = inferredRows >= 3 ? Math.min(720, inferredRows * 165) : (inferredRows === 1 ? 280 : 480);
         return {
             id,
             type: 'matrix',
             x: Number(partial.x ?? 0),
             y: Number(partial.y ?? 0),
-            width: Math.max(440, Number(partial.width ?? 640)),
-            height: Math.max(340, Number(partial.height ?? 480)),
+            width: Math.max(minW, Number(partial.width ?? defaultW)),
+            height: Math.max(minH, Number(partial.height ?? defaultH)),
+            rows: inferredRows,
+            cols: inferredCols,
+            showAxes: partial.showAxes !== false,
             title: String(partial.title ?? defaultQuad.title),
             xAxisLabel: String(partial.xAxisLabel ?? defaultQuad.xAxisLabel),
             yAxisLabel: String(partial.yAxisLabel ?? defaultQuad.yAxisLabel),
             quadrants,
             items,
+            color: partial.color || 'zinc',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'notebook') {
+        const isCollapsed = partial.collapsed !== undefined
+            ? Boolean(partial.collapsed)
+            : !(Number(partial.width) >= 360 && Number(partial.height) >= 240);
+        const compactWidth = Math.max(165, Number(partial.compactWidth ?? (isCollapsed && partial.width ? partial.width : 232)));
+        const compactHeight = Math.max(68, Number(partial.compactHeight ?? (isCollapsed && partial.height ? partial.height : 108)));
+        const expandedWidth = Math.max(360, Number(partial.expandedWidth ?? (!isCollapsed && partial.width ? partial.width : 580)));
+        const expandedHeight = Math.max(260, Number(partial.expandedHeight ?? (!isCollapsed && partial.height ? partial.height : 480)));
+        const contentHtml = typeof partial.contentHtml === 'string' && partial.contentHtml.trim()
+            ? partial.contentHtml
+            : '<p></p>';
+        const contentText = typeof partial.contentText === 'string'
+            ? partial.contentText
+            : stripHtmlToText(contentHtml);
+        return {
+            id,
+            type: 'notebook',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: isCollapsed ? compactWidth : expandedWidth,
+            height: isCollapsed ? compactHeight : expandedHeight,
+            compactWidth,
+            compactHeight,
+            expandedWidth,
+            expandedHeight,
+            collapsed: isCollapsed,
+            title: String(partial.title ?? 'Bloc Carnet'),
+            contentHtml,
+            contentText,
             color: partial.color || 'zinc',
             locked: Boolean(partial.locked),
             zIndex,
@@ -1365,7 +1578,7 @@ export const collectElementSearchParts = (el, allElements = []) => {
             });
         }
     }
-    if (el.type === 'doc') {
+    if (el.type === 'doc' || el.type === 'notebook') {
         const plain = el.contentText || stripHtmlToText(el.contentHtml || '');
         if (plain) parts.push(plain);
         if (Array.isArray(el.blocks)) {
@@ -2925,31 +3138,51 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
         }
 
         if (el.type === 'matrix') {
+            const quads = Array.isArray(el.quadrants) ? el.quadrants : [];
+            const rowsCount = clampMatrixDim(el.rows ?? (quads.length === 4 ? 2 : 1), 2);
+            const colsCount = clampMatrixDim(el.cols ?? Math.max(1, Math.ceil(quads.length / rowsCount)), 2);
             chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
-            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Matrice 2×2').slice(0, 42))}</text>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || `Matrice ${rowsCount}×${colsCount}`).slice(0, 42))}</text>`);
             const gx = x + 18;
             const gy = y + 40;
             const gw = Math.max(120, w - 36);
             const gh = Math.max(80, h - 62);
-            const qw = gw / 2;
-            const qh = gh / 2;
+            const qw = gw / colsCount;
+            const qh = gh / rowsCount;
             chunks.push(`<rect x="${gx}" y="${gy}" width="${gw}" height="${gh}" rx="8" fill="none" stroke="${c.swatch}" stroke-opacity="0.35" stroke-width="1"/>`);
-            chunks.push(`<line x1="${gx + qw}" y1="${gy}" x2="${gx + qw}" y2="${gy + gh}" stroke="${c.swatch}" stroke-opacity="0.5" stroke-width="1.5"/>`);
-            chunks.push(`<line x1="${gx}" y1="${gy + qh}" x2="${gx + gw}" y2="${gy + qh}" stroke="${c.swatch}" stroke-opacity="0.5" stroke-width="1.5"/>`);
-            const quads = Array.isArray(el.quadrants) ? el.quadrants : [];
+            for (let ci = 1; ci < colsCount; ci += 1) {
+                chunks.push(`<line x1="${gx + ci * qw}" y1="${gy}" x2="${gx + ci * qw}" y2="${gy + gh}" stroke="${c.swatch}" stroke-opacity="0.45" stroke-width="1.2"/>`);
+            }
+            for (let ri = 1; ri < rowsCount; ri += 1) {
+                chunks.push(`<line x1="${gx}" y1="${gy + ri * qh}" x2="${gx + gw}" y2="${gy + ri * qh}" stroke="${c.swatch}" stroke-opacity="0.45" stroke-width="1.2"/>`);
+            }
             const items = Array.isArray(el.items) ? el.items : [];
-            quads.slice(0, 4).forEach((q, idx) => {
-                const col = idx % 2;
-                const row = Math.floor(idx / 2);
+            quads.slice(0, rowsCount * colsCount).forEach((q, idx) => {
+                const col = idx % colsCount;
+                const row = Math.floor(idx / colsCount);
                 const qx = gx + col * qw + 10;
                 const qy = gy + row * qh + 20;
                 const qc = getWhiteboardColor(q.color);
                 chunks.push(`<text x="${qx}" y="${qy}" font-family="monospace" font-size="10" font-weight="bold" fill="${qc.swatch}">${escapeXml(String(q.title || '').slice(0, 22))}</text>`);
                 const qItems = items.filter((it) => it.quadrantId === q.id).slice(0, 3);
                 qItems.forEach((it, itemIdx) => {
-                    chunks.push(`<text x="${qx}" y="${qy + 16 + itemIdx * 15}" font-family="sans-serif" font-size="10" fill="${inkHex}">• ${escapeXml(String(it.text || '').slice(0, 28))}</text>`);
+                    chunks.push(`<text x="${qx}" y="${qy + 16 + itemIdx * 15}" font-family="sans-serif" font-size="10" fill="${inkHex}">• ${escapeXml(String(it.text || '').slice(0, 26))}</text>`);
                 });
             });
+            continue;
+        }
+
+        if (el.type === 'notebook') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="sans-serif" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Bloc Carnet').slice(0, 36))}</text>`);
+            const nbMetrics = computeNotebookMetrics(el.contentHtml || el.contentText || '');
+            if (nbMetrics.previewText) {
+                const lines = (el.contentText || stripHtmlToText(el.contentHtml || ''))
+                    .split('\n').map((s) => s.trim()).filter(Boolean).slice(0, h >= 180 ? 5 : 2);
+                lines.forEach((line, lIdx) => {
+                    chunks.push(`<text x="${x + 14}" y="${y + 46 + lIdx * 16}" font-family="sans-serif" font-size="10" fill="${inkHex}" fill-opacity="0.8">${escapeXml(line.slice(0, 52))}</text>`);
+                });
+            }
             continue;
         }
 
@@ -3182,6 +3415,24 @@ export const stripHtmlToText = (html = '') =>
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+
+export const computeNotebookMetrics = (html = '') => {
+    const raw = String(html || '');
+    const plain = stripHtmlToText(raw);
+    const wordCount = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+    const previewText = plain.replace(/\s*\n+\s*/g, ' · ').trim().slice(0, 140);
+    const taskTags = raw.match(/<li\b[^>]*data-type=["']taskItem["'][^>]*>/gi) || [];
+    const tasksTotal = taskTags.length;
+    const tasksDone = taskTags.filter((tag) => /data-checked=["']true["']/i.test(tag)).length;
+    const imageCount = (raw.match(/<img\b[^>]*>/gi) || []).length;
+    return {
+        wordCount,
+        previewText,
+        tasksTotal,
+        tasksDone,
+        imageCount,
+    };
+};
 
 const escapeHtml = (str = '') =>
     String(str ?? '')
