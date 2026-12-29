@@ -984,7 +984,7 @@ export default function HomeHub({
                                         openSecretaryModal();
                                     }
                                 }}
-                                className="max-w-6xl w-full mx-auto block px-4 text-center text-xs sm:text-[13px] leading-relaxed font-normal text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                                className="max-w-5xl w-full mx-auto block px-4 text-center text-xs sm:text-[13px] leading-[1.8] font-normal text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
                                 title={typedLength < autoSummaryText.length ? 'Afficher tout le texte' : 'Ouvrir le Bilan'}
                             >
                                 <span className="relative block w-full whitespace-pre-line">

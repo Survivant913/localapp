@@ -42,8 +42,88 @@ const formatFrDay = (isoDate) => {
     const [y, m, d] = isoDate.split('-').map(Number);
     if (!y || !m || !d) return isoDate;
     const dt = new Date(y, m - 1, d);
-    return dt.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' });
+    return dt
+        .toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
+        .replace(/\.+$/, '')
+        .trim();
 };
+
+const diffISODays = (targetISO, baseISO) => {
+    if (!targetISO || !baseISO) return null;
+    const [ty, tm, td] = targetISO.split('-').map(Number);
+    const [by, bm, bd] = baseISO.split('-').map(Number);
+    if (!ty || !tm || !td || !by || !bm || !bd) return null;
+    const tMs = Date.UTC(ty, tm - 1, td);
+    const bMs = Date.UTC(by, bm - 1, bd);
+    return Math.round((tMs - bMs) / 86400000);
+};
+
+const formatRelativeWhen = (targetISO, todayISO, mode = 'echeance') => {
+    const diff = diffISODays(targetISO, todayISO);
+    const dayStr = formatFrDay(targetISO);
+    if (diff === 0) {
+        if (mode === 'echeance') return 'arrive à échéance aujourd’hui';
+        if (mode === 'prevu_f') return 'prévue aujourd’hui';
+        if (mode === 'prevu_m') return 'prévu aujourd’hui';
+        return 'aujourd’hui';
+    }
+    if (diff === 1) {
+        if (mode === 'echeance') return 'arrive à échéance demain';
+        if (mode === 'prevu_f') return 'prévue demain';
+        if (mode === 'prevu_m') return 'prévu demain';
+        return 'demain';
+    }
+    if (diff === 2) {
+        if (mode === 'echeance') return `arrive à échéance après-demain (${dayStr})`;
+        if (mode === 'prevu_f') return `prévue après-demain (${dayStr})`;
+        if (mode === 'prevu_m') return `prévu après-demain (${dayStr})`;
+        return `après-demain (${dayStr})`;
+    }
+    if (diff !== null && diff > 2 && diff <= 6) {
+        if (mode === 'echeance') return `arrive à échéance ${dayStr} (dans ${diff} jours)`;
+        if (mode === 'prevu_f') return `prévue ${dayStr} (dans ${diff} jours)`;
+        if (mode === 'prevu_m') return `prévu ${dayStr} (dans ${diff} jours)`;
+        return `${dayStr} (dans ${diff} jours)`;
+    }
+    if (diff !== null && diff > 6) {
+        if (mode === 'echeance') return `arrive à échéance le ${dayStr}`;
+        if (mode === 'prevu_f') return `prévue le ${dayStr}`;
+        if (mode === 'prevu_m') return `prévu le ${dayStr}`;
+        return `le ${dayStr}`;
+    }
+    if (diff === -1) {
+        if (mode === 'echeance') return 'était attendu hier (1 jour de retard)';
+        if (mode === 'prevu_f') return 'prévue hier (1 jour de retard)';
+        if (mode === 'prevu_m') return 'prévu hier (1 jour de retard)';
+        return 'hier (1 jour de retard)';
+    }
+    if (diff !== null && diff < -1) {
+        const late = Math.abs(diff);
+        if (mode === 'echeance') return `a dépassé son échéance de ${late} jours (${dayStr})`;
+        if (mode === 'prevu_f') return `en retard de ${late} jours (prévue le ${dayStr})`;
+        if (mode === 'prevu_m') return `en retard de ${late} jours (prévu le ${dayStr})`;
+        return `en retard de ${late} jours (${dayStr})`;
+    }
+    return dayStr;
+};
+
+const formatNamedList = (items = [], getLabel, maxShow = 4) => {
+    const clean = (items || []).map(getLabel).map((s) => String(s || '').trim()).filter(Boolean);
+    if (clean.length === 0) return '';
+    if (clean.length === 1) return clean[0];
+    if (clean.length <= maxShow) {
+        return `${clean.slice(0, -1).join(', ')} et ${clean[clean.length - 1]}`;
+    }
+    const shown = clean.slice(0, maxShow - 1);
+    const rest = clean.length - shown.length;
+    return `${shown.join(', ')} et ${rest} autre${rest > 1 ? 's' : ''}`;
+};
+
+const cleanSentence = (str = '') =>
+    String(str || '')
+        .replace(/\s+\./g, '.')
+        .replace(/\.{2,}$/g, '.')
+        .trim();
 
 const formatTimeHM = (isoStr) => {
     const dt = new Date(isoStr);
@@ -540,11 +620,11 @@ export function generateLifeSecretaryReport({
         }
     }
 
-    // Recommandations dynamiques priorisées
+    // Recommandations dynamiques priorisées et précises
     const recommendedActions = [];
     if (overdueTodos.length > 0) {
         recommendedActions.push({
-            label: `Solder ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's' : ''} en retard (« ${overdueTodos[0].text} »)`,
+            label: cleanSentence(`Rattraper « ${overdueTodos[0].text} » (${formatRelativeWhen(toISODate(overdueTodos[0].deadline || overdueTodos[0].scheduled_date), todayISO, 'prevu_f')})${overdueTodos.length > 1 ? ` · +${overdueTodos.length - 1} autre${overdueTodos.length > 2 ? 's' : ''}` : ''}`),
             view: 'todo',
             tone: 'rose',
         });
@@ -552,9 +632,16 @@ export function generateLifeSecretaryReport({
     if (urgentProjectSteps.length > 0) {
         const s0 = urgentProjectSteps[0];
         recommendedActions.push({
-            label: `Étape projet imminente : ${s0.projectTitle} — ${s0.stepTitle}`,
+            label: `Étape « ${s0.stepTitle} » (${s0.projectTitle}) ${formatRelativeWhen(s0.dueISO, todayISO, 'echeance')}`,
             view: 'projects',
-            tone: 'amber',
+            tone: s0.dueISO <= todayISO ? 'rose' : 'amber',
+        });
+    } else if (urgentProjects.length > 0) {
+        const p0 = urgentProjects[0];
+        recommendedActions.push({
+            label: `Projet « ${p0.title} » ${formatRelativeWhen(p0.deadlineISO, todayISO, 'echeance')}`,
+            view: 'projects',
+            tone: p0.deadlineISO <= todayISO ? 'rose' : 'amber',
         });
     }
     if (ceilingEval.exceeded.length > 0) {
@@ -567,7 +654,7 @@ export function generateLifeSecretaryReport({
     } else if (ceilingEval.fastPace.length > 0) {
         const fp = ceilingEval.fastPace[0];
         recommendedActions.push({
-            label: `Rythme élevé sur ${fp.category} (${Math.round(fp.pct)}% consommé pour ${fp.monthElapsedPct}% du mois)`,
+            label: `Rythme élevé sur ${fp.category} (${Math.round(fp.pct)}% consommés pour ${fp.monthElapsedPct}% du mois)`,
             view: 'budget',
             tone: 'amber',
         });
@@ -581,7 +668,7 @@ export function generateLifeSecretaryReport({
             });
         } else {
             recommendedActions.push({
-                label: `Valider ${pendingTodayHabits.length} habitude${pendingTodayHabits.length > 1 ? 's' : ''} avant ce soir`,
+                label: `Valider ${formatNamedList(pendingTodayHabits, (ev) => `« ${ev.habit.name} »`, 3)} avant ce soir`,
                 view: 'habits',
                 tone: 'emerald',
             });
@@ -594,8 +681,9 @@ export function generateLifeSecretaryReport({
         });
     }
     if (overdueInvoices.length > 0) {
+        const f0 = overdueInvoices[0];
         recommendedActions.push({
-            label: `Relancer ${overdueInvoices.length} facture${overdueInvoices.length > 1 ? 's' : ''} échue${overdueInvoices.length > 1 ? 's' : ''}`,
+            label: `Relancer ${f0.number || 'la facture'}${f0.client_name ? ` (${f0.client_name})` : ''}${overdueInvoices.length > 1 ? ` · +${overdueInvoices.length - 1}` : ''}`,
             view: 'clients',
             tone: 'amber',
         });
@@ -620,17 +708,17 @@ export function generateLifeSecretaryReport({
 
     if (ceilingEval.exceeded.length > 0) {
         financeParagraphs.push(
-            `Plafonds dépassés : ${ceilingEval.exceeded.slice(0, 3).map((c) => `${c.category} (-${formatEuroTxt(Math.abs(c.remaining), isPrivacyMode)})`).join(', ')}.`
+            `Plafonds dépassés : ${ceilingEval.exceeded.slice(0, 4).map((c) => `${c.category} (-${formatEuroTxt(Math.abs(c.remaining), isPrivacyMode)})`).join(', ')}.`
         );
     }
     if (ceilingEval.warnings.length > 0) {
         financeParagraphs.push(
-            `Plafonds proches de la limite : ${ceilingEval.warnings.slice(0, 3).map((c) => `${c.category} (${Math.round(c.pct)}%, reste ${formatEuroTxt(Math.max(0, c.remaining / daysLeftInMonth), isPrivacyMode)}/j)`).join(', ')}.`
+            `Plafonds proches de la limite : ${ceilingEval.warnings.slice(0, 4).map((c) => `${c.category} (${Math.round(c.pct)}%, reste ${formatEuroTxt(Math.max(0, c.remaining / daysLeftInMonth), isPrivacyMode)}/j)`).join(', ')}.`
         );
     } else if (ceilingEval.fastPace.length > 0) {
         const fp = ceilingEval.fastPace[0];
         financeParagraphs.push(
-            `Rythme rapide sur ${fp.category} : déjà ${Math.round(fp.pct)}% du plafond consommé, il reste ${formatEuroTxt(Math.max(0, fp.remaining / daysLeftInMonth), isPrivacyMode)}/j jusqu’à la fin du mois.`
+            `Rythme rapide sur ${fp.category} : déjà ${Math.round(fp.pct)}% du plafond consommés, il reste ${formatEuroTxt(Math.max(0, fp.remaining / daysLeftInMonth), isPrivacyMode)}/j jusqu’à la fin du mois.`
         );
     } else if (ceilingEval.exceeded.length === 0 && ceilingEval.items.length > 0) {
         financeParagraphs.push('Tous vos plafonds mensuels sont sous contrôle.');
@@ -643,67 +731,89 @@ export function generateLifeSecretaryReport({
     }
     if (dueTodayFlows.length > 0) {
         const netDue = dueTodayFlows.reduce((s, f) => s + f.impact, 0);
+        const flowsList = formatNamedList(
+            dueTodayFlows,
+            (f) => `« ${f.description || f.category || 'Opération'} » (${formatEuroTxt(f.impact, isPrivacyMode, true)}, ${f.date === todayISO ? 'aujourd’hui' : 'demain'})`,
+            3
+        );
         financeParagraphs.push(
-            `${dueTodayFlows.length} opération${dueTodayFlows.length > 1 ? 's' : ''} attendue${dueTodayFlows.length > 1 ? 's' : ''} aujourd’hui/demain (${formatEuroTxt(netDue, isPrivacyMode, true)}).`
+            `Opérations prévues (${formatEuroTxt(netDue, isPrivacyMode, true)} net) : ${flowsList}.`
         );
     }
     if (readyPlannerItems.length > 0) {
         const firstReady = readyPlannerItems[0];
         financeParagraphs.push(
-            `Planificateur : « ${firstReady.item?.name || 'Objectif'} » (${formatEuroTxt(firstReady.targetCost, isPrivacyMode)}) est finançable sans toucher à votre base de sécurité.`
+            `Planificateur : votre envie « ${firstReady.item?.name || 'Objectif'} » (${formatEuroTxt(firstReady.targetCost, isPrivacyMode)}) peut être financée sans toucher à votre base de sécurité.`
         );
     }
     if (openInvoices.length > 0) {
-        const firstOverdue = overdueInvoices[0];
-        const overdueDetail = firstOverdue
-            ? ` (dont ${overdueInvoices.length} échue${overdueInvoices.length > 1 ? 's' : ''} : ${firstOverdue.number || 'Facture'}${firstOverdue.client_name ? ` — ${firstOverdue.client_name}` : ''})`
+        const overdueDesc = overdueInvoices.length > 0
+            ? ` (dont en retard : ${formatNamedList(overdueInvoices, (inv) => `${inv.number || 'Facture'}${inv.client_name ? ` — ${inv.client_name}` : ''}`, 2)})`
             : '';
         financeParagraphs.push(
-            `Facturation : ${formatEuroTxt(pendingInvoicesTotal, isPrivacyMode)} en attente sur ${openInvoices.length} facture${openInvoices.length > 1 ? 's' : ''}${overdueDetail}.`
+            `Facturation : ${formatEuroTxt(pendingInvoicesTotal, isPrivacyMode)} en attente sur ${openInvoices.length} facture${openInvoices.length > 1 ? 's' : ''}${overdueDesc}.`
         );
     }
 
-    // Paragraphes Tâches & Étapes Projets
+    // Paragraphes Tâches & Étapes Projets (chaque catégorie clairement nommée sur sa ligne)
     const taskParagraphs = [];
     const taskActionHighlights = [];
     if (overdueTodos.length > 0) {
-        taskParagraphs.push(
-            `${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's' : ''} en retard : ${overdueTodos.slice(0, 3).map((t) => `« ${t.text} »`).join(', ')}${overdueTodos.length > 3 ? '…' : ''}.`
+        const overdueNamed = formatNamedList(
+            overdueTodos,
+            (t) => {
+                const dl = toISODate(t.deadline || t.scheduled_date);
+                return dl ? `« ${t.text} » (${formatRelativeWhen(dl, todayISO, 'prevu_f')})` : `« ${t.text} »`;
+            },
+            4
         );
-        taskActionHighlights.push(...overdueTodos.slice(0, 3).map((t) => ({ label: t.text, badge: 'Retard', tone: 'rose', view: 'todo' })));
+        taskParagraphs.push(
+            cleanSentence(`Attention, ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's sont' : ' est'} en retard : ${overdueNamed}.`)
+        );
+        taskActionHighlights.push(...overdueTodos.slice(0, 4).map((t) => ({ label: t.text, badge: 'Retard', tone: 'rose', view: 'todo' })));
     }
     if (todayTodos.length > 0) {
+        const todayNamed = formatNamedList(todayTodos, (t) => `« ${t.text} »`, 4);
         taskParagraphs.push(
-            `Pour aujourd’hui : ${todayTodos.length} tâche${todayTodos.length > 1 ? 's' : ''} (${todayTodos.slice(0, 3).map((t) => `« ${t.text} »`).join(', ')}${todayTodos.length > 3 ? '…' : ''})${todayEstimatedMins > 0 ? ` · ~${formatDurationMin(todayEstimatedMins)} estimées` : ''}.`
+            cleanSentence(`À faire aujourd’hui (${todayTodos.length}) : ${todayNamed}${todayEstimatedMins > 0 ? ` (~${formatDurationMin(todayEstimatedMins)} estimées)` : ''}.`)
         );
-        taskActionHighlights.push(...todayTodos.slice(0, 3).map((t) => ({ label: t.text, badge: 'Auj.', tone: 'amber', view: 'todo' })));
+        taskActionHighlights.push(...todayTodos.slice(0, 4).map((t) => ({ label: t.text, badge: 'Auj.', tone: 'amber', view: 'todo' })));
     } else if (highPriorityBacklog.length > 0 && overdueTodos.length === 0) {
         taskParagraphs.push(
-            `Pas d’échéance aujourd’hui, mais ${highPriorityBacklog.length} tâche${highPriorityBacklog.length > 1 ? 's' : ''} haute priorité ouverte${highPriorityBacklog.length > 1 ? 's' : ''} (« ${highPriorityBacklog[0].text} »).`
+            `Tâches prioritaires sans date fixe (${highPriorityBacklog.length}) : ${formatNamedList(highPriorityBacklog, (t) => `« ${t.text} »`, 4)}.`
         );
     } else if (overdueTodos.length === 0 && todayTodos.length === 0 && urgentProjectSteps.length === 0 && urgentProjects.length === 0) {
-        taskParagraphs.push('Aucune tâche ou étape urgente en attente.');
+        taskParagraphs.push('Aucune tâche ni échéance urgente en attente.');
     }
 
-    if (tomorrowTodos.length > 0 || upcomingSoonTodos.length > 0 || urgentProjects.length > 0 || urgentProjectSteps.length > 0) {
-        const pieces = [];
-        if (tomorrowTodos.length > 0) pieces.push(`${tomorrowTodos.length} tâche${tomorrowTodos.length > 1 ? 's' : ''} demain (« ${tomorrowTodos[0].text} »)`);
-        if (upcomingSoonTodos.length > 0) pieces.push(`${upcomingSoonTodos.length} autre${upcomingSoonTodos.length > 1 ? 's' : ''} sous 3 jours`);
-        if (urgentProjectSteps.length > 0) {
-            const s0 = urgentProjectSteps[0];
-            pieces.push(`étape « ${s0.stepTitle} » (${s0.projectTitle}, ${formatFrDay(s0.dueISO)})`);
-        }
-        if (urgentProjects.length > 0) {
-            const p0 = urgentProjects[0];
-            pieces.push(`projet « ${p0.title} » le ${formatFrDay(p0.deadlineISO)}${p0.stepTitle ? ` (prochaine étape : ${p0.stepTitle})` : ''}`);
-            taskActionHighlights.push(...urgentProjects.slice(0, 2).map((pr) => ({
-                label: pr.title,
-                badge: pr.deadlineISO < todayISO ? 'Projet retard' : formatFrDay(pr.deadlineISO),
-                tone: pr.deadlineISO <= todayISO ? 'rose' : 'blue',
-                view: 'projects',
-            })));
-        }
-        taskParagraphs.push(`Échéances proches : ${pieces.join(' · ')}.`);
+    if (tomorrowTodos.length > 0) {
+        taskParagraphs.push(
+            `Pour demain : ${formatNamedList(tomorrowTodos, (t) => `« ${t.text} »`, 4)}.`
+        );
+    }
+    if (upcomingSoonTodos.length > 0) {
+        taskParagraphs.push(
+            `À venir sous 3 jours : ${formatNamedList(upcomingSoonTodos, (t) => `« ${t.text} » (${formatRelativeWhen(t.deadlineISO, todayISO, 'plain')})`, 4)}.`
+        );
+    }
+    if (urgentProjectSteps.length > 0) {
+        const stepLines = urgentProjectSteps.slice(0, 3).map(
+            (s) => `l’étape « ${s.stepTitle} » sur « ${s.projectTitle} » ${formatRelativeWhen(s.dueISO, todayISO, 'echeance')}`
+        );
+        taskParagraphs.push(cleanSentence(`Étapes de projet imminentes : ${stepLines.join(' ; ')}.`));
+    }
+    if (urgentProjects.length > 0) {
+        const projLines = urgentProjects.slice(0, 3).map((pr) => {
+            const whenTxt = formatRelativeWhen(pr.deadlineISO, todayISO, 'echeance');
+            return `votre projet « ${pr.title} » ${whenTxt}${pr.stepTitle ? ` (prochaine étape : « ${pr.stepTitle} »)` : ''}`;
+        });
+        taskParagraphs.push(cleanSentence(`Attention côté projets : ${projLines.join(' ; ')}.`));
+        taskActionHighlights.push(...urgentProjects.slice(0, 3).map((pr) => ({
+            label: pr.title,
+            badge: pr.deadlineISO < todayISO ? 'Retard' : pr.deadlineISO === todayISO ? 'Aujourd’hui' : pr.deadlineISO === tomorrowISO ? 'Demain' : formatFrDay(pr.deadlineISO),
+            tone: pr.deadlineISO <= todayISO ? 'rose' : 'amber',
+            view: 'projects',
+        })));
     }
 
     // Paragraphes Habitudes
@@ -713,17 +823,17 @@ export function generateLifeSecretaryReport({
     } else if (dueTodayHabits.length === 0) {
         habitParagraphs.push('Aucune habitude programmée aujourd’hui.');
     } else if (pendingTodayHabits.length === 0) {
-        habitParagraphs.push(`Toutes vos habitudes du jour (${doneTodayHabits.length}/${dueTodayHabits.length}) sont validées.`);
+        habitParagraphs.push(`Toutes vos habitudes du jour (${doneTodayHabits.length}/${dueTodayHabits.length}) sont validées (${formatNamedList(doneTodayHabits, (ev) => `« ${ev.habit.name} »`, 5)}).`);
     } else {
-        const actionWord = meta.period === 'evening' ? 'à valider avant ce soir' : 'prévues aujourd’hui';
+        const actionWord = meta.period === 'evening' ? 'à valider avant ce soir' : 'à valider aujourd’hui';
         habitParagraphs.push(
-            `Habitudes ${actionWord} (${doneTodayHabits.length}/${dueTodayHabits.length}) : il reste ${pendingTodayHabits.slice(0, 4).map((ev) => ev.habit.name).join(', ')}${pendingTodayHabits.length > 4 ? '…' : ''}.`
+            `Habitudes ${actionWord} (${doneTodayHabits.length}/${dueTodayHabits.length}) : il reste ${formatNamedList(pendingTodayHabits, (ev) => `« ${ev.habit.name} »`, 5)}.`
         );
         if (catchupHabits.length > 0) {
-            habitParagraphs.push(`Rattrapages possibles aujourd’hui : ${catchupHabits.map((ev) => ev.habit.name).join(', ')}.`);
+            habitParagraphs.push(`Rattrapages possibles aujourd’hui : ${formatNamedList(catchupHabits, (ev) => `« ${ev.habit.name} »`, 4)}.`);
         }
         if (bestStreakHabit && bestStreakHabit.streak >= 2) {
-            habitParagraphs.push(`Série en cours sur « ${bestStreakHabit.name} » (${bestStreakHabit.streak} jours).`);
+            habitParagraphs.push(`Série de ${bestStreakHabit.streak} jours en cours sur « ${bestStreakHabit.name} ».`);
         }
     }
     if (weakestWeekHabit && !meta.isSunday) {
@@ -734,30 +844,39 @@ export function generateLifeSecretaryReport({
     const agendaParagraphs = [];
     if (meta.period === 'evening') {
         if (remainingTodayEvents.length > 0) {
-            agendaParagraphs.push(`Encore ce soir : ${remainingTodayEvents[0].is_all_day ? 'Journée' : formatTimeHM(remainingTodayEvents[0].start_time)} — ${remainingTodayEvents[0].title}.`);
+            agendaParagraphs.push(`Encore ce soir : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)})`, 4)}.`);
+        } else {
+            agendaParagraphs.push('Plus aucun rendez-vous prévu d’ici ce soir.');
         }
         if (tomorrowEvents.length > 0) {
             agendaParagraphs.push(
-                `Demain : ${tomorrowEvents.slice(0, 4).map((ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} — ${ev.title}`).join(' · ')}.`
+                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)})`, 4)}.`
             );
         } else {
-            agendaParagraphs.push('Demain est libre dans votre agenda.');
-        }
-    } else if (remainingTodayEvents.length > 0) {
-        agendaParagraphs.push(
-            `À venir aujourd’hui : ${remainingTodayEvents.slice(0, 4).map((ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} — ${ev.title}`).join(' · ')}.`
-        );
-        if (focusWindow) {
-            agendaParagraphs.push(
-                `Meilleur bloc libre détecté : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatTimeHM(focusWindow.end)}.`
-            );
+            agendaParagraphs.push('Demain reste libre dans votre agenda.');
         }
     } else {
-        agendaParagraphs.push(
-            tomorrowEvents.length > 0
-                ? `Plus de rendez-vous aujourd’hui${focusWindow ? ` (bloc libre jusqu’à ${formatTimeHM(focusWindow.end)})` : ''}. Demain : ${tomorrowEvents[0].is_all_day ? 'Journée' : formatTimeHM(tomorrowEvents[0].start_time)} — « ${tomorrowEvents[0].title} ».`
-                : `Journée libre${focusWindow ? ` (${formatDurationMin(focusWindow.minutes)} devant vous)` : ''} et demain matin dégagé.`
-        );
+        if (remainingTodayEvents.length > 0) {
+            agendaParagraphs.push(
+                `À venir aujourd’hui : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`
+            );
+            if (focusWindow) {
+                agendaParagraphs.push(
+                    `Meilleur bloc libre détecté : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatTimeHM(focusWindow.end)}.`
+                );
+            }
+        } else {
+            agendaParagraphs.push(
+                `Aucun rendez-vous aujourd’hui${focusWindow ? ` (bloc libre continu de ${formatDurationMin(focusWindow.minutes)} jusqu’à ${formatTimeHM(focusWindow.end)})` : ''}.`
+            );
+        }
+        if (tomorrowEvents.length > 0) {
+            agendaParagraphs.push(
+                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`
+            );
+        } else {
+            agendaParagraphs.push('Demain est également libre côté rendez-vous.');
+        }
     }
 
     // --- 6. SEMAINE ÉCOULÉE & SEMAINE PROCHAINE (COMPARATIF + PROJECTION) ---
@@ -780,13 +899,13 @@ export function generateLifeSecretaryReport({
         );
     }
     if (overdueTodos.length > 0) {
-        weekPastParagraphs.push(`${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's' : ''} en retard à nettoyer avant lundi.`);
+        weekPastParagraphs.push(`${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's' : ''} en retard à solder : ${formatNamedList(overdueTodos, (t) => `« ${t.text} »`, 4)}.`);
     }
 
     const nextWeekParagraphs = [];
     if (nextWeekEvents.length > 0) {
         nextWeekParagraphs.push(
-            `${nextWeekEvents.length} événement${nextWeekEvents.length > 1 ? 's' : ''} la semaine prochaine : ${nextWeekEvents.slice(0, 5).map((ev) => `${formatFrDay(ev.dateISO)} (${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)}) : ${ev.title}`).join(' · ')}${nextWeekEvents.length > 5 ? '…' : ''}.`
+            `Rendez-vous semaine prochaine (${nextWeekEvents.length}) : ${formatNamedList(nextWeekEvents, (ev) => `${formatFrDay(ev.dateISO)} (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)}) « ${ev.title} »`, 5)}.`
         );
     } else {
         nextWeekParagraphs.push('Aucun rendez-vous encore programmé la semaine prochaine.');
@@ -794,10 +913,10 @@ export function generateLifeSecretaryReport({
 
     if (nextWeekTodos.length > 0 || nextWeekProjects.length > 0 || nextWeekProjectSteps.length > 0) {
         const parts = [];
-        if (nextWeekTodos.length > 0) parts.push(`${nextWeekTodos.length} tâche${nextWeekTodos.length > 1 ? 's' : ''} (« ${nextWeekTodos[0].text} » le ${formatFrDay(nextWeekTodos[0].deadlineISO)})`);
-        if (nextWeekProjectSteps.length > 0) parts.push(`${nextWeekProjectSteps.length} étape${nextWeekProjectSteps.length > 1 ? 's' : ''} projet (« ${nextWeekProjectSteps[0].stepTitle} » le ${formatFrDay(nextWeekProjectSteps[0].dueISO)})`);
-        if (nextWeekProjects.length > 0) parts.push(`${nextWeekProjects.length} livraison${nextWeekProjects.length > 1 ? 's' : ''} projet (« ${nextWeekProjects[0].title} »)`);
-        nextWeekParagraphs.push(`Échéances semaine prochaine : ${parts.join(' · ')}.`);
+        if (nextWeekTodos.length > 0) parts.push(`tâches : ${formatNamedList(nextWeekTodos, (t) => `« ${t.text} » (${formatFrDay(t.deadlineISO)})`, 3)}`);
+        if (nextWeekProjectSteps.length > 0) parts.push(`étapes projet : ${formatNamedList(nextWeekProjectSteps, (s) => `« ${s.stepTitle} » sur « ${s.projectTitle} » (${formatFrDay(s.dueISO)})`, 3)}`);
+        if (nextWeekProjects.length > 0) parts.push(`projets : ${formatNamedList(nextWeekProjects, (p) => `« ${p.title} » (${formatFrDay(p.deadlineISO)})`, 3)}`);
+        nextWeekParagraphs.push(`Échéances semaine prochaine — ${parts.join(' · ')}.`);
     } else {
         nextWeekParagraphs.push('Aucune échéance de tâche ou projet prévue la semaine prochaine.');
     }
@@ -854,112 +973,250 @@ export function generateLifeSecretaryReport({
         };
     }).sort((a, b) => b.balance - a.balance);
 
-    // Résumé Essentiel (poli, fluide, direct)
-    const simpleSentences = [];
+    // Résumé Essentiel structuré par domaine (1 sujet clair par ligne, jamais mélangé, noms exacts)
+    const simpleItems = [];
     if (meta.period === 'evening') {
-        simpleSentences.push(
-            `${salutation}, vous disposez ce soir de ${formatEuroTxt(totalBalance, isPrivacyMode)}${todaySpent > 0 ? ` après ${formatEuroTxt(todaySpent, isPrivacyMode)} de dépenses aujourd’hui` : ' (aucune dépense enregistrée aujourd’hui)'}${todayIncome > 0 ? ` et ${formatEuroTxt(todayIncome, isPrivacyMode)} d’encaissements` : ''}.`
-        );
+        simpleItems.push({
+            id: 'finances',
+            label: 'Finances',
+            tone: safetyAlerts.length > 0 ? 'rose' : 'default',
+            text: cleanSentence(`${salutation}, vous disposez de ${formatEuroTxt(totalBalance, isPrivacyMode)} ce soir${todaySpent > 0 ? ` après ${formatEuroTxt(todaySpent, isPrivacyMode)} dépensés aujourd’hui${topTodayCat ? ` (surtout en ${topTodayCat[0]})` : ''}` : ' (aucune dépense aujourd’hui)'}${todayIncome > 0 ? ` et ${formatEuroTxt(todayIncome, isPrivacyMode)} d’encaissements` : ''}.`),
+        });
     } else {
-        simpleSentences.push(
-            `${salutation}, vous disposez actuellement de ${formatEuroTxt(totalBalance, isPrivacyMode)}${projectedEndOfMonth !== totalBalance ? ` (projection fin de mois à ${formatEuroTxt(projectedEndOfMonth, isPrivacyMode)})` : ''}.`
-        );
+        simpleItems.push({
+            id: 'finances',
+            label: 'Finances',
+            tone: safetyAlerts.length > 0 ? 'rose' : 'default',
+            text: cleanSentence(`${salutation}, votre trésorerie s’élève à ${formatEuroTxt(totalBalance, isPrivacyMode)}${projectedEndOfMonth !== totalBalance ? ` (projection fin de mois à ${formatEuroTxt(projectedEndOfMonth, isPrivacyMode)})` : ''}.`),
+        });
+    }
+
+    // Vigilances financières précises (uniquement si concerné)
+    const budgetAlerts = [];
+    if (safetyAlerts.length > 0) {
+        budgetAlerts.push(`${formatNamedList(safetyAlerts, (a) => `${a.name} (${formatEuroTxt(a.balance, isPrivacyMode)} / seuil ${formatEuroTxt(a.minBase, isPrivacyMode)})`, 2)}`);
+    }
+    if (ceilingEval.exceeded.length > 0) {
+        budgetAlerts.push(`plafond ${ceilingEval.exceeded.slice(0, 2).map((c) => `${c.category} (-${formatEuroTxt(Math.abs(c.remaining), isPrivacyMode)})`).join(' et ')} dépassé`);
+    } else if (ceilingEval.warnings.length > 0) {
+        const w0 = ceilingEval.warnings[0];
+        budgetAlerts.push(`plafond ${w0.category} à ${Math.round(w0.pct)}%`);
+    }
+    if (overdueInvoices.length > 0) {
+        const f0 = overdueInvoices[0];
+        budgetAlerts.push(`facture ${f0.number || 'en attente'}${f0.client_name ? ` (${f0.client_name})` : ''} en retard`);
+    }
+    if (budgetAlerts.length > 0) {
+        simpleItems.push({
+            id: 'budget',
+            label: 'Vigilance budget',
+            tone: ceilingEval.exceeded.length > 0 || safetyAlerts.length > 0 ? 'rose' : 'amber',
+            text: cleanSentence(`Attention côté finances : ${budgetAlerts.join(', et ')}.`),
+        });
     }
 
     if (nextPlannerCard) {
         const hTxt = describePlannerHorizon(nextPlannerCard);
-        simpleSentences.push(
-            `Côté Planificateur, il vous reste ${formatEuroTxt(nextPlannerCard.missing, isPrivacyMode)} à économiser pour votre envie « ${nextPlannerCard.item.name} » (${Math.round(nextPlannerCard.pct)}% déjà réunis${hTxt ? `, ${hTxt}` : ''}).`
-        );
+        simpleItems.push({
+            id: 'planner',
+            label: 'Planificateur',
+            tone: 'blue',
+            text: cleanSentence(`Planificateur : il vous reste ${formatEuroTxt(nextPlannerCard.missing, isPrivacyMode)} à économiser pour « ${nextPlannerCard.item.name} » (${Math.round(nextPlannerCard.pct)}% réunis${hTxt ? `, ${hTxt}` : ''}).`),
+        });
     } else if (readyPlannerItems.length > 0) {
         const r0 = readyPlannerItems[0];
-        simpleSentences.push(
-            `Bonne nouvelle dans votre Planificateur : votre envie « ${r0.item.name} » (${formatEuroTxt(r0.targetCost, isPrivacyMode)}) est dès maintenant finançable sans toucher à votre base de sécurité.`
-        );
+        simpleItems.push({
+            id: 'planner',
+            label: 'Planificateur',
+            tone: 'emerald',
+            text: cleanSentence(`Bonne nouvelle : votre envie « ${r0.item.name} » (${formatEuroTxt(r0.targetCost, isPrivacyMode)}) est finançable sans toucher à votre sécurité.`),
+        });
     }
 
-    const todayAgendaBit = remainingTodayEvents.length > 0
-        ? `vous avez ${remainingTodayEvents.length} rendez-vous${remainingTodayEvents.length > 1 ? '' : ''} à venir (dont « ${remainingTodayEvents[0].title} » ${remainingTodayEvents[0].is_all_day ? 'sur la journée' : `à ${formatTimeHM(remainingTodayEvents[0].start_time)}`})`
-        : 'votre agenda du jour est libre';
-    const todayTasksBit = overdueTodos.length > 0 || todayTodos.length > 0
-        ? `ainsi que ${overdueTodos.length > 0 ? `${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's' : ''} en retard` : ''}${overdueTodos.length > 0 && todayTodos.length > 0 ? ' et ' : ''}${todayTodos.length > 0 ? `${todayTodos.length} tâche${todayTodos.length > 1 ? 's' : ''} pour aujourd’hui` : ''}`
-        : 'sans tâche urgente en attente';
-    const projectSoonBit = urgentProjectSteps.length > 0
-        ? `, avec l’étape « ${urgentProjectSteps[0].stepTitle} » attendue le ${formatFrDay(urgentProjectSteps[0].dueISO)}`
-        : urgentProjects.length > 0
-            ? `, et le projet « ${urgentProjects[0].title} » à échéance du ${formatFrDay(urgentProjects[0].deadlineISO)}`
-            : '';
-    simpleSentences.push(`Aujourd’hui, ${todayAgendaBit} ${todayTasksBit}${projectSoonBit}.`);
+    // Agenda aujourd'hui (sur sa ligne dédiée)
+    if (remainingTodayEvents.length > 0) {
+        simpleItems.push({
+            id: 'agenda',
+            label: 'Agenda',
+            tone: 'blue',
+            text: cleanSentence(`Agenda du jour : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`),
+        });
+    } else {
+        simpleItems.push({
+            id: 'agenda',
+            label: 'Agenda',
+            tone: 'default',
+            text: meta.period === 'evening'
+                ? 'Plus aucun rendez-vous prévu d’ici ce soir.'
+                : 'Votre agenda est libre aujourd’hui.',
+        });
+    }
 
-    if (tomorrowEvents.length > 0 || tomorrowTodos.length > 0) {
+    // Tâches aujourd'hui & retard (sur sa ligne dédiée, nommées explicitement)
+    if (overdueTodos.length > 0 && todayTodos.length > 0) {
+        simpleItems.push({
+            id: 'tasks',
+            label: 'Tâches',
+            tone: 'rose',
+            text: cleanSentence(`Attention, ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's sont' : ' est'} en retard (${formatNamedList(overdueTodos, (t) => `« ${t.text} »`, 3)}), et ${todayTodos.length} prévue${todayTodos.length > 1 ? 's' : ''} aujourd’hui (${formatNamedList(todayTodos, (t) => `« ${t.text} »`, 3)}).`),
+        });
+    } else if (overdueTodos.length > 0) {
+        simpleItems.push({
+            id: 'tasks',
+            label: 'Tâches',
+            tone: 'rose',
+            text: cleanSentence(`Attention, ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's sont' : ' est'} en retard : ${formatNamedList(overdueTodos, (t) => {
+                const dl = toISODate(t.deadline || t.scheduled_date);
+                return dl ? `« ${t.text} » (${formatRelativeWhen(dl, todayISO, 'prevu_f')})` : `« ${t.text} »`;
+            }, 3)}.`),
+        });
+    } else if (todayTodos.length > 0) {
+        simpleItems.push({
+            id: 'tasks',
+            label: 'Tâches',
+            tone: 'amber',
+            text: cleanSentence(`Tâches à faire aujourd’hui : ${formatNamedList(todayTodos, (t) => `« ${t.text} »`, 4)}${todayEstimatedMins > 0 ? ` (~${formatDurationMin(todayEstimatedMins)} estimées)` : ''}.`),
+        });
+    } else if (highPriorityBacklog.length > 0) {
+        simpleItems.push({
+            id: 'tasks',
+            label: 'Tâches',
+            tone: 'amber',
+            text: cleanSentence(`Aucune tâche datée aujourd’hui, mais à traiter en priorité : ${formatNamedList(highPriorityBacklog, (t) => `« ${t.text} »`, 3)}.`),
+        });
+    } else {
+        simpleItems.push({
+            id: 'tasks',
+            label: 'Tâches',
+            tone: 'default',
+            text: 'Aucune tâche urgente en retard ni prévue aujourd’hui.',
+        });
+    }
+
+    // Projets & étapes (sur sa ligne dédiée avec tournure naturelle et date relative exacte)
+    if (urgentProjectSteps.length > 0 || urgentProjects.length > 0) {
+        const projParts = [];
+        urgentProjects.slice(0, 2).forEach((pr) => {
+            projParts.push(`votre projet « ${pr.title} » ${formatRelativeWhen(pr.deadlineISO, todayISO, 'echeance')}${pr.stepTitle ? ` (prochaine étape : « ${pr.stepTitle} »)` : ''}`);
+        });
+        urgentProjectSteps.slice(0, 2).forEach((st) => {
+            projParts.push(`l’étape « ${st.stepTitle} » sur « ${st.projectTitle} » ${formatRelativeWhen(st.dueISO, todayISO, 'echeance')}`);
+        });
+        const isUrgentNow = urgentProjects.some((p) => p.deadlineISO <= tomorrowISO) || urgentProjectSteps.some((s) => s.dueISO <= tomorrowISO);
+        const formattedLead = `${isUrgentNow ? 'Attention : ' : 'À suivre côté projets : '}${projParts[0]}`;
+        const tailParts = projParts.slice(1).join(' ; ');
+        simpleItems.push({
+            id: 'projects',
+            label: 'Projets',
+            tone: urgentProjects.some((p) => p.deadlineISO <= todayISO) || urgentProjectSteps.some((s) => s.dueISO <= todayISO) ? 'rose' : 'amber',
+            text: cleanSentence(`${formattedLead}${tailParts ? ` · ${tailParts}` : ''}.`),
+        });
+    }
+
+    // Habitudes du jour (nommées explicitement)
+    if (dueTodayHabits.length > 0) {
+        if (pendingTodayHabits.length > 0) {
+            simpleItems.push({
+                id: 'habits',
+                label: 'Habitudes',
+                tone: meta.period === 'evening' ? 'emerald' : 'default',
+                text: cleanSentence(`Habitudes du jour (${doneTodayHabits.length}/${dueTodayHabits.length}) : il reste ${formatNamedList(pendingTodayHabits, (ev) => `« ${ev.habit.name} »`, 4)} à valider${bestStreakHabit && bestStreakHabit.streak >= 2 ? ` (série de ${bestStreakHabit.streak} j sur « ${bestStreakHabit.name} »)` : ''}.`),
+            });
+        } else {
+            simpleItems.push({
+                id: 'habits',
+                label: 'Habitudes',
+                tone: 'emerald',
+                text: cleanSentence(`Toutes vos habitudes du jour sont validées (${formatNamedList(doneTodayHabits, (ev) => `« ${ev.habit.name} »`, 4)}).`),
+            });
+        }
+    }
+
+    // Demain (agenda + tâches + échéances projets de demain, sur sa ligne dédiée)
+    const tomorrowProjects = urgentProjects.filter((p) => p.deadlineISO === tomorrowISO);
+    const tomorrowSteps = urgentProjectSteps.filter((s) => s.dueISO === tomorrowISO);
+    if (tomorrowEvents.length > 0 || tomorrowTodos.length > 0 || tomorrowProjects.length > 0 || tomorrowSteps.length > 0) {
         const partsTomorrow = [];
-        if (tomorrowEvents.length > 0) {
+        if (tomorrowEvents.length === 1) {
+            const ev0 = tomorrowEvents[0];
+            partsTomorrow.push(`rendez-vous « ${ev0.title} » ${ev0.is_all_day ? '(journée)' : `à ${formatTimeHM(ev0.start_time)}`}`);
+        } else if (tomorrowEvents.length > 1) {
             partsTomorrow.push(
-                `${tomorrowEvents.length} événement${tomorrowEvents.length > 1 ? 's' : ''} (« ${tomorrowEvents[0].title} » ${tomorrowEvents[0].is_all_day ? 'journée' : `à ${formatTimeHM(tomorrowEvents[0].start_time)}`})`
+                `${tomorrowEvents.length} rendez-vous (${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » ${ev.is_all_day ? '(journée)' : `à ${formatTimeHM(ev.start_time)}`}`, 3)})`
             );
         }
-        if (tomorrowTodos.length > 0) {
-            partsTomorrow.push(`${tomorrowTodos.length} tâche${tomorrowTodos.length > 1 ? 's' : ''} prévue${tomorrowTodos.length > 1 ? 's' : ''}`);
+        if (tomorrowTodos.length === 1) {
+            partsTomorrow.push(`la tâche « ${tomorrowTodos[0].text} »`);
+        } else if (tomorrowTodos.length > 1) {
+            partsTomorrow.push(
+                `${tomorrowTodos.length} tâches (${formatNamedList(tomorrowTodos, (t) => `« ${t.text} »`, 3)})`
+            );
         }
-        simpleSentences.push(`Demain, vous avez ${partsTomorrow.join(' et ')}.`);
+        if (tomorrowSteps.length > 0) {
+            partsTomorrow.push(
+                `l’étape « ${tomorrowSteps[0].stepTitle} » (« ${tomorrowSteps[0].projectTitle} »)`
+            );
+        }
+        if (tomorrowProjects.length > 0) {
+            partsTomorrow.push(
+                `l’échéance du projet « ${tomorrowProjects[0].title} »`
+            );
+        }
+        simpleItems.push({
+            id: 'tomorrow',
+            label: 'Demain',
+            tone: 'indigo',
+            text: cleanSentence(`Demain : ${formatNamedList(partsTomorrow, (x) => x, 5)}.`),
+        });
     } else {
-        simpleSentences.push('Demain s’annonce libre dans votre agenda.');
+        simpleItems.push({
+            id: 'tomorrow',
+            label: 'Demain',
+            tone: 'default',
+            text: 'Demain s’annonce libre dans votre agenda.',
+        });
     }
 
-    if (pendingTodayHabits.length > 0) {
-        simpleSentences.push(
-            `Sur vos habitudes, il reste ${pendingTodayHabits.length} validation${pendingTodayHabits.length > 1 ? 's' : ''} pour aujourd’hui${ceilingEval.exceeded.length > 0 ? `, et attention au plafond ${ceilingEval.exceeded[0].category} dépassé` : ''}${overdueInvoices.length > 0 ? ` ainsi qu’à ${overdueInvoices.length} facture${overdueInvoices.length > 1 ? 's' : ''} client échue${overdueInvoices.length > 1 ? 's' : ''}` : ''}.`
-        );
-    } else if (dueTodayHabits.length > 0) {
-        simpleSentences.push(
-            `Toutes vos habitudes du jour sont validées${ceilingEval.exceeded.length > 0 ? `, mais gardez un œil sur le plafond ${ceilingEval.exceeded[0].category} dépassé` : ''}.`
-        );
-    } else if (ceilingEval.exceeded.length > 0 || overdueInvoices.length > 0) {
-        simpleSentences.push(
-            `Point de vigilance : ${ceilingEval.exceeded.length > 0 ? `plafond ${ceilingEval.exceeded[0].category} dépassé` : ''}${ceilingEval.exceeded.length > 0 && overdueInvoices.length > 0 ? ' et ' : ''}${overdueInvoices.length > 0 ? `${overdueInvoices.length} facture${overdueInvoices.length > 1 ? 's' : ''} client échue${overdueInvoices.length > 1 ? 's' : ''}` : ''}.`
-        );
-    }
-
-    // Résumé Approfondi (complet, allant chercher loin dans chaque domaine)
+    // Résumé Approfondi (complet, chaque sujet séparé et précis)
     const accDetailFrag = accountSummaries.length > 0
-        ? ` (${accountSummaries.slice(0, 4).map((a) => `${a.name} : ${a.balanceLabel}`).join(' ; ')}${accountSummaries.length > 4 ? '…' : ''})`
+        ? ` (${accountSummaries.slice(0, 5).map((a) => `${a.name} : ${a.balanceLabel}`).join(' ; ')}${accountSummaries.length > 5 ? '…' : ''})`
         : '';
     const paceDetail = avgDailyExpense30d >= 5 && todaySpent > avgDailyExpense30d * 1.4
-        ? ` Vos dépenses du jour (${formatEuroTxt(todaySpent, isPrivacyMode)}) dépassent votre moyenne des 30 derniers jours (${formatEuroTxt(avgDailyExpense30d, isPrivacyMode)}/j).`
+        ? `Vos dépenses du jour (${formatEuroTxt(todaySpent, isPrivacyMode)}) dépassent votre moyenne des 30 derniers jours (${formatEuroTxt(avgDailyExpense30d, isPrivacyMode)}/j). `
         : todaySpent > 0
-            ? ` Vous avez dépensé ${formatEuroTxt(todaySpent, isPrivacyMode)} aujourd’hui (moyenne sur 30 jours : ${formatEuroTxt(avgDailyExpense30d, isPrivacyMode)}/j).`
+            ? `Vous avez dépensé ${formatEuroTxt(todaySpent, isPrivacyMode)} aujourd’hui (moyenne sur 30 jours : ${formatEuroTxt(avgDailyExpense30d, isPrivacyMode)}/j). `
             : '';
     const ceilingDetail = ceilingEval.exceeded.length > 0
-        ? ` Côté plafonds mensuels, ${ceilingEval.exceeded.map((c) => `${c.category} dépasse de ${formatEuroTxt(Math.abs(c.remaining), isPrivacyMode)}`).join(', ')}.`
+        ? `Côté plafonds mensuels, ${ceilingEval.exceeded.map((c) => `${c.category} dépasse de ${formatEuroTxt(Math.abs(c.remaining), isPrivacyMode)}`).join(', ')}.`
         : ceilingEval.warnings.length > 0
-            ? ` Côté plafonds, ${ceilingEval.warnings.map((c) => `${c.category} atteint ${Math.round(c.pct)}% (reste ${formatEuroTxt(Math.max(0, c.remaining / daysLeftInMonth), isPrivacyMode)}/j)`).join(', ')}.`
+            ? `Côté plafonds, ${ceilingEval.warnings.map((c) => `${c.category} atteint ${Math.round(c.pct)}% (reste ${formatEuroTxt(Math.max(0, c.remaining / daysLeftInMonth), isPrivacyMode)}/j)`).join(', ')}.`
             : ceilingEval.fastPace.length > 0
-                ? ` Rythme soutenu sur ${ceilingEval.fastPace[0].category} (${Math.round(ceilingEval.fastPace[0].pct)}% consommés pour ${ceilingEval.fastPace[0].monthElapsedPct}% du mois écoulé, soit ${formatEuroTxt(Math.max(0, ceilingEval.fastPace[0].remaining / daysLeftInMonth), isPrivacyMode)}/j restants).`
+                ? `Rythme soutenu sur ${ceilingEval.fastPace[0].category} (${Math.round(ceilingEval.fastPace[0].pct)}% consommés pour ${ceilingEval.fastPace[0].monthElapsedPct}% du mois écoulé, soit ${formatEuroTxt(Math.max(0, ceilingEval.fastPace[0].remaining / daysLeftInMonth), isPrivacyMode)}/j restants).`
                 : ceilingEval.items.length > 0
-                    ? ' Vos plafonds budgétaires restent maîtrisés sur l’ensemble du mois.'
+                    ? 'Vos plafonds budgétaires restent maîtrisés sur l’ensemble du mois.'
                     : '';
     const plannerDetailedParts = [];
     if (readyPlannerItems.length > 0) {
         plannerDetailedParts.push(
-            `${readyPlannerItems.length} envie${readyPlannerItems.length > 1 ? 's' : ''} prête${readyPlannerItems.length > 1 ? 's' : ''} à être financée${readyPlannerItems.length > 1 ? 's' : ''} (${readyPlannerItems.slice(0, 2).map((c) => `« ${c.item.name} » à ${formatEuroTxt(c.targetCost, isPrivacyMode)}`).join(', ')})`
+            `${readyPlannerItems.length} envie${readyPlannerItems.length > 1 ? 's' : ''} prête${readyPlannerItems.length > 1 ? 's' : ''} à être financée${readyPlannerItems.length > 1 ? 's' : ''} (${readyPlannerItems.slice(0, 3).map((c) => `« ${c.item.name} » à ${formatEuroTxt(c.targetCost, isPrivacyMode)}`).join(', ')})`
         );
     }
     if (pendingPlannerCards.length > 0) {
         plannerDetailedParts.push(
-            pendingPlannerCards.slice(0, 2).map((c) => {
+            pendingPlannerCards.slice(0, 3).map((c) => {
                 const h = describePlannerHorizon(c);
                 return `« ${c.item.name} » : ${formatEuroTxt(c.allocated, isPrivacyMode)} réunis sur ${formatEuroTxt(c.targetCost, isPrivacyMode)}, reste ${formatEuroTxt(c.missing, isPrivacyMode)}${h ? ` (${h})` : ''}`;
             }).join(' ; ')
         );
     }
     const invoiceDetail = openInvoices.length > 0
-        ? ` En facturation client, ${formatEuroTxt(pendingInvoicesTotal, isPrivacyMode)} restent en attente sur ${openInvoices.length} facture${openInvoices.length > 1 ? 's' : ''}${overdueInvoices.length > 0 ? ` dont ${overdueInvoices.length} échue${overdueInvoices.length > 1 ? 's' : ''} (${overdueInvoices[0].number || 'Facture'}${overdueInvoices[0].client_name ? ` pour ${overdueInvoices[0].client_name}` : ''})` : ''}.`
+        ? `En facturation client, ${formatEuroTxt(pendingInvoicesTotal, isPrivacyMode)} restent en attente sur ${openInvoices.length} facture${openInvoices.length > 1 ? 's' : ''}${overdueInvoices.length > 0 ? ` (en retard : ${formatNamedList(overdueInvoices, (inv) => `${inv.number || 'Facture'}${inv.client_name ? ` pour ${inv.client_name}` : ''}`, 3)})` : ''}.`
         : '';
 
-    const financeAccountLine = `${salutation}, votre trésorerie globale s’établit à ${formatEuroTxt(totalBalance, isPrivacyMode)}${accDetailFrag}${globalSafety > 0 ? `, pour une base de sécurité cumulée de ${formatEuroTxt(globalSafety, isPrivacyMode)}` : ''}.${safetyAlerts.length > 0 ? ` Attention : ${safetyAlerts.map((a) => `${a.name} passe sous son seuil (${formatEuroTxt(a.balance, isPrivacyMode)} / ${formatEuroTxt(a.minBase, isPrivacyMode)})`).join(', ')}.` : ''}`;
-    const financeMonthLine = `${paceDetail ? `${paceDetail.trim()} ` : ''}Sur le mois en cours, vous cumulez ${formatEuroTxt(monthSpent, isPrivacyMode)} de dépenses pour ${formatEuroTxt(monthIncome, isPrivacyMode)} d’entrées, avec une projection de fin de mois estimée à ${formatEuroTxt(projectedEndOfMonth, isPrivacyMode)}.`;
+    const financeAccountLine = cleanSentence(`${salutation}, votre trésorerie globale s’établit à ${formatEuroTxt(totalBalance, isPrivacyMode)}${accDetailFrag}${globalSafety > 0 ? `, pour une base de sécurité cumulée de ${formatEuroTxt(globalSafety, isPrivacyMode)}` : ''}.${safetyAlerts.length > 0 ? ` Attention : ${safetyAlerts.map((a) => `${a.name} passe sous son seuil (${formatEuroTxt(a.balance, isPrivacyMode)} / ${formatEuroTxt(a.minBase, isPrivacyMode)})`).join(', ')}.` : ''}`);
+    const financeMonthLine = cleanSentence(`${paceDetail}Sur le mois en cours, vous cumulez ${formatEuroTxt(monthSpent, isPrivacyMode)} de dépenses pour ${formatEuroTxt(monthIncome, isPrivacyMode)} d’entrées, avec une projection de fin de mois estimée à ${formatEuroTxt(projectedEndOfMonth, isPrivacyMode)}.`);
     const plannerDetailedLine = plannerDetailedParts.length > 0
-        ? `Dans votre Planificateur : ${plannerDetailedParts.join(' · ')}.`
+        ? cleanSentence(`Dans votre Planificateur : ${plannerDetailedParts.join(' · ')}.`)
         : '';
 
     const financeParagraphList = [
@@ -981,7 +1238,7 @@ export function generateLifeSecretaryReport({
                 title: pr.title || 'Projet sans titre',
                 progressPct: Number.isFinite(Number(pr.progress)) && (pr.objectives || []).length === 0 ? Math.round(Number(pr.progress)) : prog,
                 deadlineISO: dl,
-                deadlineLabel: dl ? formatFrDay(dl) : null,
+                deadlineLabel: dl ? (dl === todayISO ? 'Aujourd’hui' : dl === tomorrowISO ? 'Demain' : formatFrDay(dl)) : null,
                 nextStepTitle: nextSt?.displayText || nextSt?.title || null,
                 isUrgent: Boolean(dl && dl <= soonLimitISO),
             };
@@ -995,36 +1252,52 @@ export function generateLifeSecretaryReport({
         });
 
     const agendaDetailedFrag = todayEvents.length > 0
-        ? `Aujourd’hui dans votre agenda, ${todayEvents.length} rendez-vous ${todayEvents.length > 1 ? 'sont prévus' : 'est prévu'} (${todayEvents.slice(0, 4).map((ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} : ${ev.title}`).join(' ; ')})${focusWindow ? `, avec un créneau libre optimal de ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatTimeHM(focusWindow.end)}` : ''}.`
-        : `Votre agenda d’aujourd’hui ne comporte aucun rendez-vous${focusWindow ? `, vous laissant un créneau libre continu de ${formatDurationMin(focusWindow.minutes)} (${formatTimeHM(focusWindow.start)} → ${formatTimeHM(focusWindow.end)})` : ''}.`;
+        ? cleanSentence(`Agenda du jour (${todayEvents.length}) : ${formatNamedList(todayEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 5)}${focusWindow ? ` — créneau libre optimal de ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatTimeHM(focusWindow.end)}` : ''}.`)
+        : `Agenda du jour : aucun rendez-vous prévu${focusWindow ? `, vous laissant un bloc libre de ${formatDurationMin(focusWindow.minutes)} (${formatTimeHM(focusWindow.start)} → ${formatTimeHM(focusWindow.end)})` : ''}.`;
     const tomorrowDetailedFrag = tomorrowEvents.length > 0
-        ? `Demain, ${tomorrowEvents.length} événement${tomorrowEvents.length > 1 ? 's sont inscrits' : ' est inscrit'} : ${tomorrowEvents.slice(0, 3).map((ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`).join(', ')}.`
-        : 'Demain reste entièrement disponible sur le plan des rendez-vous.';
-    const tasksTodayFrag = `${overdueTodos.length > 0 ? `Vous avez ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's' : ''} en retard (${overdueTodos.slice(0, 3).map((t) => `« ${t.text} »`).join(', ')}).` : ''}${todayTodos.length > 0 ? ` Pour aujourd’hui, ${todayTodos.length} tâche${todayTodos.length > 1 ? 's sont prévues' : ' est prévue'} (${todayTodos.slice(0, 3).map((t) => `« ${t.text} »`).join(', ')})${todayEstimatedMins > 0 ? ` pour une charge estimée d’environ ${formatDurationMin(todayEstimatedMins)}` : ''}.` : ' Aucune échéance tâche n’est fixée spécifiquement pour aujourd’hui.'}`.trim();
-    const tasksSoonFrag = (tomorrowTodos.length > 0 || upcomingSoonTodos.length > 0)
-        ? `À court terme côté tâches : ${tomorrowTodos.length > 0 ? `${tomorrowTodos.length} pour demain` : ''}${tomorrowTodos.length > 0 && upcomingSoonTodos.length > 0 ? ' et ' : ''}${upcomingSoonTodos.length > 0 ? `${upcomingSoonTodos.length} autre${upcomingSoonTodos.length > 1 ? 's' : ''} sous 3 jours` : ''}.`
+        ? cleanSentence(`Agenda de demain (${tomorrowEvents.length}) : ${formatNamedList(tomorrowEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 4)}.`)
+        : 'Agenda de demain : entièrement libre côté rendez-vous.';
+    const tasksOverdueDetailed = overdueTodos.length > 0
+        ? cleanSentence(`Tâches en retard (${overdueTodos.length}) : ${formatNamedList(overdueTodos, (t) => {
+            const dl = toISODate(t.deadline || t.scheduled_date);
+            return dl ? `« ${t.text} » (${formatRelativeWhen(dl, todayISO, 'prevu_f')})` : `« ${t.text} »`;
+        }, 4)}.`)
+        : '';
+    const tasksTodayDetailed = todayTodos.length > 0
+        ? cleanSentence(`Tâches d’aujourd’hui (${todayTodos.length}) : ${formatNamedList(todayTodos, (t) => `« ${t.text} »`, 4)}${todayEstimatedMins > 0 ? ` (~${formatDurationMin(todayEstimatedMins)} estimées)` : ''}.`)
+        : 'Tâches d’aujourd’hui : aucune échéance fixée spécifiquement pour aujourd’hui.';
+    const tasksSoonParts = [];
+    if (tomorrowTodos.length > 0) tasksSoonParts.push(`demain : ${formatNamedList(tomorrowTodos, (t) => `« ${t.text} »`, 3)}`);
+    if (upcomingSoonTodos.length > 0) tasksSoonParts.push(`sous 3 jours : ${formatNamedList(upcomingSoonTodos, (t) => `« ${t.text} » (${formatRelativeWhen(t.deadlineISO, todayISO, 'plain')})`, 3)}`);
+    const tasksSoonFrag = tasksSoonParts.length > 0
+        ? cleanSentence(`Tâches à venir — ${tasksSoonParts.join(' ; ')}.`)
         : '';
     const projectsDetailedFrag = projectCardsList.length > 0
-        ? `Côté projets actifs (${projectCardsList.length}), le suivi porte notamment sur ${projectCardsList.slice(0, 2).map((p) => `« ${p.title} » (${p.progressPct}%${p.deadlineLabel ? `, échéance ${p.deadlineLabel}` : ''}${p.nextStepTitle ? `, prochaine étape : ${p.nextStepTitle}` : ''})`).join(' et ')}.${urgentProjectSteps.length > 0 ? ` Étape datée imminente : « ${urgentProjectSteps[0].stepTitle} » sur ${urgentProjectSteps[0].projectTitle} (${formatFrDay(urgentProjectSteps[0].dueISO)}).` : ''}`
+        ? cleanSentence(`Projets actifs (${projectCardsList.length}) : ${projectCardsList.slice(0, 3).map((p) => {
+            const dlPart = p.deadlineISO ? `, ${formatRelativeWhen(p.deadlineISO, todayISO, 'echeance')}` : '';
+            const stepPart = p.nextStepTitle ? `, prochaine étape : « ${p.nextStepTitle} »` : '';
+            return `« ${p.title} » (${p.progressPct}%${dlPart}${stepPart})`;
+        }).join(' ; ')}.${urgentProjectSteps.length > 0 ? ` Étape datée imminente : « ${urgentProjectSteps[0].stepTitle} » sur « ${urgentProjectSteps[0].projectTitle} » (${formatRelativeWhen(urgentProjectSteps[0].dueISO, todayISO, 'echeance')}).` : ''}`)
         : '';
 
     const orgParagraphList = [
         agendaDetailedFrag,
         tomorrowDetailedFrag,
-        tasksTodayFrag,
+        tasksOverdueDetailed,
+        tasksTodayDetailed,
         tasksSoonFrag,
         projectsDetailedFrag,
     ].filter(Boolean);
     const orgDetailedText = orgParagraphList.join(' ');
 
     const habitDetailedFrag = dueTodayHabits.length > 0
-        ? `Pour vos habitudes du jour, ${doneTodayHabits.length} sur ${dueTodayHabits.length} sont déjà validées${pendingTodayHabits.length > 0 ? ` (reste : ${pendingTodayHabits.map((ev) => ev.habit.name).join(', ')})` : ''}${catchupHabits.length > 0 ? `, avec ${catchupHabits.length} rattrapage${catchupHabits.length > 1 ? 's' : ''} accessible${catchupHabits.length > 1 ? 's' : ''} aujourd’hui (${catchupHabits.map((ev) => ev.habit.name).join(', ')})` : ''}${bestStreakHabit && bestStreakHabit.streak >= 2 ? ` et une série de ${bestStreakHabit.streak} jours à préserver sur « ${bestStreakHabit.name} »` : ''}.`
+        ? cleanSentence(`Habitudes du jour : ${doneTodayHabits.length} sur ${dueTodayHabits.length} validées${pendingTodayHabits.length > 0 ? ` — il reste ${formatNamedList(pendingTodayHabits, (ev) => `« ${ev.habit.name} »`, 5)}` : ''}${catchupHabits.length > 0 ? ` ; rattrapages possibles : ${formatNamedList(catchupHabits, (ev) => `« ${ev.habit.name} »`, 3)}` : ''}${bestStreakHabit && bestStreakHabit.streak >= 2 ? ` ; série de ${bestStreakHabit.streak} j sur « ${bestStreakHabit.name} »` : ''}.`)
         : 'Aucune habitude n’est planifiée aujourd’hui.';
     const weekMoneyFrag = `Sur la semaine en cours, vos dépenses totalisent ${formatEuroTxt(weekSpent, isPrivacyMode)}${prevWeekSpent > 0 ? ` (${weekDeltaPct > 0 ? `+${weekDeltaPct}%` : `${weekDeltaPct}%`} par rapport aux ${formatEuroTxt(prevWeekSpent, isPrivacyMode)} de la semaine précédente)` : ''}${topWeekCat ? `, dominées par le poste ${topWeekCat[0]} (${formatEuroTxt(topWeekCat[1], isPrivacyMode)})` : ''}, pour ${formatEuroTxt(weekIncome, isPrivacyMode)} encaissés.`;
     const weekHabitFrag = weekHabitRate !== null
         ? `Votre régularité hebdomadaire sur les habitudes atteint ${weekHabitRate}%${weakestWeekHabit ? `, avec un point à consolider sur « ${weakestWeekHabit.name} » (${weakestWeekHabit.pct}%)` : ''}.`
         : '';
-    const nextWeekFrag = `Pour la semaine prochaine, vous avez déjà ${nextWeekEvents.length} rendez-vous prévu${nextWeekEvents.length > 1 ? 's' : ''}, ${nextWeekTodos.length + nextWeekProjectSteps.length + nextWeekProjects.length} échéance${nextWeekTodos.length + nextWeekProjectSteps.length + nextWeekProjects.length > 1 ? 's' : ''} (tâches/projets)${nextWeekScheduledExpenses > 0 || nextWeekScheduledIncome > 0 ? ` et un solde d’opérations planifiées de ${formatEuroTxt(nextWeekScheduledIncome - nextWeekScheduledExpenses, isPrivacyMode, true)}` : ''}.`;
+    const nextWeekFrag = `Pour la semaine prochaine, vous avez déjà ${nextWeekEvents.length} rendez-vous prévu${nextWeekEvents.length > 1 ? 's' : ''}${nextWeekEvents.length > 0 ? ` (${formatNamedList(nextWeekEvents, (ev) => `« ${ev.title} »`, 3)})` : ''}, ${nextWeekTodos.length + nextWeekProjectSteps.length + nextWeekProjects.length} échéance${nextWeekTodos.length + nextWeekProjectSteps.length + nextWeekProjects.length > 1 ? 's' : ''} (tâches/projets)${nextWeekScheduledExpenses > 0 || nextWeekScheduledIncome > 0 ? ` et un solde d’opérations planifiées de ${formatEuroTxt(nextWeekScheduledIncome - nextWeekScheduledExpenses, isPrivacyMode, true)}` : ''}.`;
 
     const disciplineParagraphList = [
         habitDetailedFrag,
@@ -1034,7 +1307,7 @@ export function generateLifeSecretaryReport({
     ].filter(Boolean);
     const disciplineDetailedText = disciplineParagraphList.join(' ');
 
-    const summarySimpleParagraphs = simpleSentences.filter(Boolean);
+    const summarySimpleParagraphs = simpleItems.map((it) => it.text).filter(Boolean);
     const summarySimple = summarySimpleParagraphs.join('\n\n');
     const summaryDetailed = [
         { id: 'finances', title: 'Trésorerie, plafonds & Planificateur', text: financeDetailedText, paragraphs: financeParagraphList },
@@ -1161,6 +1434,7 @@ export function generateLifeSecretaryReport({
         dateTimeLabel: `${formatFrDay(todayISO)} · ${String(now.getHours()).padStart(2, '0')}h${String(now.getMinutes()).padStart(2, '0')}`,
         intro: introParts.join(' '),
         summarySimple,
+        summarySimpleItems: simpleItems,
         summarySimpleParagraphs,
         summaryDetailed,
         recommendedActions: recommendedActions.slice(0, 4),

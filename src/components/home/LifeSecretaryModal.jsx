@@ -93,6 +93,15 @@ const priorityCls = (tone) => {
     return 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300';
 };
 
+const summaryDotCls = (tone) => {
+    if (tone === 'rose') return 'bg-rose-500';
+    if (tone === 'amber') return 'bg-amber-500';
+    if (tone === 'emerald') return 'bg-emerald-500';
+    if (tone === 'blue') return 'bg-blue-500';
+    if (tone === 'indigo') return 'bg-indigo-500';
+    return 'bg-zinc-400 dark:bg-zinc-500';
+};
+
 export default function LifeSecretaryModal({ report, onNavigate, onClose }) {
     const [summaryMode, setSummaryMode] = useState('simple'); // 'simple' | 'detailed'
     const [activeTab, setActiveTab] = useState(() => (report?.meta?.isSunday ? 'all' : 'now'));
@@ -206,19 +215,38 @@ export default function LifeSecretaryModal({ report, onNavigate, onClose }) {
                         </div>
 
                         {summaryMode === 'simple' ? (
-                            <div className="space-y-2 pt-0.5">
-                                {(report.summarySimple || report.intro)
-                                    .split(/\n+/)
-                                    .filter(Boolean)
-                                    .map((para, idx) => (
-                                        <p
-                                            key={idx}
-                                            className="text-[14px] sm:text-[15px] leading-relaxed font-medium text-zinc-900 dark:text-zinc-100"
+                            report.summarySimpleItems?.length > 0 ? (
+                                <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.06] pt-0.5">
+                                    {report.summarySimpleItems.map((item) => (
+                                        <div
+                                            key={item.id}
+                                            className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4 py-2 first:pt-0.5 last:pb-0.5"
                                         >
-                                            {para}
-                                        </p>
+                                            <span className="inline-flex items-center gap-2 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 sm:w-36 shrink-0">
+                                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${summaryDotCls(item.tone)}`} />
+                                                {item.label}
+                                            </span>
+                                            <p className="text-[14px] sm:text-[15px] leading-relaxed font-medium text-zinc-900 dark:text-zinc-100 flex-1">
+                                                {item.text}
+                                            </p>
+                                        </div>
                                     ))}
-                            </div>
+                                </div>
+                            ) : (
+                                <div className="space-y-2.5 pt-0.5">
+                                    {(report.summarySimple || report.intro)
+                                        .split(/\n+/)
+                                        .filter(Boolean)
+                                        .map((para, idx) => (
+                                            <p
+                                                key={idx}
+                                                className="text-[14px] sm:text-[15px] leading-relaxed font-medium text-zinc-900 dark:text-zinc-100"
+                                            >
+                                                {para}
+                                            </p>
+                                        ))}
+                                </div>
+                            )
                         ) : (
                             <div className="space-y-3.5 pt-1">
                                 {detailedBlocks.map((blk) => {
