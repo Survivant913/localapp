@@ -14,6 +14,15 @@ import {
 import { fr } from 'date-fns/locale';
 import { supabase } from './supabaseClient';
 import { insertNotifications } from './utils/notificationRouting';
+import {
+    addMinutesToTimeHM,
+    formatDurationLabelFr,
+    formatEventTimeSummary,
+    formatShortFrDay,
+    formatTimeHM,
+    getEventDaySegment,
+    resolveOvernightEventRange,
+} from './utils/calendarHelpers';
 import { isTodoCompleted } from './utils/todoAccess';
 
 const COLOR_STYLES = {
@@ -228,6 +237,8 @@ export default function PlanningManager({ data, updateData }) {
         date: format(new Date(), 'yyyy-MM-dd'),
         startHour: 9,
         startMin: 0,
+        startTime: '09:00',
+        endTime: '10:00',
         duration: 60,
         recurrence: false,
         recurrenceType: 'weekly',
@@ -483,7 +494,7 @@ export default function PlanningManager({ data, updateData }) {
         if (itemData.is_all_day || !isEventOwner(itemData)) return;
         const startTime = parseISO(itemData.start_time);
         const endTime = parseISO(itemData.end_time);
-        const dur = differenceInMinutes(endTime, startTime);
+        const dur = Math.max(15, differenceInMinutes(endTime, startTime) || 60);
         const initData = { id: itemData.id, kind: 'event', startY: e.clientY, startDuration: dur, currentDuration: dur, currentDurationTemp: dur, event: itemData };
         setResizingEvent(initData);
         resizeRef.current = initData;
@@ -523,6 +534,8 @@ export default function PlanningManager({ data, updateData }) {
                 date: format(start, 'yyyy-MM-dd'),
                 startHour: getHours(start),
                 startMin: getMinutes(start),
+                startTime: format(start, 'HH:mm'),
+                endTime: format(newEnd, 'HH:mm'),
                 recurrence: true,
                 invitedEmail: evt.invited_email || '',
             });
@@ -565,38 +578,25 @@ export default function PlanningManager({ data, updateData }) {
     const handleToday = () => setCurrentDate(new Date());
 
     const getLayoutForDay = (dayItems) => {
-        const timedItems = dayItems.filter(item => !isItemAllDay(item));
-        const sorted = [...timedItems].sort((a, b) => parseISO(a.startStr) - parseISO(b.startStr));
+        const timedItems = dayItems.filter(item => !isItemAllDay(item) && item.segment);
+        const sorted = [...timedItems].sort((a, b) => a.segment.startMin - b.segment.startMin);
         const columns = [];
         sorted.forEach((item) => {
-            if (!item.startStr || !item.endStr) return;
-            const start = parseISO(item.startStr);
-            const end = parseISO(item.endStr);
-            if (!isValid(start) || !isValid(end)) return;
-            const startMin = getHours(start) * 60 + getMinutes(start);
-            const matchId = item.kind === 'todo' ? `todo_${item.data.id}` : item.data.id;
-            const duration = (resizingEvent && String(matchId) === String(resizingEvent.id))
-                ? resizingEvent.currentDuration
-                : differenceInMinutes(end, start);
-            const top = Math.max(0, startMin);
+            const top = Math.max(0, item.segment.startMin);
+            const duration = Math.max(15, item.segment.segDuration);
             let placed = false;
             for (const col of columns) {
                 if (!col.some(ev => {
-                    const evS = parseISO(ev.startStr);
-                    const evE = parseISO(ev.endStr);
-                    const evMatchId = ev.kind === 'todo' ? `todo_${ev.data.id}` : ev.data.id;
-                    const evD = (resizingEvent && String(evMatchId) === String(resizingEvent.id))
-                        ? resizingEvent.currentDuration
-                        : differenceInMinutes(evE, evS);
-                    const otherTop = getHours(evS) * 60 + getMinutes(evS);
+                    const otherTop = Math.max(0, ev.segment.startMin);
+                    const evD = Math.max(15, ev.segment.segDuration);
                     return top < otherTop + evD && top + duration > otherTop;
                 })) {
-                    col.push({ ...item, top, height: Math.max(15, duration) });
+                    col.push({ ...item, top, height: duration });
                     placed = true;
                     break;
                 }
             }
-            if (!placed) columns.push([{ ...item, top, height: Math.max(15, duration) }]);
+            if (!placed) columns.push([{ ...item, top, height: duration }]);
         });
         const result = [];
         columns.forEach((col, colIndex) => {
@@ -617,12 +617,16 @@ export default function PlanningManager({ data, updateData }) {
     };
 
     const openCreateModal = (targetDateObj = new Date(), hour = 9, isAllDay = false, title = '') => {
+        const startTime = `${String(hour).padStart(2, '0')}:00`;
+        const endTime = addMinutesToTimeHM(startTime, 60);
         setEventForm({
             id: null,
             title,
             date: format(targetDateObj, 'yyyy-MM-dd'),
             startHour: hour,
             startMin: 0,
+            startTime,
+            endTime,
             duration: 60,
             recurrence: false,
             recurrenceType: 'weekly',
@@ -640,13 +644,18 @@ export default function PlanningManager({ data, updateData }) {
     const openEditModal = (evt) => {
         const start = parseISO(evt.start_time);
         const end = parseISO(evt.end_time);
-        const duration = evt.is_all_day ? 60 : Math.max(15, differenceInMinutes(end, start));
+        const safeStart = isValid(start) ? start : new Date();
+        const duration = evt.is_all_day ? 60 : Math.max(15, (isValid(end) && end > safeStart) ? differenceInMinutes(end, safeStart) : 60);
+        const startTime = format(safeStart, 'HH:mm');
+        const endTime = (isValid(end) && end > safeStart) ? format(end, 'HH:mm') : addMinutesToTimeHM(startTime, duration);
         setEventForm({
             id: evt.id,
             title: evt.title,
-            date: format(start, 'yyyy-MM-dd'),
-            startHour: getHours(start),
-            startMin: getMinutes(start),
+            date: format(safeStart, 'yyyy-MM-dd'),
+            startHour: getHours(safeStart),
+            startMin: getMinutes(safeStart),
+            startTime,
+            endTime,
             duration,
             recurrence: !!evt.recurrence_group_id,
             recurrenceType: evt.recurrence_type || 'weekly',
@@ -663,15 +672,18 @@ export default function PlanningManager({ data, updateData }) {
 
     const handleSave = async () => {
         if (!eventForm.title.trim()) return alert('Titre requis');
-        const baseDate = parse(eventForm.date, 'yyyy-MM-dd', new Date());
-        let newStart, newEnd;
-        if (eventForm.isAllDay) {
-            newStart = setMinutes(setHours(baseDate, 0), 0);
-            newEnd = setMinutes(setHours(baseDate, 23), 59);
-        } else {
-            newStart = setMinutes(setHours(baseDate, eventForm.startHour), eventForm.startMin);
-            newEnd = addMinutes(newStart, eventForm.duration);
+        const range = resolveOvernightEventRange(
+            eventForm.date,
+            eventForm.startTime || '09:00',
+            eventForm.endTime || '10:00',
+            eventForm.isAllDay
+        );
+        if (range.error || !range.startDt || !range.endDt) {
+            return alert(range.error || 'Date ou horaire invalide');
         }
+        const newStart = range.startDt;
+        const newEnd = range.endDt;
+        const resolvedDuration = range.durationMinutes;
 
         const isRecurringSave = !eventForm.id ? eventForm.recurrence : Boolean(eventForm.recurrenceGroupId);
         const invitedEmails = isRecurringSave
@@ -810,11 +822,11 @@ export default function PlanningManager({ data, updateData }) {
         }
 
         if (eventForm.recurrenceGroupId) {
-            setPendingUpdate({ newStart, newEnd, ...eventForm, invitedEmail: finalEmail });
+            setPendingUpdate({ newStart, newEnd, ...eventForm, duration: resolvedDuration, invitedEmail: finalEmail });
             setConfirmMode('ask_update');
             setIsCreating(true);
         } else {
-            applyUpdate(eventForm.id, newStart, newEnd, { ...eventForm, invitedEmail: finalEmail }, 'single');
+            applyUpdate(eventForm.id, newStart, newEnd, { ...eventForm, duration: resolvedDuration, invitedEmail: finalEmail }, 'single');
         }
     };
 
@@ -1200,6 +1212,8 @@ export default function PlanningManager({ data, updateData }) {
                 date: format(start, 'yyyy-MM-dd'),
                 startHour: h,
                 startMin: m,
+                startTime: format(start, 'HH:mm'),
+                endTime: format(newEnd, 'HH:mm'),
                 recurrence: true,
                 invitedEmail: evt.invited_email || '',
             });
@@ -1301,13 +1315,6 @@ export default function PlanningManager({ data, updateData }) {
             return refDt && refDt >= startOfDay(new Date());
         })
         .sort((a, b) => (safeParseISO(a.start_time)?.getTime() || 0) - (safeParseISO(b.start_time)?.getTime() || 0));
-
-    const durationOptions = [];
-    for (let m = 15; m <= 720; m += 15) {
-        const h = Math.floor(m / 60);
-        const min = m % 60;
-        durationOptions.push(<option key={m} value={m}>{h > 0 ? `${h}h` : ''}{min > 0 ? ` ${min}` : h === 0 ? ' min' : ''}</option>);
-    }
 
     return (
         <div className="fade-in flex flex-col h-full w-full overflow-hidden bg-zinc-100 dark:bg-[#09090b] font-sans">
@@ -1434,19 +1441,26 @@ export default function PlanningManager({ data, updateData }) {
                                     {weekDays.map((day, dayIndex) => {
                                         const isToday = isSameDay(day, new Date());
                                         const rawCalendarEvents = visibleEvents
-                                            .filter(e => {
-                                                const st = safeParseISO(e.start_time);
-                                                return st && isSameDay(st, day);
+                                            .map(e => {
+                                                const overrideDur = (resizingEvent && resizingEvent.kind !== 'todo' && String(e.id) === String(resizingEvent.id))
+                                                    ? resizingEvent.currentDuration
+                                                    : null;
+                                                const segment = getEventDaySegment(e.start_time, e.end_time, day, Boolean(e.is_all_day), overrideDur);
+                                                if (!segment) return null;
+                                                return { kind: 'event', data: e, startStr: e.start_time, endStr: e.end_time, isAllDay: Boolean(e.is_all_day), segment };
                                             })
-                                            .map(e => ({ kind: 'event', data: e, startStr: e.start_time, endStr: e.end_time, isAllDay: Boolean(e.is_all_day) }));
+                                            .filter(Boolean);
                                         const rawTodoEvents = accessibleTodos
                                             .filter(t => t.scheduled_date)
                                             .map(t => {
                                                 const bounds = getTodoTimeBounds(t);
                                                 if (!bounds) return null;
-                                                const st = parseISO(bounds.startStr);
-                                                if (!isValid(st) || !isSameDay(st, day)) return null;
-                                                return { kind: 'todo', data: t, startStr: bounds.startStr, endStr: bounds.endStr, isAllDay: bounds.isAllDay };
+                                                const overrideDur = (resizingEvent && resizingEvent.kind === 'todo' && String(`todo_${t.id}`) === String(resizingEvent.id))
+                                                    ? resizingEvent.currentDuration
+                                                    : null;
+                                                const segment = getEventDaySegment(bounds.startStr, bounds.endStr, day, bounds.isAllDay, overrideDur);
+                                                if (!segment) return null;
+                                                return { kind: 'todo', data: t, startStr: bounds.startStr, endStr: bounds.endStr, isAllDay: bounds.isAllDay, segment };
                                             })
                                             .filter(Boolean);
                                         const rawEvents = [...rawCalendarEvents, ...rawTodoEvents];
@@ -1536,17 +1550,18 @@ export default function PlanningManager({ data, updateData }) {
                                                         </div>
                                                     )}
                                                     {layoutItems.map((item) => {
+                                                        const seg = item.segment;
+                                                        const contShapeCls = `${seg?.continuesFromPrevDay ? 'rounded-t-none border-t-dashed' : ''} ${seg?.continuesToNextDay ? 'rounded-b-none border-b-dashed' : ''}`;
                                                         if (item.kind === 'todo') {
                                                             const td = item.data;
-                                                            const isResizingThis = resizingEvent && resizingEvent.kind === 'todo' && String(`todo_${td.id}`) === String(resizingEvent.id);
-                                                            const displayEnd = isResizingThis && item.startStr
-                                                                ? format(addMinutes(parseISO(item.startStr), resizingEvent.currentDuration), 'HH:mm')
-                                                                : safeFormatDate(item.endStr, 'HH:mm');
                                                             const listMeta = accessibleTodoListMap.get(String(td.listId || td.list_id || 'default'));
+                                                            const todoTimeLabel = seg?.continuesFromPrevDay
+                                                                ? `↳ 00:00 - ${seg.continuesToNextDay ? '24:00' : formatTimeHM(seg.endDt)}`
+                                                                : `${formatTimeHM(seg.startDt)} - ${formatTimeHM(seg.endDt)}${seg?.continuesToNextDay ? ' (+1j)' : ''}`;
 
                                                             return (
                                                                 <div
-                                                                    key={`todo_${td.id}`}
+                                                                    key={`todo_${td.id}_${dayIndex}`}
                                                                     style={item.style}
                                                                     draggable={!resizeRef.current}
                                                                     onDragStart={(e) => onDragStartTodo(e, td)}
@@ -1556,7 +1571,7 @@ export default function PlanningManager({ data, updateData }) {
                                                                         if (ignoreNextClick.current) { ignoreNextClick.current = false; return; }
                                                                         setSelectedTodoTask(td);
                                                                     }}
-                                                                    className={`absolute rounded p-2 text-xs cursor-pointer hover:brightness-105 hover:z-30 transition-all z-10 overflow-hidden flex flex-col group/item select-none border border-amber-500/35 border-l-[3px] border-l-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100 ${td.completed ? 'opacity-50' : ''}`}
+                                                                    className={`absolute rounded ${contShapeCls} p-2 text-xs cursor-pointer hover:brightness-105 hover:z-30 transition-all z-10 overflow-hidden flex flex-col group/item select-none border border-amber-500/35 border-l-[3px] border-l-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100 ${td.completed ? 'opacity-50' : ''}`}
                                                                 >
                                                                     <div className="flex items-start gap-1.5 min-w-0">
                                                                         <button
@@ -1572,15 +1587,17 @@ export default function PlanningManager({ data, updateData }) {
                                                                         </span>
                                                                     </div>
                                                                     <div className="flex items-center justify-between gap-1 mt-auto pt-1 opacity-80 mb-1">
-                                                                        <span className="text-[10px] font-mono">{safeFormatDate(item.startStr, 'HH:mm')} - {displayEnd}</span>
+                                                                        <span className="text-[10px] font-mono">{todoTimeLabel}</span>
                                                                         {listMeta?.isShared && <Users size={10} className="shrink-0" />}
                                                                     </div>
-                                                                    <div
-                                                                        className="absolute bottom-0 left-0 w-full h-3 cursor-s-resize hover:bg-black/5 dark:hover:bg-white/10 transition-colors z-50 flex items-center justify-center opacity-0 group-hover/item:opacity-100"
-                                                                        onMouseDown={(e) => startResize(e, td, 'todo')}
-                                                                    >
-                                                                        <div className="w-8 h-1 bg-amber-500/40 rounded-full"></div>
-                                                                    </div>
+                                                                    {!seg?.continuesToNextDay && (
+                                                                        <div
+                                                                            className="absolute bottom-0 left-0 w-full h-3 cursor-s-resize hover:bg-black/5 dark:hover:bg-white/10 transition-colors z-50 flex items-center justify-center opacity-0 group-hover/item:opacity-100"
+                                                                            onMouseDown={(e) => startResize(e, td, 'todo')}
+                                                                        >
+                                                                            <div className="w-8 h-1 bg-amber-500/40 rounded-full"></div>
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                             );
                                                         }
@@ -1589,28 +1606,29 @@ export default function PlanningManager({ data, updateData }) {
                                                         const isOwner = isEventOwner(dataItem);
                                                         const isPending = isPendingInviteForMe(dataItem);
                                                         const styleSet = COLOR_STYLES[dataItem.color] || COLOR_STYLES.blue;
-                                                        const isResizingThis = resizingEvent && resizingEvent.kind !== 'todo' && String(dataItem.id) === String(resizingEvent.id);
-                                                        const displayEnd = isResizingThis && item.startStr ? format(addMinutes(parseISO(item.startStr), resizingEvent.currentDuration), 'HH:mm') : safeFormatDate(item.endStr, 'HH:mm');
+                                                        const evTimeLabel = seg?.continuesFromPrevDay
+                                                            ? `↳ 00:00 - ${seg.continuesToNextDay ? '24:00' : formatTimeHM(seg.endDt)}`
+                                                            : `${formatTimeHM(seg.startDt)} - ${formatTimeHM(seg.endDt)}${seg?.continuesToNextDay ? ' (+1j)' : ''}`;
 
                                                         return (
                                                             <div
-                                                                key={item.data.id}
+                                                                key={`${item.data.id}_${dayIndex}`}
                                                                 style={{ ...item.style, opacity: isPending ? 0.72 : 1 }}
                                                                 draggable={isOwner && !resizeRef.current}
                                                                 onDragStart={(e) => onDragStart(e, dataItem)}
                                                                 onDragEnd={() => { setDraggedItem(null); setPreviewSlot(null); }}
                                                                 onClick={(e) => handleEventClick(e, dataItem)}
-                                                                className={`absolute rounded p-2 text-xs cursor-pointer hover:brightness-110 hover:z-30 transition-all z-10 overflow-hidden flex flex-col group/item select-none border border-zinc-200/60 dark:border-zinc-800 border-l-[3px] ${styleSet.grid} ${isPending ? 'border-dashed' : ''}`}
+                                                                className={`absolute rounded ${contShapeCls} p-2 text-xs cursor-pointer hover:brightness-110 hover:z-30 transition-all z-10 overflow-hidden flex flex-col group/item select-none border border-zinc-200/60 dark:border-zinc-800 border-l-[3px] ${styleSet.grid} ${isPending ? 'border-dashed' : ''}`}
                                                             >
                                                                 <span className="font-semibold truncate leading-tight text-[11px] flex items-center gap-1">
                                                                     {isPending && <Bell size={10} className="text-amber-500 shrink-0" />}
                                                                     {dataItem.title}
                                                                 </span>
                                                                 <div className="flex items-center gap-1 mt-auto pt-1 opacity-75 mb-1">
-                                                                    <span className="text-[10px] font-mono">{safeFormatDate(item.startStr, 'HH:mm')} - {displayEnd}</span>
+                                                                    <span className="text-[10px] font-mono">{evTimeLabel}</span>
                                                                     {!!dataItem.recurrence_group_id && <Repeat size={10} />}
                                                                 </div>
-                                                                {isOwner && !isPending && (
+                                                                {isOwner && !isPending && !seg?.continuesToNextDay && (
                                                                     <div className="absolute bottom-0 left-0 w-full h-3 cursor-s-resize hover:bg-black/5 dark:hover:bg-white/10 transition-colors z-50 flex items-center justify-center opacity-0 group-hover/item:opacity-100" onMouseDown={(e) => startResize(e, dataItem)}>
                                                                         <div className="w-8 h-1 bg-black/20 dark:bg-white/30 rounded-full"></div>
                                                                     </div>
@@ -1642,23 +1660,24 @@ export default function PlanningManager({ data, updateData }) {
                                     const inMonth = isSameMonth(day, currentMonthStart);
                                     const isToday = isSameDay(day, new Date());
                                     const dayCalEvts = visibleEvents
-                                        .filter(e => {
-                                            const st = safeParseISO(e.start_time);
-                                            return st && isSameDay(st, day);
+                                        .map(e => {
+                                            const segment = getEventDaySegment(e.start_time, e.end_time, day, Boolean(e.is_all_day));
+                                            if (!segment) return null;
+                                            return { kind: 'event', id: `ev-${e.id}-${idx}`, start_time: e.start_time, is_all_day: e.is_all_day, title: e.title, color: e.color, segment, data: e };
                                         })
-                                        .map(e => ({ kind: 'event', id: `ev-${e.id}`, start_time: e.start_time, is_all_day: e.is_all_day, title: e.title, color: e.color, data: e }));
+                                        .filter(Boolean);
                                     const dayTodoEvts = accessibleTodos
                                         .filter(t => t.scheduled_date)
                                         .map(t => {
                                             const b = getTodoTimeBounds(t);
                                             if (!b) return null;
-                                            const st = parseISO(b.startStr);
-                                            if (!isValid(st) || !isSameDay(st, day)) return null;
-                                            return { kind: 'todo', id: `td-${t.id}`, start_time: b.startStr, is_all_day: b.isAllDay, title: t.text, completed: t.completed, data: t };
+                                            const segment = getEventDaySegment(b.startStr, b.endStr, day, b.isAllDay);
+                                            if (!segment) return null;
+                                            return { kind: 'todo', id: `td-${t.id}-${idx}`, start_time: b.startStr, is_all_day: b.isAllDay, title: t.text, completed: t.completed, segment, data: t };
                                         })
                                         .filter(Boolean);
                                     const dayEvts = [...dayCalEvts, ...dayTodoEvts]
-                                        .sort((a, b) => (safeParseISO(a.start_time)?.getTime() || 0) - (safeParseISO(b.start_time)?.getTime() || 0));
+                                        .sort((a, b) => (a.segment?.startMin || 0) - (b.segment?.startMin || 0));
 
                                     return (
                                         <div
@@ -1678,6 +1697,12 @@ export default function PlanningManager({ data, updateData }) {
                                             </div>
                                             <div className="space-y-1 overflow-y-auto max-h-[82px] custom-scrollbar">
                                                 {dayEvts.slice(0, 4).map(item => {
+                                                    const seg = item.segment;
+                                                    const pillTime = item.is_all_day
+                                                        ? ''
+                                                        : seg?.continuesFromPrevDay
+                                                            ? `↳${seg.continuesToNextDay ? '24h' : formatTimeHM(seg.endDt)}`
+                                                            : `${formatTimeHM(seg.startDt)}${seg?.continuesToNextDay ? '→+1j' : ''}`;
                                                     if (item.kind === 'todo') {
                                                         return (
                                                             <div
@@ -1688,8 +1713,8 @@ export default function PlanningManager({ data, updateData }) {
                                                                 onClick={(e) => { e.stopPropagation(); setSelectedTodoTask(item.data); }}
                                                                 className={`px-1.5 py-0.5 rounded border border-l-[3px] border-l-amber-500 bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200 text-[10px] font-medium truncate flex items-center gap-1 ${item.completed ? 'line-through opacity-50' : ''}`}
                                                             >
-                                                                {!item.is_all_day && (
-                                                                    <span className="font-mono text-[9px] opacity-70 shrink-0">{safeFormatDate(item.start_time, 'HH:mm')}</span>
+                                                                {pillTime && (
+                                                                    <span className="font-mono text-[9px] opacity-70 shrink-0">{pillTime}</span>
                                                                 )}
                                                                 <span className="truncate">{item.title}</span>
                                                             </div>
@@ -1707,8 +1732,8 @@ export default function PlanningManager({ data, updateData }) {
                                                             onClick={(e) => handleEventClick(e, ev)}
                                                             className={`px-1.5 py-0.5 rounded border border-l-[3px] text-[10px] font-medium truncate flex items-center gap-1 ${styleSet.pill} ${isPending ? 'border-dashed' : ''}`}
                                                         >
-                                                            {!ev.is_all_day && (
-                                                                <span className="font-mono text-[9px] opacity-70 shrink-0">{safeFormatDate(ev.start_time, 'HH:mm')}</span>
+                                                            {pillTime && (
+                                                                <span className="font-mono text-[9px] opacity-70 shrink-0">{pillTime}</span>
                                                             )}
                                                             <span className="truncate">{ev.title}</span>
                                                         </div>
@@ -1780,7 +1805,7 @@ export default function PlanningManager({ data, updateData }) {
                                                                 {isPending && <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">En attente</span>}
                                                             </div>
                                                             <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
-                                                                {safeFormatDate(ev.start_time, 'EEEE d MMMM yyyy')} • {ev.is_all_day ? 'Toute la journée' : `${safeFormatDate(ev.start_time, 'HH:mm')} - ${safeFormatDate(ev.end_time, 'HH:mm')}`}
+                                                                {safeFormatDate(ev.start_time, 'EEEE d MMMM yyyy')} • {formatEventTimeSummary(ev.start_time, ev.end_time, ev.is_all_day)}
                                                             </p>
                                                         </div>
                                                     </div>
@@ -2048,25 +2073,80 @@ export default function PlanningManager({ data, updateData }) {
                                         <input type="checkbox" id="allDay" checked={eventForm.isAllDay} onChange={e => setEventForm({ ...eventForm, isAllDay: e.target.checked })} className="w-4 h-4 accent-white rounded" />
                                         <label htmlFor="allDay" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Toute la journée</label>
                                     </div>
-                                    {!eventForm.isAllDay && (
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="text-[11px] font-mono text-zinc-500 uppercase tracking-wide">Heure</label>
-                                                <div className="flex gap-2">
-                                                    <select value={eventForm.startHour} onChange={e => setEventForm({ ...eventForm, startHour: parseInt(e.target.value, 10) })} className="w-full mt-1.5 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 text-sm dark:text-white outline-none">
-                                                        {Array.from({ length: 24 }).map((_, i) => <option key={i} value={i}>{i}h</option>)}
-                                                    </select>
-                                                    <select value={eventForm.startMin} onChange={e => setEventForm({ ...eventForm, startMin: parseInt(e.target.value, 10) })} className="w-full mt-1.5 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 text-sm dark:text-white outline-none">
-                                                        <option value={0}>00</option><option value={15}>15</option><option value={30}>30</option><option value={45}>45</option>
-                                                    </select>
+                                    {!eventForm.isAllDay && (() => {
+                                        const previewRange = resolveOvernightEventRange(
+                                            eventForm.date,
+                                            eventForm.startTime || '09:00',
+                                            eventForm.endTime || '10:00',
+                                            false
+                                        );
+                                        const activeDur = previewRange && !previewRange.error ? previewRange.durationMinutes : eventForm.duration;
+                                        return (
+                                        <div className="space-y-2">
+                                            <div className="grid grid-cols-2 gap-3">
+                                                <div>
+                                                    <label className="text-[11px] font-mono text-zinc-500 uppercase tracking-wide">Début</label>
+                                                    <input
+                                                        type="time"
+                                                        value={eventForm.startTime || '09:00'}
+                                                        onChange={e => {
+                                                            const nextStart = e.target.value;
+                                                            const [sh, sm] = String(nextStart || '09:00').split(':').map(n => parseInt(n, 10));
+                                                            setEventForm(prev => ({
+                                                                ...prev,
+                                                                startTime: nextStart,
+                                                                startHour: Number.isFinite(sh) ? sh : prev.startHour,
+                                                                startMin: Number.isFinite(sm) ? sm : prev.startMin,
+                                                            }));
+                                                        }}
+                                                        className="w-full mt-1.5 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 text-sm dark:text-white outline-none font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="text-[11px] font-mono text-zinc-500 uppercase tracking-wide">Fin</label>
+                                                    <input
+                                                        type="time"
+                                                        value={eventForm.endTime || '10:00'}
+                                                        onChange={e => setEventForm(prev => ({ ...prev, endTime: e.target.value }))}
+                                                        className="w-full mt-1.5 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 text-sm dark:text-white outline-none font-mono"
+                                                    />
                                                 </div>
                                             </div>
-                                            <div>
-                                                <label className="text-[11px] font-mono text-zinc-500 uppercase tracking-wide">Durée</label>
-                                                <select value={eventForm.duration} onChange={e => setEventForm({ ...eventForm, duration: parseInt(e.target.value, 10) })} className="w-full mt-1.5 p-2.5 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800 text-sm dark:text-white outline-none">{durationOptions}</select>
+                                            {previewRange && !previewRange.error && (
+                                                <p className={`text-[11px] font-mono ${previewRange.continuesPastMidnight ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-zinc-500'}`}>
+                                                    {previewRange.continuesPastMidnight
+                                                        ? `Passe minuit → lendemain (${formatShortFrDay(previewRange.endDt)} à ${eventForm.endTime}) · ${formatDurationLabelFr(previewRange.durationMinutes)}`
+                                                        : previewRange.endsAtMidnight
+                                                            ? `Jusqu'à minuit · ${formatDurationLabelFr(previewRange.durationMinutes)}`
+                                                            : `Durée : ${formatDurationLabelFr(previewRange.durationMinutes)}`}
+                                                </p>
+                                            )}
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {[
+                                                    { l: '30m', v: 30 },
+                                                    { l: '1h', v: 60 },
+                                                    { l: '1h30', v: 90 },
+                                                    { l: '2h', v: 120 },
+                                                    { l: '3h', v: 180 },
+                                                    { l: '4h', v: 240 },
+                                                ].map(d => (
+                                                    <button
+                                                        key={d.v}
+                                                        type="button"
+                                                        onClick={() => setEventForm(prev => ({
+                                                            ...prev,
+                                                            duration: d.v,
+                                                            endTime: addMinutesToTimeHM(prev.startTime || '09:00', d.v),
+                                                        }))}
+                                                        className={`px-2 py-1 rounded-lg border text-[11px] font-mono ${!previewRange?.error && activeDur === d.v ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-zinc-50 dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                                    >
+                                                        {d.l}
+                                                    </button>
+                                                ))}
                                             </div>
                                         </div>
-                                    )}
+                                        );
+                                    })()}
                                     {!eventForm.id && (
                                         <div className="p-3 bg-zinc-50 dark:bg-[#09090b] rounded-xl border border-zinc-200 dark:border-zinc-800">
                                             <label className="flex items-center gap-2 cursor-pointer">
@@ -2164,7 +2244,7 @@ export default function PlanningManager({ data, updateData }) {
                                                 <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
                                                     {activeSelectedEvent.is_all_day
                                                         ? `${safeFormatDate(activeSelectedEvent.start_time, 'EEEE d MMMM')} • Toute la journée`
-                                                        : `${safeFormatDate(activeSelectedEvent.start_time, 'EEEE d MMMM • HH:mm')} - ${safeFormatDate(activeSelectedEvent.end_time, 'HH:mm')}`}
+                                                        : `${safeFormatDate(activeSelectedEvent.start_time, 'EEEE d MMMM')} • ${formatEventTimeSummary(activeSelectedEvent.start_time, activeSelectedEvent.end_time, false)}`}
                                                 </p>
                                             </div>
                                         </div>

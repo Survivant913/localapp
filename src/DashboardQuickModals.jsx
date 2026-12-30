@@ -8,11 +8,18 @@ import {
     ArrowUpRight, CalendarClock, CalendarRange, UserPlus, Users, Bell
 } from 'lucide-react';
 import {
-    addDays, addWeeks, addMonths, addMinutes, parse,
-    setHours, setMinutes, isSameDay, isValid, format
+    addDays, addWeeks, addMonths, parse,
+    isValid, format
 } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { supabase } from './supabaseClient';
+import {
+    addMinutesToTimeHM,
+    formatDurationLabelFr,
+    formatEventTimeSummary,
+    formatShortFrDay,
+    resolveOvernightEventRange,
+} from './utils/calendarHelpers';
 import { insertNotifications } from './utils/notificationRouting';
 
 const BUDGET_CATEGORIES = [
@@ -1703,12 +1710,12 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
     const currentEmail = (data?.profile?.email || '').trim().toLowerCase();
 
     const defaultHour = Math.min(22, new Date().getHours() + 1);
+    const defaultStartTime = `${String(defaultHour).padStart(2, '0')}:00`;
     const [title, setTitle] = useState('');
     const [eventDate, setEventDate] = useState(toLocalISO());
     const [isAllDay, setIsAllDay] = useState(false);
-    const [startHour, setStartHour] = useState(defaultHour);
-    const [startMin, setStartMin] = useState(0);
-    const [duration, setDuration] = useState(60);
+    const [startTime, setStartTime] = useState(defaultStartTime);
+    const [endTime, setEndTime] = useState(() => addMinutesToTimeHM(defaultStartTime, 60));
     const [color, setColor] = useState('blue');
     const [recurrence, setRecurrence] = useState(false);
     const [recurrenceType, setRecurrenceType] = useState('weekly');
@@ -1743,35 +1750,47 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
         return out.slice(0, 6);
     }, [data?.all_participants, data?.calendar_events, currentEmail]);
 
-    // Programme du jour choisi + détection de chevauchement horaire
+    const resolvedRange = useMemo(
+        () => resolveOvernightEventRange(eventDate || toLocalISO(), startTime, endTime, isAllDay),
+        [eventDate, startTime, endTime, isAllDay]
+    );
+
+    // Programme du jour choisi + détection de chevauchement horaire (y compris événements à cheval sur minuit)
     const { dayItems, conflictingItems } = useMemo(() => {
         const targetDayObj = parse(eventDate || toLocalISO(), 'yyyy-MM-dd', new Date());
         if (!isValid(targetDayObj)) return { dayItems: [], conflictingItems: [] };
 
-        const slotStart = isAllDay
-            ? setMinutes(setHours(targetDayObj, 0), 0)
-            : setMinutes(setHours(targetDayObj, startHour), startMin);
-        const slotEnd = isAllDay
-            ? setMinutes(setHours(targetDayObj, 23), 59)
-            : addMinutes(slotStart, duration);
+        const dayStart = new Date(targetDayObj.getFullYear(), targetDayObj.getMonth(), targetDayObj.getDate(), 0, 0, 0, 0);
+        const dayEnd = new Date(targetDayObj.getFullYear(), targetDayObj.getMonth(), targetDayObj.getDate() + 1, 0, 0, 0, 0);
+        const slotStart = resolvedRange?.startDt || dayStart;
+        const slotEnd = resolvedRange?.endDt || dayEnd;
 
         const items = [];
+        const allValidTimed = [];
         (data?.calendar_events || []).forEach(ev => {
             if (!ev || !ev.start_time) return;
             const isOwner = !ev.user_id || !currentUserId || ev.user_id === currentUserId;
             if (!isOwner && (ev.my_status || ev.status) === 'declined') return;
             const st = new Date(ev.start_time);
-            if (Number.isNaN(st.getTime()) || !isSameDay(st, targetDayObj)) return;
-            const en = ev.end_time ? new Date(ev.end_time) : addMinutes(st, 60);
-            const validEnd = !Number.isNaN(en.getTime()) ? en : addMinutes(st, 60);
-            items.push({
+            if (Number.isNaN(st.getTime())) return;
+            const en = ev.end_time ? new Date(ev.end_time) : null;
+            const validEnd = (en && !Number.isNaN(en.getTime()) && en > st)
+                ? en
+                : new Date(st.getTime() + 60 * 60000);
+            const itemObj = {
                 id: `ev-${ev.id}`,
                 title: ev.title,
                 isAllDay: Boolean(ev.is_all_day),
                 start: st,
                 end: validEnd,
                 isPending: !isOwner && (ev.my_status || ev.status) === 'pending',
-            });
+            };
+            if (st < dayEnd && validEnd > dayStart) {
+                items.push(itemObj);
+            }
+            if (!itemObj.isAllDay) {
+                allValidTimed.push(itemObj);
+            }
         });
 
         items.sort((a, b) => {
@@ -1779,12 +1798,12 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
             return a.start - b.start;
         });
 
-        const conflicts = isAllDay
+        const conflicts = (isAllDay || !resolvedRange || resolvedRange.error)
             ? []
-            : items.filter(it => !it.isAllDay && slotStart < it.end && slotEnd > it.start);
+            : allValidTimed.filter(it => slotStart < it.end && slotEnd > it.start);
 
         return { dayItems: items, conflictingItems: conflicts };
-    }, [data?.calendar_events, eventDate, isAllDay, startHour, startMin, duration, currentUserId]);
+    }, [data?.calendar_events, eventDate, isAllDay, resolvedRange, currentUserId]);
 
     const addInviteeChip = (email) => {
         if (recurrence) return;
@@ -1829,12 +1848,11 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
         const invitedEmails = [...new Set(rawTokens.filter(em => em !== currentEmail))];
         const finalInvitedStr = recurrence ? '' : invitedEmails.join(', ');
 
-        const newStart = isAllDay
-            ? setMinutes(setHours(baseDate, 0), 0)
-            : setMinutes(setHours(baseDate, startHour), startMin);
-        const newEnd = isAllDay
-            ? setMinutes(setHours(baseDate, 23), 59)
-            : addMinutes(newStart, duration);
+        if (!resolvedRange || resolvedRange.error || !resolvedRange.startDt || !resolvedRange.endDt) {
+            setError(resolvedRange?.error || 'Horaire invalide.');
+            return;
+        }
+        const { startDt: newStart, endDt: newEnd } = resolvedRange;
 
         setIsSaving(true);
         try {
@@ -1971,20 +1989,7 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
         }
     };
 
-    const durationOptions = [];
-    for (let m = 15; m <= 720; m += 15) {
-        const h = Math.floor(m / 60);
-        const min = m % 60;
-        durationOptions.push(
-            <option key={m} value={m}>
-                {h > 0 ? `${h}h` : ''}{min > 0 ? `${h > 0 ? '' : ''}${min}m` : ''}
-            </option>
-        );
-    }
-
-    const endTimePreview = !isAllDay
-        ? format(addMinutes(setMinutes(setHours(new Date(), startHour), startMin), duration), 'HH:mm')
-        : null;
+    const activeDurationMinutes = resolvedRange && !resolvedRange.error ? resolvedRange.durationMinutes : 60;
 
     return (
         <div
@@ -2112,13 +2117,13 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
                     </div>
 
                     <div className="space-y-2.5">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                             <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
                                 <Clock size={11} /> Horaire &amp; Durée
                             </label>
-                            {!isAllDay && (
-                                <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300">
-                                    {String(startHour).padStart(2, '0')}:{String(startMin).padStart(2, '0')} → {endTimePreview}
+                            {!isAllDay && resolvedRange && !resolvedRange.error && (
+                                <span className={`text-[10px] font-mono font-bold ${resolvedRange.continuesPastMidnight ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-700 dark:text-zinc-300'}`}>
+                                    {startTime} → {endTime}{resolvedRange.continuesPastMidnight ? ' (+1j)' : ''} · {formatDurationLabelFr(resolvedRange.durationMinutes)}
                                 </span>
                             )}
                         </div>
@@ -2129,46 +2134,49 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
                             </div>
                         ) : (
                             <>
-                                <div className="grid grid-cols-3 gap-1.5">
-                                    <select
-                                        value={startHour}
-                                        onChange={(e) => setStartHour(parseInt(e.target.value, 10))}
-                                        className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
-                                    >
-                                        {Array.from({ length: 24 }).map((_, h) => (
-                                            <option key={h} value={h}>{String(h).padStart(2, '0')}h</option>
-                                        ))}
-                                    </select>
-                                    <select
-                                        value={startMin}
-                                        onChange={(e) => setStartMin(parseInt(e.target.value, 10))}
-                                        className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
-                                    >
-                                        {[0, 15, 30, 45].map(m => (
-                                            <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
-                                        ))}
-                                    </select>
-                                    <select
-                                        value={duration}
-                                        onChange={(e) => setDuration(parseInt(e.target.value, 10))}
-                                        className="px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono font-bold text-zinc-900 dark:text-white outline-none"
-                                    >
-                                        {durationOptions}
-                                    </select>
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="time"
+                                        value={startTime}
+                                        onChange={(e) => setStartTime(e.target.value)}
+                                        className="flex-1 px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    />
+                                    <span className="text-xs text-zinc-400">→</span>
+                                    <input
+                                        type="time"
+                                        value={endTime}
+                                        onChange={(e) => setEndTime(e.target.value)}
+                                        className="flex-1 px-2.5 py-1.5 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                    />
                                 </div>
+
+                                {resolvedRange?.continuesPastMidnight && (
+                                    <p className="text-[10px] font-mono text-amber-600 dark:text-amber-400">
+                                        Passe minuit → lendemain ({formatShortFrDay(resolvedRange.endDt)} à {endTime})
+                                    </p>
+                                )}
+                                {resolvedRange?.error && (
+                                    <p className="text-[10px] font-mono text-rose-500">{resolvedRange.error}</p>
+                                )}
 
                                 <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] pt-0.5">
                                     <div className="flex gap-1">
-                                        {[9, 14, 18].map(h => (
+                                        {[9, 14, 18, 22].map(h => {
+                                            const hm = `${String(h).padStart(2, '0')}:00`;
+                                            return (
                                             <button
                                                 key={h}
                                                 type="button"
-                                                onClick={() => { setStartHour(h); setStartMin(0); }}
-                                                className={`px-2 py-0.5 rounded border ${startHour === h && startMin === 0 ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                                onClick={() => {
+                                                    setStartTime(hm);
+                                                    setEndTime(addMinutesToTimeHM(hm, activeDurationMinutes));
+                                                }}
+                                                className={`px-2 py-0.5 rounded border ${startTime === hm ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
                                             >
                                                 {h}h
                                             </button>
-                                        ))}
+                                            );
+                                        })}
                                     </div>
                                     <div className="flex gap-1">
                                         {[
@@ -2176,12 +2184,13 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
                                             { l: '1h', v: 60 },
                                             { l: '1h30', v: 90 },
                                             { l: '2h', v: 120 },
+                                            { l: '3h', v: 180 },
                                         ].map(d => (
                                             <button
                                                 key={d.v}
                                                 type="button"
-                                                onClick={() => setDuration(d.v)}
-                                                className={`px-2 py-0.5 rounded border ${duration === d.v ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
+                                                onClick={() => setEndTime(addMinutesToTimeHM(startTime, d.v))}
+                                                className={`px-2 py-0.5 rounded border ${!resolvedRange?.error && activeDurationMinutes === d.v ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] border-transparent font-bold' : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500'}`}
                                             >
                                                 {d.l}
                                             </button>
@@ -2200,7 +2209,7 @@ function EventFocusModal({ onClose, data, updateData, setView }) {
                         <span>
                             Chevauchement détecté avec{' '}
                             <strong>{conflictingItems[0].title}</strong>{' '}
-                            ({format(conflictingItems[0].start, 'HH:mm')} - {format(conflictingItems[0].end, 'HH:mm')})
+                            ({formatEventTimeSummary(conflictingItems[0].start, conflictingItems[0].end, conflictingItems[0].isAllDay)})
                             {conflictingItems.length > 1 ? ` et ${conflictingItems.length - 1} autre(s)` : ''}.
                         </span>
                     </div>

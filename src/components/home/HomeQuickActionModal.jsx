@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Check, CheckSquare, StickyNote, Wallet, X } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { getTodayISO, normalizeBudgetConfig } from '../../utils/budgetEngine';
+import {
+    formatDurationLabelFr,
+    formatShortFrDay,
+    resolveOvernightEventRange,
+} from '../../utils/calendarHelpers';
 import { normalizeEmail } from '../../utils/projectHelpers';
 
 const EVENT_COLORS = [
@@ -334,21 +339,17 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                 setError('Indiquez un titre et une date.');
                 return;
             }
-            const startDt = isAllDay
-                ? new Date(`${eventDate}T00:00:00`)
-                : new Date(`${eventDate}T${eventStart || '09:00'}:00`);
-            const endDt = isAllDay
-                ? new Date(`${eventDate}T23:59:59`)
-                : new Date(`${eventDate}T${eventEnd || eventStart || '10:00'}:00`);
-
-            if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) {
-                setError('Date ou horaire invalide.');
+            const range = resolveOvernightEventRange(
+                eventDate,
+                eventStart || '09:00',
+                eventEnd || eventStart || '10:00',
+                isAllDay
+            );
+            if (range.error || !range.startDt || !range.endDt) {
+                setError(range.error || 'Date ou horaire invalide.');
                 return;
             }
-            if (!isAllDay && endDt <= startDt) {
-                setError("L'heure de fin doit être postérieure à l'heure de début.");
-                return;
-            }
+            const { startDt, endDt } = range;
 
             savingRef.current = true;
             setIsSaving(true);
@@ -594,7 +595,11 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                     </div>
                 )}
 
-                {kind === 'event' && (
+                {kind === 'event' && (() => {
+                    const previewRange = !isAllDay
+                        ? resolveOvernightEventRange(eventDate, eventStart, eventEnd, false)
+                        : null;
+                    return (
                     <div className="space-y-3">
                         <input
                             ref={firstInputRef}
@@ -621,20 +626,31 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                             </label>
                         </div>
                         {!isAllDay && (
-                            <div className="flex items-center gap-2">
-                                <input
-                                    type="time"
-                                    value={eventStart}
-                                    onChange={(e) => setEventStart(e.target.value)}
-                                    className="flex-1 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
-                                />
-                                <span className="text-xs text-zinc-400">→</span>
-                                <input
-                                    type="time"
-                                    value={eventEnd}
-                                    onChange={(e) => setEventEnd(e.target.value)}
-                                    className="flex-1 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
-                                />
+                            <div className="space-y-1.5">
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="time"
+                                        value={eventStart}
+                                        onChange={(e) => setEventStart(e.target.value)}
+                                        className="flex-1 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
+                                    />
+                                    <span className="text-xs text-zinc-400">→</span>
+                                    <input
+                                        type="time"
+                                        value={eventEnd}
+                                        onChange={(e) => setEventEnd(e.target.value)}
+                                        className="flex-1 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
+                                    />
+                                </div>
+                                {previewRange && !previewRange.error && (
+                                    <p className={`text-[11px] font-mono ${previewRange.continuesPastMidnight ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-zinc-500'}`}>
+                                        {previewRange.continuesPastMidnight
+                                            ? `Passe minuit → fin le lendemain (${formatShortFrDay(previewRange.endDt)} à ${eventEnd}) · Durée ${formatDurationLabelFr(previewRange.durationMinutes)}`
+                                            : previewRange.endsAtMidnight
+                                                ? `Jusqu'à minuit · Durée ${formatDurationLabelFr(previewRange.durationMinutes)}`
+                                                : `Durée ${formatDurationLabelFr(previewRange.durationMinutes)}`}
+                                    </p>
+                                )}
                             </div>
                         )}
                         <div className="flex items-center gap-2">
@@ -649,7 +665,8 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                             ))}
                         </div>
                     </div>
-                )}
+                    );
+                })()}
 
                 {error && (
                     <p className="text-xs font-mono text-rose-500">{error}</p>

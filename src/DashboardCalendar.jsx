@@ -6,6 +6,7 @@ import {
     Plus, AlertTriangle, ArrowUpRight, Search, Clock
 } from 'lucide-react';
 import { filterAccessibleTodoLists, hasTodoAccess, isTodoCompleted, parseStrictISODate } from './utils/todoAccess';
+import { formatTimeHM, getEventDaySegment } from './utils/calendarHelpers';
 import { hasProjectAccess, isProjectFinished } from './utils/projectHelpers';
 
 const RANGE_OPTIONS = [7, 14, 30];
@@ -119,38 +120,40 @@ export default function DashboardCalendar({ data, filter, updateData, setView, i
             return accId === String(filter) || targetId === String(filter);
         };
 
-        // 1. Agenda (calendar_events)
+        // 1. Agenda (calendar_events) — avec segmentation sur minuit pour événements à cheval sur 2 jours
         (data?.calendar_events || []).forEach(e => {
-            const isOwner = e.user_id === currentUserId;
+            const isOwner = !currentUserId || !e.user_id || e.user_id === currentUserId;
             const isDeclined = (e.my_status || e.status) === 'declined';
             if (!isOwner && isDeclined) return;
             if (!e.start_time) return;
 
-            const startDt = new Date(e.start_time);
-            if (Number.isNaN(startDt.getTime())) return;
-            const endDt = e.end_time ? new Date(e.end_time) : null;
-            const hasValidEnd = endDt && !Number.isNaN(endDt.getTime()) && endDt > startDt;
-
-            const fmtHM = (dt) => `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-            const timeStr = e.is_all_day
-                ? 'Journée'
-                : (hasValidEnd ? `${fmtHM(startDt)} – ${fmtHM(endDt)}` : fmtHM(startDt));
-            const durationMins = !e.is_all_day && hasValidEnd ? Math.round((endDt - startDt) / 60000) : 0;
             const isPending = !isOwner && (e.my_status || e.status) === 'pending';
 
-            events.push({
-                id: `cal_${e.id}`,
-                type: 'calendar',
-                group: 'calendar',
-                label: isPending ? 'Invitation' : 'Agenda',
-                time: timeStr,
-                sortTime: e.is_all_day ? '00:00' : fmtHM(startDt),
-                durationMins,
-                title: e.title,
-                date: startDt.toLocaleDateString('fr-CA'),
-                isPending,
-                targetView: 'planning',
-                icon: <CalendarIcon size={14} />,
+            daySlots.forEach(slot => {
+                const seg = getEventDaySegment(e.start_time, e.end_time, slot.date, Boolean(e.is_all_day));
+                if (!seg) return;
+
+                const timeStr = seg.isAllDay
+                    ? 'Journée'
+                    : seg.continuesFromPrevDay
+                        ? `↳ ${formatTimeHM(seg.segStart)} – ${seg.continuesToNextDay ? '24:00 (+1j)' : formatTimeHM(seg.segEnd)}`
+                        : `${formatTimeHM(seg.startDt)} – ${formatTimeHM(seg.endDt)}${seg.continuesToNextDay ? ' (+1j)' : ''}`;
+                const durationMins = seg.isAllDay ? 0 : seg.segDuration;
+
+                events.push({
+                    id: `cal_${e.id}_${slot.dateStr}`,
+                    type: 'calendar',
+                    group: 'calendar',
+                    label: isPending ? 'Invitation' : 'Agenda',
+                    time: timeStr,
+                    sortTime: seg.isAllDay || seg.continuesFromPrevDay ? '00:00' : formatTimeHM(seg.startDt),
+                    durationMins,
+                    title: e.title,
+                    date: slot.dateStr,
+                    isPending,
+                    targetView: 'planning',
+                    icon: <CalendarIcon size={14} />,
+                });
             });
         });
 
