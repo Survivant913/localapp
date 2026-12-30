@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { isValidEmail, normalizeEmail } from './projectHelpers.js';
+import { extractHrefDomain, sanitizeExternalHref } from './urlHelpers.js';
 
 export { isValidEmail, normalizeEmail };
 
@@ -1221,6 +1222,20 @@ export const makeDefaultElement = (type, partial = {}) => {
                     caption: String(it.caption ?? ''),
                 }))
             : [];
+        const links = Array.isArray(partial.links)
+            ? partial.links
+                .map((lk) => {
+                    if (!lk || !lk.url) return null;
+                    const safeUrl = sanitizeExternalHref(lk.url);
+                    if (!safeUrl) return null;
+                    return {
+                        id: String(lk.id || createElementId('mbl')),
+                        url: safeUrl,
+                        title: String(lk.title ?? ''),
+                    };
+                })
+                .filter(Boolean)
+            : [];
         const swatches = Array.isArray(partial.swatches) && partial.swatches.length > 0
             ? partial.swatches.map((s) => String(s)).filter((s) => /^#[0-9a-f]{6}$/i.test(s)).slice(0, 10)
             : ['#18181b', '#3b82f6', '#10b981', '#f59e0b'];
@@ -1234,8 +1249,41 @@ export const makeDefaultElement = (type, partial = {}) => {
             title: String(partial.title ?? 'Moodboard'),
             columns: Number(partial.columns) === 3 ? 3 : 2,
             items,
+            links,
             swatches,
             color: partial.color || 'rose',
+            locked: Boolean(partial.locked),
+            zIndex,
+        };
+    }
+
+    if (type === 'bookmarks') {
+        const items = Array.isArray(partial.items)
+            ? partial.items
+                .map((it) => {
+                    if (!it || !it.url) return null;
+                    const safeUrl = sanitizeExternalHref(it.url);
+                    if (!safeUrl) return null;
+                    return {
+                        id: String(it.id || createElementId('bmk')),
+                        url: safeUrl,
+                        title: String(it.title ?? ''),
+                        tag: String(it.tag ?? ''),
+                    };
+                })
+                .filter(Boolean)
+            : [];
+        return {
+            id,
+            type: 'bookmarks',
+            x: Number(partial.x ?? 0),
+            y: Number(partial.y ?? 0),
+            width: Math.max(260, Number(partial.width ?? 360)),
+            height: Math.max(200, Number(partial.height ?? 300)),
+            title: String(partial.title ?? 'Liens & Ressources'),
+            layout: partial.layout === 'grid' ? 'grid' : 'list',
+            items,
+            color: partial.color || 'blue',
             locked: Boolean(partial.locked),
             zIndex,
         };
@@ -1663,8 +1711,21 @@ export const collectElementSearchParts = (el, allElements = []) => {
                 if (it?.caption) parts.push(it.caption);
             }
         }
+        if (Array.isArray(el.links)) {
+            for (const lk of el.links) {
+                if (lk?.title) parts.push(lk.title);
+                if (lk?.url) parts.push(lk.url);
+            }
+        }
         if (Array.isArray(el.swatches)) {
             parts.push(...el.swatches);
+        }
+    }
+    if (el.type === 'bookmarks' && Array.isArray(el.items)) {
+        for (const it of el.items) {
+            if (it?.title) parts.push(it.title);
+            if (it?.url) parts.push(it.url);
+            if (it?.tag) parts.push(it.tag);
         }
     }
     return parts;
@@ -3133,6 +3194,19 @@ export const buildWhiteboardExportSvg = (elements = [], dark = false, targetView
                 const ix = x + 14 + col * (cellW + 4);
                 const iy = y + 40 + row * (cellH + 4);
                 chunks.push(`<image href="${escapeXml(it.src)}" x="${ix}" y="${iy}" width="${Math.max(20, cellW)}" height="${Math.max(20, cellH)}" preserveAspectRatio="xMidYMid slice"/>`);
+            });
+            continue;
+        }
+
+        if (el.type === 'bookmarks') {
+            chunks.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${cardBgHex}" stroke="${c.swatch}" stroke-width="2"/>`);
+            chunks.push(`<text x="${x + 14}" y="${y + 26}" font-family="monospace" font-size="12" font-weight="bold" fill="${inkHex}">${escapeXml(String(el.title || 'Liens & Ressources').slice(0, 38))}</text>`);
+            const links = Array.isArray(el.items) ? el.items.slice(0, 8) : [];
+            links.forEach((lk, idx) => {
+                const ly = y + 52 + idx * 24;
+                if (ly > y + h - 10) return;
+                const label = lk.title || extractHrefDomain(lk.url);
+                chunks.push(`<text x="${x + 16}" y="${ly}" font-family="sans-serif" font-size="11" fill="#2563eb">${escapeXml(String(label).slice(0, 44))}</text>`);
             });
             continue;
         }

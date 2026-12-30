@@ -10,7 +10,7 @@ import {
     Image as ImageIcon, AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
     AlignLeft, AlignCenter, AlignRight, ListChecks, Layers, Stamp, Presentation,
-    BookmarkPlus, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
+    BookmarkPlus, Bookmark, Timer, Download, Play, Pause, RotateCcw, Clipboard, Scissors,
     MessageSquare, Box, History, FileDown, Crosshair, LayoutGrid, Milestone, LocateFixed,
     FileText, BookOpen, Package, PackagePlus, BarChart3, Scale, Gauge, CalendarDays, Heading1,
     Shapes, Search, X, ChevronUp, Filter, Calculator, Images, SlidersHorizontal
@@ -70,7 +70,7 @@ import WhiteboardLayersPanel from './WhiteboardLayersPanel';
 const FOCUSABLE_TOOL_TYPES = new Set([
     'doc', 'notebook', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
     'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
-    'funnel', 'profitability', 'moodboard',
+    'funnel', 'profitability', 'moodboard', 'bookmarks',
 ]);
 
 const TOOLS = [
@@ -93,6 +93,7 @@ const TOOLS = [
     { id: 'profitability', label: 'Simulateur Rentabilité', icon: Calculator },
     { id: 'planner_week', label: 'Planning Semaine', icon: CalendarDays },
     { id: 'moodboard', label: 'Moodboard / Galerie', icon: Images },
+    { id: 'bookmarks', label: 'Tableau de Liens / Ressources', icon: Bookmark },
     { id: 'kanban', label: 'Tableau Kanban (W)', icon: Columns3, key: 'w' },
     { id: 'matrix', label: 'Matrice modulable (Q)', icon: LayoutGrid, key: 'q' },
     { id: 'timeline', label: 'Frise Timeline (J)', icon: Milestone, key: 'j' },
@@ -119,6 +120,7 @@ const getMinSizeForElement = (el) => {
         case 'funnel': return { minW: 320, minH: 230 };
         case 'profitability': return { minW: 320, minH: 250 };
         case 'moodboard': return { minW: 320, minH: 240 };
+        case 'bookmarks': return { minW: 260, minH: 200 };
         case 'planner_week': return { minW: 460, minH: 250 };
         case 'kanban': return { minW: 360, minH: 240 };
         case 'matrix': {
@@ -1166,6 +1168,7 @@ export default function WhiteboardCanvas({
             funnel: [450, 320],
             profitability: [400, 320],
             moodboard: [480, 360],
+            bookmarks: [360, 300],
             planner_week: [760, 340],
             kanban: [680, 360],
             matrix: [640, 480],
@@ -2585,6 +2588,16 @@ export default function WhiteboardCanvas({
                 const w = isClickDrop ? 480 : Math.max(320, draggedW);
                 const h = isClickDrop ? 360 : Math.max(240, draggedH);
                 newEl = makeDefaultElement('moodboard', {
+                    x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
+                    y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
+                    width: w,
+                    height: h,
+                    zIndex: Date.now(),
+                });
+            } else if (inter.tool === 'bookmarks') {
+                const w = isClickDrop ? 360 : Math.max(260, draggedW);
+                const h = isClickDrop ? 300 : Math.max(200, draggedH);
+                newEl = makeDefaultElement('bookmarks', {
                     x: isClickDrop ? inter.startX - w / 2 : Math.min(inter.startX, inter.curX),
                     y: isClickDrop ? inter.startY - h / 2 : Math.min(inter.startY, inter.curY),
                     width: w,
@@ -4790,6 +4803,9 @@ export default function WhiteboardCanvas({
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('moodboard', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Images size={13} /> Moodboard / Galerie
+                                    </button>
+                                    <button type="button" onClick={() => { quickCreateAt('bookmarks', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
+                                        <Bookmark size={13} /> Tableau de Liens
                                     </button>
                                     <button type="button" onClick={() => { quickCreateAt('kanban', { x: contextMenu.worldX, y: contextMenu.worldY }); setContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2">
                                         <Columns3 size={13} /> Tableau Kanban

@@ -14,6 +14,7 @@ import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
 import WhiteboardFunnelBlock from './WhiteboardFunnelBlock';
 import WhiteboardProfitBlock from './WhiteboardProfitBlock';
 import WhiteboardMoodboardBlock from './WhiteboardMoodboardBlock';
+import WhiteboardBookmarksBlock from './WhiteboardBookmarksBlock';
 import WhiteboardNotebookBlock from './WhiteboardNotebookBlock';
 
 const FOCUS_LABELS = {
@@ -27,6 +28,7 @@ const FOCUS_LABELS = {
     funnel: 'Tunnel de Conversion',
     profitability: 'Simulateur Rentabilité',
     moodboard: 'Moodboard',
+    bookmarks: 'Liens & Ressources',
     kanban: 'Tableau Kanban',
     matrix: 'Matrice modulable',
     timeline: 'Frise Chronologique',
@@ -213,6 +215,16 @@ export default function WhiteboardFocusModal({
         if (el.type === 'moodboard') {
             return (
                 <WhiteboardMoodboardBlock
+                    el={el}
+                    canEdit={canEdit}
+                    isFocusMode
+                    onUpdateElement={onUpdateElement}
+                />
+            );
+        }
+        if (el.type === 'bookmarks') {
+            return (
+                <WhiteboardBookmarksBlock
                     el={el}
                     canEdit={canEdit}
                     isFocusMode

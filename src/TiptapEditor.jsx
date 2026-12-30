@@ -11,10 +11,13 @@ import TextAlign from '@tiptap/extension-text-align';
 import { compressImageFileToDataUrl } from './components/whiteboard/WhiteboardMediaModal';
 import {
     getNextImageAttrsForAlign,
+    handleTiptapLinkClick,
+    insertOrApplyTiptapLink,
     normalizeImgAlign,
     normalizeImgWidth,
     TaskList,
     TextColor,
+    TIPTAP_LINK_HTML_ATTRIBUTES,
 } from './utils/tiptapExtensions';
 import {
     InteractiveCallout,
@@ -111,9 +114,9 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
                 codeBlock: false,
                 link: {
                     openOnClick: false,
-                    HTMLAttributes: {
-                        class: 'text-blue-600 dark:text-blue-400 underline underline-offset-2 cursor-pointer',
-                    },
+                    autolink: true,
+                    linkOnPaste: true,
+                    HTMLAttributes: TIPTAP_LINK_HTML_ATTRIBUTES,
                 },
             }),
             ResizableImage,
@@ -139,6 +142,7 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
             }),
         ],
         editorProps: {
+            handleClick: (view, pos, event) => handleTiptapLinkClick(view, pos, event),
             handlePaste: (_view, event) => {
                 const file = Array.from(event.clipboardData?.files || []).find((f) => f.type?.startsWith('image/'));
                 if (!file) return false;
@@ -224,13 +228,8 @@ function TiptapEditorCore({ pageId, initialTitle, initialContent, onUpdate, curr
     const applyLink = (e) => {
         e.preventDefault();
         if (!editor) return;
-        const cleanUrl = linkUrl.trim();
-        if (!cleanUrl) {
-            editor.chain().focus().unsetLink().run();
-        } else {
-            const href = /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `https://${cleanUrl}`;
-            editor.chain().focus().extendMarkRange('link').setLink({ href }).run();
-        }
+        const result = insertOrApplyTiptapLink(editor, linkUrl);
+        if (result === false) return;
         setShowLinkInput(false);
         setLinkUrl('');
     };

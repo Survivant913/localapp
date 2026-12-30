@@ -1,4 +1,73 @@
 import { Mark, Node, mergeAttributes, wrappingInputRule } from '@tiptap/core';
+import { sanitizeExternalHref, extractHrefDomain } from './urlHelpers.js';
+
+export { sanitizeExternalHref, extractHrefDomain };
+
+export const TIPTAP_LINK_HTML_ATTRIBUTES = {
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    class: 'text-blue-600 dark:text-blue-400 underline underline-offset-2 cursor-pointer hover:opacity-80 transition-opacity',
+    title: 'Clic : ouvrir dans un nouvel onglet · Alt+Clic : modifier',
+};
+
+export const handleTiptapLinkClick = (_view, _pos, event, openFn = null) => {
+    if (!event) return false;
+    if (typeof event.button === 'number' && event.button !== 0) return false;
+    if (event.altKey) return false;
+
+    const rawTarget = event.target;
+    const elTarget = rawTarget && rawTarget.nodeType === 3 ? rawTarget.parentElement : rawTarget;
+    const anchor = elTarget?.closest?.('a[href]');
+    if (!anchor) return false;
+
+    const safeHref = sanitizeExternalHref(anchor.getAttribute('href'));
+    if (!safeHref) return false;
+
+    event.preventDefault?.();
+    event.stopPropagation?.();
+
+    const launcher =
+        typeof openFn === 'function'
+            ? openFn
+            : (url) => {
+                if (typeof window !== 'undefined' && typeof window.open === 'function') {
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                }
+            };
+    launcher(safeHref);
+    return true;
+};
+
+export const insertOrApplyTiptapLink = (editor, rawUrl) => {
+    if (!editor) return null;
+    const clean = String(rawUrl || '').trim();
+    if (!clean) {
+        editor.chain().focus().unsetLink().run();
+        return null;
+    }
+    const safeHref = sanitizeExternalHref(clean);
+    if (!safeHref) return false;
+
+    const isEmpty = Boolean(editor.state?.selection?.empty);
+    const alreadyInLink = editor.isActive('link');
+    if (isEmpty && !alreadyInLink) {
+        editor
+            .chain()
+            .focus()
+            .insertContent([
+                {
+                    type: 'text',
+                    text: safeHref,
+                    marks: [{ type: 'link', attrs: { href: safeHref } }],
+                },
+                { type: 'text', text: ' ' },
+            ])
+            .run();
+    } else {
+        editor.chain().focus().extendMarkRange('link').setLink({ href: safeHref }).run();
+    }
+    return safeHref;
+};
 
 export const normalizeImgWidth = (raw) => {
     const str = String(raw || '').trim();

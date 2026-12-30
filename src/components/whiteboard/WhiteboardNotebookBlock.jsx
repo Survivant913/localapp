@@ -39,10 +39,13 @@ import {
 } from 'lucide-react';
 import {
     getNextImageAttrsForAlign,
+    handleTiptapLinkClick,
+    insertOrApplyTiptapLink,
     normalizeImgAlign,
     normalizeImgWidth,
     TaskList,
     TextColor,
+    TIPTAP_LINK_HTML_ATTRIBUTES,
 } from '../../utils/tiptapExtensions';
 import {
     InteractiveCallout,
@@ -101,9 +104,9 @@ function NotebookRichEditor({
                 heading: { levels: [1, 2, 3] },
                 link: {
                     openOnClick: false,
-                    HTMLAttributes: {
-                        class: 'text-blue-600 dark:text-blue-400 underline underline-offset-2 cursor-pointer',
-                    },
+                    autolink: true,
+                    linkOnPaste: true,
+                    HTMLAttributes: TIPTAP_LINK_HTML_ATTRIBUTES,
                 },
             }),
             ResizableImage,
@@ -117,6 +120,7 @@ function NotebookRichEditor({
         content: initialHtml,
         editable: !isLocked,
         editorProps: {
+            handleClick: (view, pos, event) => handleTiptapLinkClick(view, pos, event),
             attributes: {
                 class: `prose dark:prose-invert max-w-none focus:outline-none ${
                     isFocusMode
@@ -202,14 +206,8 @@ function NotebookRichEditor({
 
     const applyLink = (e) => {
         e.preventDefault();
-        const trimmed = linkUrl.trim();
-        if (!trimmed) {
-            editor?.chain().focus().unsetLink().run();
-            setShowLinkInput(false);
-            return;
-        }
-        const safe = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-        editor?.chain().focus().setLink({ href: safe }).run();
+        const res = insertOrApplyTiptapLink(editor, linkUrl);
+        if (res === false) return;
         setShowLinkInput(false);
         setLinkUrl('');
     };

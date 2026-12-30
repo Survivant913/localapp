@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Images, Plus, Trash2, GripVertical, Upload, Link2, Columns2, Columns3, X } from 'lucide-react';
+import { Images, Plus, Trash2, GripVertical, Upload, Link2, Columns2, Columns3, X, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import { createElementId, getWhiteboardColor } from '../../utils/whiteboardEngine';
+import { extractHrefDomain, sanitizeExternalHref } from '../../utils/urlHelpers';
 import { compressImageFileToDataUrl } from './WhiteboardMediaModal';
 
 const handleFieldKeyDown = (e) => {
@@ -20,8 +21,11 @@ export default function WhiteboardMoodboardBlock({
     onSelectElement,
 }) {
     const [showUrlForm, setShowUrlForm] = useState(false);
+    const [showBookmarkForm, setShowBookmarkForm] = useState(false);
     const [urlDraft, setUrlDraft] = useState('');
     const [captionDraft, setCaptionDraft] = useState('');
+    const [linkUrlDraft, setLinkUrlDraft] = useState('');
+    const [linkTitleDraft, setLinkTitleDraft] = useState('');
     const [newSwatch, setNewSwatch] = useState('#6366f1');
     const [busy, setBusy] = useState(false);
     const [isDropHot, setIsDropHot] = useState(false);
@@ -29,6 +33,7 @@ export default function WhiteboardMoodboardBlock({
     const color = getWhiteboardColor(el.color);
     const isLocked = Boolean(el.locked) || !canEdit;
     const items = Array.isArray(el.items) ? el.items : [];
+    const links = Array.isArray(el.links) ? el.links : [];
     const swatches = Array.isArray(el.swatches) ? el.swatches : [];
     const cols = Number(el.columns) === 3 ? 3 : 2;
 
@@ -92,6 +97,27 @@ export default function WhiteboardMoodboardBlock({
     const deleteImage = (itemId) => {
         if (isLocked) return;
         onUpdateElement(el.id, { items: items.filter((it) => it.id !== itemId) });
+    };
+
+    const handleAddBookmark = (e) => {
+        e?.preventDefault();
+        if (isLocked) return;
+        const safeUrl = sanitizeExternalHref(linkUrlDraft);
+        if (!safeUrl) return;
+        const nextLink = {
+            id: createElementId('mbl'),
+            url: safeUrl,
+            title: linkTitleDraft.trim(),
+        };
+        onUpdateElement(el.id, { links: [...links, nextLink] });
+        setLinkUrlDraft('');
+        setLinkTitleDraft('');
+        setShowBookmarkForm(false);
+    };
+
+    const deleteBookmark = (linkId) => {
+        if (isLocked) return;
+        onUpdateElement(el.id, { links: links.filter((lk) => lk.id !== linkId) });
     };
 
     const addSwatch = (hex) => {
@@ -162,7 +188,10 @@ export default function WhiteboardMoodboardBlock({
                             </label>
                             <button
                                 type="button"
-                                onClick={() => setShowUrlForm((v) => !v)}
+                                onClick={() => {
+                                    setShowBookmarkForm(false);
+                                    setShowUrlForm((v) => !v);
+                                }}
                                 className={`p-1 rounded border transition-colors ${
                                     showUrlForm
                                         ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
@@ -170,7 +199,22 @@ export default function WhiteboardMoodboardBlock({
                                 }`}
                                 title="Ajouter une image par lien URL"
                             >
-                                <Link2 size={11} />
+                                <ImageIcon size={11} />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowUrlForm(false);
+                                    setShowBookmarkForm((v) => !v);
+                                }}
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold flex items-center gap-1 transition-colors ${
+                                    showBookmarkForm
+                                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-black border-zinc-900 dark:border-white'
+                                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
+                                }`}
+                                title="Ajouter un lien web de référence"
+                            >
+                                <Link2 size={10} /> Lien
                             </button>
                         </>
                     )}
@@ -198,7 +242,7 @@ export default function WhiteboardMoodboardBlock({
                         value={urlDraft}
                         onKeyDown={handleFieldKeyDown}
                         onChange={(e) => setUrlDraft(e.target.value)}
-                        placeholder="https://..."
+                        placeholder="URL image (https://...)"
                         className="flex-1 min-w-0 px-2 py-1 rounded bg-white dark:bg-[#141417] border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-900 dark:text-white outline-none"
                     />
                     <input
@@ -210,6 +254,35 @@ export default function WhiteboardMoodboardBlock({
                         className="w-24 px-2 py-1 rounded bg-white dark:bg-[#141417] border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-900 dark:text-white outline-none"
                     />
                     <button type="submit" disabled={!urlDraft.trim()} className="px-2 py-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-black text-[10px] font-mono font-bold disabled:opacity-30">
+                        <Plus size={11} />
+                    </button>
+                </form>
+            )}
+
+            {showBookmarkForm && !isLocked && (
+                <form
+                    onSubmit={handleAddBookmark}
+                    onPointerDown={keepSelectNoDrag}
+                    className="px-3 py-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex items-center gap-1.5 shrink-0"
+                >
+                    <input
+                        autoFocus
+                        type="text"
+                        value={linkUrlDraft}
+                        onKeyDown={handleFieldKeyDown}
+                        onChange={(e) => setLinkUrlDraft(e.target.value)}
+                        placeholder="https://site.com *"
+                        className="flex-1 min-w-0 px-2 py-1 rounded bg-white dark:bg-[#141417] border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono text-zinc-900 dark:text-white outline-none"
+                    />
+                    <input
+                        type="text"
+                        value={linkTitleDraft}
+                        onKeyDown={handleFieldKeyDown}
+                        onChange={(e) => setLinkTitleDraft(e.target.value)}
+                        placeholder="Nom du lien"
+                        className="w-28 px-2 py-1 rounded bg-white dark:bg-[#141417] border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-900 dark:text-white outline-none"
+                    />
+                    <button type="submit" disabled={!sanitizeExternalHref(linkUrlDraft)} className="px-2 py-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-black text-[10px] font-mono font-bold disabled:opacity-30">
                         <Plus size={11} />
                     </button>
                 </form>
@@ -260,9 +333,50 @@ export default function WhiteboardMoodboardBlock({
                     )}
                 </div>
                 <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                    {items.length} photo{items.length > 1 ? 's' : ''}
+                    {items.length} photo{items.length > 1 ? 's' : ''}{links.length > 0 ? ` · ${links.length} lien${links.length > 1 ? 's' : ''}` : ''}
                 </span>
             </div>
+
+            {links.length > 0 && (
+                <div
+                    onPointerDown={keepSelectNoDrag}
+                    className="px-2.5 py-2 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/30 dark:bg-[#0c0c0f] flex flex-wrap gap-1.5 shrink-0"
+                >
+                    {links.map((lk) => {
+                        const safe = sanitizeExternalHref(lk.url);
+                        if (!safe) return null;
+                        const label = lk.title || extractHrefDomain(safe);
+                        return (
+                            <div
+                                key={lk.id}
+                                className="group/mblk inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#141417] hover:border-blue-500/45 transition-colors max-w-[200px]"
+                            >
+                                <a
+                                    href={safe}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline truncate"
+                                    title={`Ouvrir ${safe}`}
+                                >
+                                    <ExternalLink size={10} className="shrink-0" />
+                                    <span className="truncate">{label}</span>
+                                </a>
+                                {!isLocked && (
+                                    <button
+                                        type="button"
+                                        onClick={() => deleteBookmark(lk.id)}
+                                        className="text-zinc-400 hover:text-rose-500 opacity-60 hover:opacity-100 shrink-0"
+                                        title="Retirer ce lien"
+                                    >
+                                        <X size={10} />
+                                    </button>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
 
             {/* GRILLE PHOTOS */}
             <div
@@ -270,12 +384,16 @@ export default function WhiteboardMoodboardBlock({
                 onWheel={(e) => e.stopPropagation()}
                 className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-2.5"
             >
-                {items.length === 0 ? (
+                {items.length === 0 && links.length === 0 ? (
                     <div className="w-full h-full min-h-[120px] rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center text-center p-4 gap-2 text-zinc-400">
                         <Images size={22} className="opacity-60" />
                         <p className="text-[11px] font-mono">
-                            Déposez des photos ici ou cliquez sur « Photos » / lien
+                            Déposez des photos ici ou ajoutez des photos / liens
                         </p>
+                    </div>
+                ) : items.length === 0 ? (
+                    <div className="text-center py-6 text-[11px] font-mono text-zinc-400">
+                        Aucune photo ajoutée (déposez des images ou cliquez sur « Photos »)
                     </div>
                 ) : (
                     <div

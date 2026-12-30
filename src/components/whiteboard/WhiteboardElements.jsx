@@ -19,12 +19,13 @@ import WhiteboardWeekPlannerBlock from './WhiteboardWeekPlannerBlock';
 import WhiteboardFunnelBlock from './WhiteboardFunnelBlock';
 import WhiteboardProfitBlock from './WhiteboardProfitBlock';
 import WhiteboardMoodboardBlock from './WhiteboardMoodboardBlock';
+import WhiteboardBookmarksBlock from './WhiteboardBookmarksBlock';
 import WhiteboardNotebookBlock from './WhiteboardNotebookBlock';
 
 const FOCUSABLE_TYPES = new Set([
     'doc', 'notebook', 'table', 'kanban', 'matrix', 'timeline', 'checklist', 'card',
     'sticky', 'text', 'chart', 'scorecard', 'kpi', 'planner_week',
-    'funnel', 'profitability', 'moodboard',
+    'funnel', 'profitability', 'moodboard', 'bookmarks',
 ]);
 
 const STAMP_ICON_MAP = {
@@ -681,6 +682,18 @@ function WhiteboardElementCard({
             );
         }
 
+        if (el.type === 'bookmarks') {
+            return (
+                <WhiteboardBookmarksBlock
+                    el={el}
+                    canEdit={canEdit}
+                    onUpdateElement={onUpdateElement}
+                    onDeleteElement={onDeleteElement}
+                    onSelectElement={handleSelectChild}
+                />
+            );
+        }
+
         if (el.type === 'mindmap_node') {
             const isRoot = Boolean(el.isRoot || !el.parentId);
             return (
@@ -884,9 +897,23 @@ function WhiteboardElementCard({
                             />
                         </div>
                     ) : (
-                        <p className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
-                            {el.note || el.url || 'Double-cliquez pour configurer le lien'}
-                        </p>
+                        safeHref ? (
+                            <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onPointerDown={stopPropagation}
+                                onClick={stopPropagation}
+                                className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline truncate block"
+                                title={`Ouvrir ${safeHref}`}
+                            >
+                                {el.note || el.url || domain}
+                            </a>
+                        ) : (
+                            <p className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
+                                {el.note || el.url || 'Double-cliquez pour configurer le lien'}
+                            </p>
+                        )
                     )}
                 </div>
             );

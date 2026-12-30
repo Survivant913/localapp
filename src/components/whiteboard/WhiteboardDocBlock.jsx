@@ -3,8 +3,13 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
     FileText, GripVertical, Trash2, Heading1, Heading2, Pilcrow,
-    List, ListOrdered, Quote, Minus, Bold, Italic
+    List, ListOrdered, Quote, Minus, Bold, Italic, Link2, Unlink, Check, X
 } from 'lucide-react';
+import {
+    handleTiptapLinkClick,
+    insertOrApplyTiptapLink,
+    TIPTAP_LINK_HTML_ATTRIBUTES,
+} from '../../utils/tiptapExtensions';
 import { docBlocksToHtml, getWhiteboardColor, stripHtmlToText } from '../../utils/whiteboardEngine';
 
 export default function WhiteboardDocBlock({
@@ -16,6 +21,8 @@ export default function WhiteboardDocBlock({
     onSelectElement,
 }) {
     const [, setUiTick] = useState(0);
+    const [showLinkInput, setShowLinkInput] = useState(false);
+    const [linkUrl, setLinkUrl] = useState('');
     const color = getWhiteboardColor(el.color);
     const isLocked = Boolean(el.locked) || !canEdit;
 
@@ -38,11 +45,18 @@ export default function WhiteboardDocBlock({
         extensions: [
             StarterKit.configure({
                 heading: { levels: [1, 2, 3] },
+                link: {
+                    openOnClick: false,
+                    autolink: true,
+                    linkOnPaste: true,
+                    HTMLAttributes: TIPTAP_LINK_HTML_ATTRIBUTES,
+                },
             }),
         ],
         content: initialHtml,
         editable: !isLocked,
         editorProps: {
+            handleClick: (view, pos, event) => handleTiptapLinkClick(view, pos, event),
             attributes: {
                 class: `prose dark:prose-invert max-w-none focus:outline-none ${
                     isFocusMode ? 'text-sm sm:text-base leading-relaxed [&_h1]:text-xl [&_h2]:text-base' : 'text-xs leading-snug [&_h1]:text-sm [&_h2]:text-xs'
@@ -152,7 +166,31 @@ export default function WhiteboardDocBlock({
             active: false,
             run: () => editor.chain().focus().setHorizontalRule().run(),
         },
+        { sep: true },
+        {
+            id: 'link',
+            label: editor.isActive('link') ? 'Retirer le lien' : 'Ajouter un lien',
+            icon: editor.isActive('link') ? Unlink : Link2,
+            active: editor.isActive('link') || showLinkInput,
+            run: () => {
+                if (editor.isActive('link')) {
+                    editor.chain().focus().unsetLink().run();
+                    setShowLinkInput(false);
+                } else {
+                    setLinkUrl(editor.getAttributes('link').href || '');
+                    setShowLinkInput((v) => !v);
+                }
+            },
+        },
     ] : [];
+
+    const applyLink = (e) => {
+        e.preventDefault();
+        const res = insertOrApplyTiptapLink(editor, linkUrl);
+        if (res === false) return;
+        setShowLinkInput(false);
+        setLinkUrl('');
+    };
 
     return (
         <div className={`w-full h-full rounded-xl border-2 ${color.cardBorder} bg-white dark:bg-[#141417] shadow-md flex flex-col overflow-hidden select-none`}>
@@ -231,6 +269,27 @@ export default function WhiteboardDocBlock({
                         );
                     })}
                 </div>
+            )}
+
+            {showLinkInput && !isLocked && (
+                <form
+                    onSubmit={applyLink}
+                    onPointerDown={keepSelectNoDrag}
+                    className="px-2.5 py-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] flex items-center gap-1.5 shrink-0"
+                >
+                    <Link2 size={12} className="text-zinc-400 shrink-0" />
+                    <input
+                        autoFocus
+                        type="text"
+                        value={linkUrl}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onChange={(e) => setLinkUrl(e.target.value)}
+                        placeholder="https://exemple.com"
+                        className="flex-1 min-w-0 px-2 py-0.5 rounded bg-white dark:bg-[#141417] border border-zinc-200 dark:border-zinc-800 text-[11px] outline-none text-zinc-900 dark:text-white"
+                    />
+                    <button type="submit" className="p-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]"><Check size={11} /></button>
+                    <button type="button" onClick={() => setShowLinkInput(false)} className="p-1 text-zinc-400 hover:text-zinc-600"><X size={11} /></button>
+                </form>
             )}
 
             {/* ÉDITEUR WYSIWYG */}
