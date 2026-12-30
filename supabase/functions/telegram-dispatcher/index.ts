@@ -2250,6 +2250,7 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
     if (!raw) return { intent: 'menu' as const, isGreeting: false };
 
     if (/^\/(start|menu)(?:@\w+)?$/i.test(raw)) return { intent: 'menu' as const, isGreeting: false };
+    if (/^\/(bilan|detail)(?:@\w+)?$/i.test(raw)) return { intent: 'detailed_bilan' as const };
     if (/^\/(aide|help)(?:@\w+)?$/i.test(raw)) return { intent: 'help' as const };
     if (/^\/(annuler|cancel|stop)(?:@\w+)?$/i.test(raw)) return { intent: 'cancel' as const };
     if (/^\/briefing(?:@\w+)?$/i.test(raw)) return { intent: 'briefing' as const };
@@ -2268,7 +2269,7 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
         return { intent: 'thanks' as const };
     }
 
-    if (/^(?:aide|help|\?|tu sais faire quoi|tu peux faire quoi|tu fais quoi|c'est quoi les commandes|comment ca marche|commandes|exemples)[\s!?.,:;]*$/i.test(rawNorm)) {
+    if (/^(?:aide|help|\?|tu sais faire quoi|tu peux faire quoi|tu fais quoi|c'est quoi les commandes|comment ca marche|commandes)[\s!?.,:;]*$/i.test(rawNorm)) {
         return { intent: 'help' as const };
     }
 
@@ -2281,6 +2282,13 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
 
     if (/\b(?:bilan hebdo|bilan de la semaine|recap de la semaine|recap semaine|resume semaine|resume de la semaine|rapport hebdo|ma semaine)\b/i.test(norm)) {
         return { intent: 'weekly_review' as const };
+    }
+
+    if (
+        /\b(?:bilan detaille|bilan approfondi|voir plus|resume detaille|bilan complet)\b/i.test(norm) ||
+        /^bilan[\s!?.,]*$/i.test(norm)
+    ) {
+        return { intent: 'detailed_bilan' as const };
     }
 
     if (
@@ -2510,8 +2518,901 @@ const buildHabitPendingKeyboard = (params: {
     return { inline_keyboard: rows };
 };
 
+const formatEuroProseBot = (amount: number, showSign = false): string => {
+    const n = Math.round((Number(amount) || 0) * 100) / 100;
+    const sign = n < 0 ? '-' : (showSign && n > 0 ? '+' : '');
+    const absVal = Math.abs(n);
+    const hasDecimals = Math.round(absVal * 100) % 100 !== 0;
+    const formatted = absVal.toLocaleString('fr-FR', {
+        minimumFractionDigits: hasDecimals ? 2 : 0,
+        maximumFractionDigits: hasDecimals ? 2 : 0,
+    });
+    return `${sign}${formatted} €`;
+};
+
+const formatNamedListBot = <T,>(items: T[], getLabel: (x: T) => string, maxItems = 4): string => {
+    const labels = (items || []).map(getLabel).filter(Boolean);
+    if (labels.length === 0) return '';
+    if (labels.length === 1) return labels[0];
+    if (labels.length <= maxItems) {
+        return `${labels.slice(0, -1).join(', ')} et ${labels[labels.length - 1]}`;
+    }
+    const kept = labels.slice(0, maxItems);
+    const remaining = labels.length - maxItems;
+    return `${kept.join(', ')} et ${remaining} autre${remaining > 1 ? 's' : ''}`;
+};
+
+const formatRelativeWhenBot = (targetISO: string, todayISO: string, mode: 'echeance' | 'prevu_f' | 'plain' = 'echeance'): string => {
+    const clean = String(targetISO || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return '';
+    const diff = Math.round(
+        (new Date(`${clean}T12:00:00Z`).getTime() - new Date(`${todayISO}T12:00:00Z`).getTime()) / 86400_000
+    );
+    if (mode === 'echeance') {
+        if (diff === 0) return 'arrive à échéance aujourd’hui';
+        if (diff === 1) return 'arrive à échéance demain';
+        if (diff === 2) return 'arrive à échéance après-demain';
+        if (diff > 2) return `arrive à échéance ${formatFrDayHeader(clean).toLowerCase()}`;
+        if (diff === -1) return 'était prévu pour hier';
+        return `a ${Math.abs(diff)} jours de retard`;
+    }
+    if (mode === 'prevu_f') {
+        if (diff === 0) return 'aujourd’hui';
+        if (diff === 1) return 'demain';
+        if (diff === -1) return 'prévue hier';
+        if (diff < -1) return `prévue le ${toShortDateFr(clean)}`;
+        return `le ${toShortDateFr(clean)}`;
+    }
+    if (diff === 0) return 'aujourd’hui';
+    if (diff === 1) return 'demain';
+    if (diff === 2) return 'après-demain';
+    return formatFrDayHeader(clean).toLowerCase();
+};
+
+const formatDurationShortBot = (mins: number): string => {
+    const m = Math.max(0, Math.round(Number(mins) || 0));
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h > 0 && rem > 0) return `${h}h${String(rem).padStart(2, '0')}`;
+    if (h > 0) return `${h}h`;
+    return `${m} min`;
+};
+
+const advancePeriodDateISO = (dateISO: string, periodicity: Record<string, any> = {}): string => {
+    const [y, m, d] = dateISO.split('-').map(Number);
+    const unit = String(periodicity?.type || periodicity?.unite || 'months').toLowerCase();
+    const interval = Math.max(1, parseInt(String(periodicity?.interval ?? periodicity?.intervalle ?? 1), 10) || 1);
+    if (unit === 'days' || unit === 'day' || unit === 'jours' || unit === 'jour') {
+        return addDaysISO(dateISO, interval);
+    }
+    if (unit === 'weeks' || unit === 'week' || unit === 'semaines' || unit === 'semaine') {
+        return addDaysISO(dateISO, interval * 7);
+    }
+    if (unit === 'years' || unit === 'year' || unit === 'ans' || unit === 'an') {
+        const nextDt = new Date(Date.UTC(y + interval, (m || 1) - 1, d || 1));
+        return nextDt.toISOString().slice(0, 10);
+    }
+    const targetMonth = (m || 1) - 1 + interval;
+    const anchorDay = Number(periodicity?.dayOfMonth) || d || 1;
+    const lastDayOfTarget = new Date(Date.UTC(y, targetMonth + 1, 0)).getUTCDate();
+    const clampedDay = Math.min(anchorDay, lastDayOfTarget);
+    return new Date(Date.UTC(y, targetMonth, clampedDay)).toISOString().slice(0, 10);
+};
+
+const getCycleDaysAvgBot = (periodicity: Record<string, any> = {}): number => {
+    const unit = String(periodicity?.type || periodicity?.unite || 'months').toLowerCase();
+    const interval = Math.max(1, parseInt(String(periodicity?.interval ?? periodicity?.intervalle ?? 1), 10) || 1);
+    if (unit === 'days' || unit === 'day' || unit === 'jours' || unit === 'jour') return interval;
+    if (unit === 'weeks' || unit === 'week' || unit === 'semaines' || unit === 'semaine') return interval * 7;
+    if (unit === 'years' || unit === 'year' || unit === 'ans' || unit === 'an') return interval * 365.25;
+    return interval * 30.4375;
+};
+
+const buildTelegramSecretaryViews = (params: {
+    userId: string;
+    userEmail: string;
+    firstName?: string;
+    timezone: string;
+    now: Date;
+    profSettings: Record<string, any>;
+    accounts: any[];
+    accountShares: any[];
+    transactions: any[];
+    safetyBases: any[];
+    scheduled: any[];
+    recurring: any[];
+    plannerItems: any[];
+    invoices: any[];
+    calendarEvents: any[];
+    eventParticipants: any[];
+    todos: any[];
+    todoLists: any[];
+    todoListShares: any[];
+    projects: any[];
+    projectShares: any[];
+    habits: any[];
+    habitLogs: any[];
+}) => {
+    const {
+        userId,
+        userEmail,
+        firstName = '',
+        timezone,
+        now,
+        profSettings = {},
+        accounts = [],
+        accountShares = [],
+        transactions = [],
+        safetyBases = [],
+        scheduled = [],
+        recurring = [],
+        plannerItems = [],
+        invoices = [],
+        calendarEvents = [],
+        eventParticipants = [],
+        todos = [],
+        todoLists = [],
+        todoListShares = [],
+        projects = [],
+        projectShares = [],
+        habits = [],
+        habitLogs = [],
+    } = params;
+
+    const cleanEmail = normalizeEmail(userEmail);
+    const locNow = getLocalDateAndMinutes(now, timezone);
+    const todayISO = locNow.dateISO;
+    const hourNow = Math.floor(locNow.minutesOfDay / 60);
+    const weekdayNow = getLocalWeekdayNumber(now, timezone);
+    const isSunday = weekdayNow === 0;
+    const period = hourNow >= 5 && hourNow < 12 ? 'morning' : hourNow >= 12 && hourNow < 18 ? 'afternoon' : 'evening';
+
+    const tomorrowISO = addDaysISO(todayISO, 1);
+    const soonLimitISO = addDaysISO(todayISO, 3);
+    const last30StartISO = addDaysISO(todayISO, -29);
+    const [yNow, mNow, dNow] = todayISO.split('-').map(Number);
+    const daysInMonth = yNow && mNow ? new Date(Date.UTC(yNow, mNow, 0)).getUTCDate() : 30;
+    const daysLeftInMonth = Math.max(1, daysInMonth - (dNow || 1) + 1);
+    const monthPrefix = todayISO.slice(0, 7);
+    const monthEndISO = `${monthPrefix}-${String(daysInMonth).padStart(2, '0')}`;
+
+    const dayIdxMon0 = (weekdayNow + 6) % 7;
+    const weekStartISO = addDaysISO(todayISO, -dayIdxMon0);
+    const weekEndISO = addDaysISO(weekStartISO, 6);
+    const prevWeekStartISO = addDaysISO(weekStartISO, -7);
+    const prevWeekEndISO = addDaysISO(weekStartISO, -1);
+    const nextWeekStartISO = addDaysISO(weekStartISO, 7);
+    const nextWeekEndISO = addDaysISO(nextWeekStartISO, 6);
+
+    const displayFirst = firstName ? firstName.trim().split(/\s+/)[0] : '';
+    const capFirst = displayFirst ? displayFirst.charAt(0).toUpperCase() + displayFirst.slice(1) : '';
+    const salutation = isSunday
+        ? `Bon dimanche${capFirst ? ` ${capFirst}` : ''}`
+        : period === 'morning'
+            ? `Bonjour${capFirst ? ` ${capFirst}` : ''}`
+            : period === 'afternoon'
+                ? `Bon après-midi${capFirst ? ` ${capFirst}` : ''}`
+                : `Bonsoir${capFirst ? ` ${capFirst}` : ''}`;
+
+    // --- 1. COMPTES, TRÉSORERIE & FLUX ---
+    const sharedAccIds = new Set<string>(
+        accountShares
+            .filter((s) => cleanEmail && normalizeEmail(s?.user_email) === cleanEmail)
+            .map((s) => String(s.account_id))
+    );
+    const accessibleAccounts = accounts.filter(
+        (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === userId || sharedAccIds.has(String(a.id)))
+    );
+    const hiddenSet = new Set((Array.isArray(profSettings.hidden_accounts) ? profSettings.hidden_accounts : []).map(String));
+    const visibleAccounts = accessibleAccounts.filter((a) => !hiddenSet.has(String(a.id)));
+    const activeAccounts = visibleAccounts.length > 0 ? visibleAccounts : accessibleAccounts;
+    const activeAccIds = new Set(activeAccounts.map((a) => String(a.id)));
+
+    const balByAcc = new Map<string, number>();
+    let todaySpent = 0;
+    let todayIncome = 0;
+    const todaySpentByCat = new Map<string, number>();
+    let monthSpent = 0;
+    let monthIncome = 0;
+    let last30Spent = 0;
+    const activeSpendDays30 = new Set<string>();
+    let weekSpent = 0;
+    let weekIncome = 0;
+    const weekSpentByCat = new Map<string, number>();
+    let prevWeekSpent = 0;
+
+    for (const tx of transactions) {
+        if (!tx || tx.archived) continue;
+        const aid = String(tx.account_id || tx.accountId || '');
+        if (!activeAccIds.has(aid)) continue;
+        const txISO = resolveDateISOInTZ(tx.date, timezone);
+        if (!txISO || txISO > todayISO) continue;
+        const amt = Math.abs(parseFloat(String(tx.amount || 0).replace(',', '.')) || 0);
+        if (amt <= 0) continue;
+        const isInc = tx.type === 'income';
+        const isExp = tx.type === 'expense';
+        balByAcc.set(aid, (balByAcc.get(aid) || 0) + (isInc ? amt : isExp ? -amt : 0));
+
+        if (isInternalTransferTx(tx)) continue;
+        const catLabel = resolveBotCategoryLabel(tx.category, isInc ? 'income' : 'expense');
+
+        if (txISO === todayISO) {
+            if (isExp) {
+                todaySpent += amt;
+                todaySpentByCat.set(catLabel, (todaySpentByCat.get(catLabel) || 0) + amt);
+            } else if (isInc) {
+                todayIncome += amt;
+            }
+        }
+        if (txISO.startsWith(monthPrefix)) {
+            if (isExp) monthSpent += amt;
+            else if (isInc) monthIncome += amt;
+        }
+        if (isExp && txISO >= last30StartISO && txISO < todayISO) {
+            last30Spent += amt;
+            activeSpendDays30.add(txISO);
+        }
+        if (txISO >= weekStartISO && txISO <= weekEndISO) {
+            if (isExp) {
+                weekSpent += amt;
+                weekSpentByCat.set(catLabel, (weekSpentByCat.get(catLabel) || 0) + amt);
+            } else if (isInc) {
+                weekIncome += amt;
+            }
+        } else if (isExp && txISO >= prevWeekStartISO && txISO <= prevWeekEndISO) {
+            prevWeekSpent += amt;
+        }
+    }
+
+    const totalBalance = Math.round(
+        activeAccounts.reduce((s, a) => s + (balByAcc.get(String(a.id)) || 0), 0) * 100
+    ) / 100;
+    const avgDailyExpense30d = last30Spent / Math.max(1, Math.min(29, activeSpendDays30.size || 29));
+    const topTodayCat = Array.from(todaySpentByCat.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+    const topWeekCat = Array.from(weekSpentByCat.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+
+    const safetyMap = new Map<string, number>();
+    for (const sb of safetyBases) {
+        if (!sb || (sb.user_id && String(sb.user_id) !== userId)) continue;
+        safetyMap.set(String(sb.account_id), Number(sb.amount) || 0);
+    }
+    const safetyAlerts: Array<{ name: string; balance: number; minBase: number }> = [];
+    let globalSafety = 0;
+    for (const acc of activeAccounts) {
+        const minBase = safetyMap.get(String(acc.id)) || 0;
+        globalSafety += minBase;
+        if (minBase > 0) {
+            const bal = Math.round((balByAcc.get(String(acc.id)) || 0) * 100) / 100;
+            if (bal < minBase) safetyAlerts.push({ name: String(acc.name || 'Compte'), balance: bal, minBase });
+        }
+    }
+
+    const ceilingEval = evaluateCategoryBudgetCeilingsData({
+        userId,
+        userEmail: cleanEmail,
+        timezone,
+        now,
+        categoryBudgets: profSettings.categoryBudgets || {},
+        hiddenAccounts: profSettings.hidden_accounts || [],
+        accounts,
+        accountShares,
+        transactions,
+    });
+
+    const recurringMeta = (profSettings.recurringMeta && typeof profSettings.recurringMeta === 'object') ? profSettings.recurringMeta : {};
+    const collectFutureFlows = (fromISO: string, toISO: string, scopeAccId = 'ALL') => {
+        const flows: Array<{ date: string; impact: number; description: string }> = [];
+        for (const s of scheduled) {
+            if (!s || String(s.status || '').toLowerCase() === 'completed') continue;
+            const dISO = resolveDateISOInTZ(s.date, timezone);
+            if (!dISO || dISO < fromISO || dISO > toISO) continue;
+            const srcId = String(s.account_id || s.accountId || '');
+            const dstId = String(s.target_account_id || s.targetAccountId || '');
+            const amt = Number(s.amount) || 0;
+            let impact = 0;
+            if (s.type === 'transfer') {
+                if (scopeAccId === 'ALL') {
+                    if (activeAccIds.has(srcId) && !activeAccIds.has(dstId)) impact = -amt;
+                    else if (!activeAccIds.has(srcId) && activeAccIds.has(dstId)) impact = amt;
+                } else {
+                    if (srcId === scopeAccId) impact -= amt;
+                    if (dstId === scopeAccId) impact += amt;
+                }
+            } else if ((scopeAccId === 'ALL' ? activeAccIds.has(srcId) : srcId === scopeAccId)) {
+                impact = s.type === 'income' ? amt : -amt;
+            }
+            if (impact !== 0) flows.push({ date: dISO, impact, description: String(s.description || 'Opération') });
+        }
+
+        for (const r of recurring) {
+            if (!r || recurringMeta?.[r.id]?.paused) continue;
+            const srcId = String(r.account_id || r.accountId || '');
+            const dstId = String(r.target_account_id || r.targetAccountId || '');
+            const amt = Number(r.amount) || 0;
+            if (amt <= 0) continue;
+            let impact = 0;
+            if (r.type === 'transfer') {
+                if (scopeAccId === 'ALL') {
+                    if (activeAccIds.has(srcId) && !activeAccIds.has(dstId)) impact = -amt;
+                    else if (!activeAccIds.has(srcId) && activeAccIds.has(dstId)) impact = amt;
+                } else {
+                    if (srcId === scopeAccId) impact -= amt;
+                    if (dstId === scopeAccId) impact += amt;
+                }
+            } else if ((scopeAccId === 'ALL' ? activeAccIds.has(srcId) : srcId === scopeAccId)) {
+                impact = r.type === 'income' ? amt : -amt;
+            }
+            if (impact === 0) continue;
+
+            const endISO = r.end_date ? resolveDateISOInTZ(r.end_date, timezone) : '';
+            const periodicity = recurringMeta?.[r.id]?.periodicity || { type: 'months', interval: 1, dayOfMonth: r.day_of_month || 1 };
+            let curDue = r.next_due_date ? resolveDateISOInTZ(r.next_due_date, timezone) : '';
+            if (!curDue) continue;
+            let safetyIter = 0;
+            while (curDue && curDue <= toISO && safetyIter < 400) {
+                safetyIter++;
+                if (endISO && curDue > endISO) break;
+                if (curDue >= fromISO) flows.push({ date: curDue, impact, description: String(r.description || 'Récurrence') });
+                const nextDue = advancePeriodDateISO(curDue, periodicity);
+                if (!nextDue || nextDue <= curDue) break;
+                curDue = nextDue;
+            }
+        }
+        return flows;
+    };
+
+    const restOfMonthFlows = tomorrowISO <= monthEndISO ? collectFutureFlows(tomorrowISO, monthEndISO, 'ALL') : [];
+    const projectedEndOfMonth = Math.round((totalBalance + restOfMonthFlows.reduce((s, f) => s + f.impact, 0)) * 100) / 100;
+    const nextWeekFlows = collectFutureFlows(nextWeekStartISO, nextWeekEndISO, 'ALL');
+    const nextWeekScheduledExpenses = nextWeekFlows.filter((f) => f.impact < 0).reduce((s, f) => s + Math.abs(f.impact), 0);
+    const nextWeekScheduledIncome = nextWeekFlows.filter((f) => f.impact > 0).reduce((s, f) => s + f.impact, 0);
+
+    // Planificateur d'envies (avec mode cas_par_cas vs cascade + estimation réaliste)
+    const plannerMode = profSettings.plannerMode === 'cascade' ? 'cascade' : 'cas_par_cas';
+    const plannerOrder = Array.isArray(profSettings.plannerOrder) ? profSettings.plannerOrder.map(String) : [];
+    const sortedPlanner = [...plannerItems.filter((it) => it && (!it.user_id || String(it.user_id) === userId))].sort((a, b) => {
+        const ia = plannerOrder.indexOf(String(a.id));
+        const ib = plannerOrder.indexOf(String(b.id));
+        if (ia === -1 && ib === -1) return 0;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+    });
+    const plannerCards: Array<{ name: string; targetCost: number; allocated: number; missing: number; pct: number; isComplete: boolean; horizonText: string }> = [];
+    const cascadeConsumedByAcc = new Map<string, number>();
+
+    for (const item of sortedPlanner) {
+        const targetCost = Math.max(0, Number(item.cost) || 0);
+        const rawAcc = String(item.target_account_id || '');
+        const accId = activeAccIds.has(rawAcc) ? rawAcc : (activeAccounts[0] ? String(activeAccounts[0].id) : '');
+        if (!accId || targetCost <= 0) continue;
+
+        const accBal = Math.round((balByAcc.get(accId) || 0) * 100) / 100;
+        const accSafety = safetyMap.get(accId) || 0;
+        const rawHeadroom = Math.max(0, accBal - accSafety);
+        const alreadyTaken = plannerMode === 'cascade' ? (cascadeConsumedByAcc.get(accId) || 0) : 0;
+        const availHeadroom = Math.max(0, rawHeadroom - alreadyTaken);
+        const allocated = Math.min(targetCost, availHeadroom);
+        if (plannerMode === 'cascade') cascadeConsumedByAcc.set(accId, alreadyTaken + allocated);
+
+        const missing = Math.max(0, Math.round((targetCost - allocated) * 100) / 100);
+        const pct = Math.min(100, Math.round((allocated / targetCost) * 100));
+        const isComplete = missing <= 0;
+        let horizonText = '';
+
+        if (!isComplete) {
+            const yearAheadISO = addDaysISO(todayISO, 365);
+            const accFlows = collectFutureFlows(tomorrowISO, yearAheadISO, accId).sort((a, b) => a.date.localeCompare(b.date));
+            const requiredTotal = accSafety + alreadyTaken + targetCost;
+            let running = accBal;
+            let reachedDate = '';
+            const dayAgg = new Map<string, number>();
+            for (const f of accFlows) dayAgg.set(f.date, (dayAgg.get(f.date) || 0) + f.impact);
+            for (const [dISO, delta] of Array.from(dayAgg.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+                running += delta;
+                if (running >= requiredTotal) {
+                    reachedDate = dISO;
+                    break;
+                }
+            }
+            if (reachedDate) {
+                horizonText = `estimé vers le ${formatFrDayHeader(reachedDate).toLowerCase()}`;
+            } else {
+                let perpDaily = 0;
+                for (const r of recurring) {
+                    if (!r || recurringMeta?.[r.id]?.paused || r.end_date) continue;
+                    const srcId = String(r.account_id || r.accountId || '');
+                    const dstId = String(r.target_account_id || r.targetAccountId || '');
+                    const amt = Number(r.amount) || 0;
+                    let impact = 0;
+                    if (r.type === 'transfer') {
+                        if (srcId === accId) impact -= amt;
+                        if (dstId === accId) impact += amt;
+                    } else if (srcId === accId) {
+                        impact = r.type === 'income' ? amt : -amt;
+                    }
+                    if (impact !== 0) perpDaily += impact / getCycleDaysAvgBot(recurringMeta?.[r.id]?.periodicity);
+                }
+                if (perpDaily > 0.01) {
+                    const remainingNeed = Math.max(missing, requiredTotal - running);
+                    const estDays = Math.ceil(365 + remainingNeed / perpDaily);
+                    const months = Math.max(1, Math.round(estDays / 30.4375));
+                    horizonText = `d’ici environ ${months} mois`;
+                } else {
+                    horizonText = 'revenus futurs actuels insuffisants';
+                }
+            }
+        }
+
+        plannerCards.push({ name: String(item.name || 'Envie'), targetCost, allocated, missing, pct, isComplete, horizonText });
+    }
+    const readyPlannerCards = plannerCards.filter((c) => c.isComplete);
+    const pendingPlannerCards = plannerCards.filter((c) => !c.isComplete);
+    const nextPlannerCard = pendingPlannerCards[0] || null;
+
+    // Factures client
+    const openInvoices = invoices.filter(
+        (inv) => inv && (!inv.user_id || String(inv.user_id) === userId) && inv.status !== 'Paid' && inv.status !== 'Draft'
+    );
+    const overdueInvoices = openInvoices.filter((inv) => {
+        const due = inv.due_date && /^\d{4}-\d{2}-\d{2}/.test(String(inv.due_date)) ? String(inv.due_date).slice(0, 10) : '';
+        return Boolean(due && due < todayISO);
+    });
+    const pendingInvoicesTotal = openInvoices.reduce((s, inv) => s + (Number(inv.total) || 0), 0);
+
+    // --- 2. AGENDA & CRÉNEAUX LIBRES ---
+    const partsByEv = new Map<string, Array<{ email: string; status: string }>>();
+    for (const ep of eventParticipants) {
+        const k = String(ep.event_id);
+        const arr = partsByEv.get(k) || [];
+        arr.push({ email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+        partsByEv.set(k, arr);
+    }
+
+    const todayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; endMs: number; timeStr: string }> = [];
+    const remainingTodayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string }> = [];
+    const tomorrowEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string }> = [];
+    const nextWeekEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string; dateISO: string }> = [];
+
+    const nowMs = now.getTime();
+    for (const ev of calendarEvents) {
+        if (!ev?.start_time) continue;
+        const isOwner = String(ev.user_id) === userId;
+        const parts = partsByEv.get(String(ev.id)) || [];
+        const myPart = cleanEmail ? parts.find((p) => p.email === cleanEmail) : undefined;
+        const legacyInv = Boolean(cleanEmail && hasInvitedEmail(ev.invited_email, cleanEmail));
+        if (!isOwner && !myPart && !legacyInv) continue;
+        if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+        if (!isOwner && myPart?.status === 'declined') continue;
+
+        const sDt = new Date(String(ev.start_time));
+        if (Number.isNaN(sDt.getTime())) continue;
+        const sLoc = getLocalDateAndMinutes(sDt, timezone);
+        const eDt = ev.end_time ? new Date(String(ev.end_time)) : new Date(sDt.getTime() + 60 * 60000);
+        const validEnd = !Number.isNaN(eDt.getTime()) && eDt > sDt ? eDt : new Date(sDt.getTime() + 60 * 60000);
+        const eLoc = getLocalDateAndMinutes(validEnd, timezone);
+
+        const item = {
+            title: String(ev.title || 'Sans titre'),
+            isAllDay: Boolean(ev.is_all_day),
+            startMs: sDt.getTime(),
+            endMs: validEnd.getTime(),
+            timeStr: sLoc.timeStr,
+        };
+        if (sLoc.dateISO === todayISO || (item.isAllDay && sLoc.dateISO <= todayISO && eLoc.dateISO >= todayISO)) {
+            todayEvents.push(item);
+            if (item.isAllDay || item.startMs > nowMs || item.endMs > nowMs) remainingTodayEvents.push(item);
+        } else if (sLoc.dateISO === tomorrowISO) {
+            tomorrowEvents.push(item);
+        }
+        if (sLoc.dateISO >= nextWeekStartISO && sLoc.dateISO <= nextWeekEndISO) {
+            nextWeekEvents.push({ ...item, dateISO: sLoc.dateISO });
+        }
+    }
+    todayEvents.sort((a, b) => a.startMs - b.startMs);
+    remainingTodayEvents.sort((a, b) => a.startMs - b.startMs);
+    tomorrowEvents.sort((a, b) => a.startMs - b.startMs);
+    nextWeekEvents.sort((a, b) => a.startMs - b.startMs);
+
+    // Calcul du meilleur créneau libre aujourd'hui (08:30/now -> 19:30, >= 45m)
+    let focusWindowText = '';
+    const windowStartMin = Math.max(8 * 60 + 30, locNow.minutesOfDay);
+    const windowEndMin = 19 * 60 + 30;
+    if (windowStartMin < windowEndMin) {
+        const blocks: Array<{ s: number; e: number }> = [];
+        for (const ev of todayEvents) {
+            if (ev.isAllDay) continue;
+            const sLoc = getLocalDateAndMinutes(new Date(ev.startMs), timezone);
+            const eLoc = getLocalDateAndMinutes(new Date(ev.endMs), timezone);
+            const sM = sLoc.dateISO < todayISO ? 0 : sLoc.minutesOfDay;
+            const eM = eLoc.dateISO > todayISO ? 1440 : eLoc.minutesOfDay;
+            if (eM > windowStartMin && sM < windowEndMin) blocks.push({ s: Math.max(windowStartMin, sM), e: Math.min(windowEndMin, eM) });
+        }
+        blocks.sort((a, b) => a.s - b.s);
+        let cursor = windowStartMin;
+        let best: { s: number; e: number; m: number } | null = null;
+        for (const blk of blocks) {
+            if (blk.s > cursor && blk.s - cursor >= 45 && (!best || blk.s - cursor > best.m)) {
+                best = { s: cursor, e: blk.s, m: blk.s - cursor };
+            }
+            if (blk.e > cursor) cursor = blk.e;
+        }
+        if (windowEndMin - cursor >= 45 && (!best || windowEndMin - cursor > best.m)) {
+            best = { s: cursor, e: windowEndMin, m: windowEndMin - cursor };
+        }
+        if (best) {
+            const fmtMin = (mm: number) => `${String(Math.floor(mm / 60)).padStart(2, '0')}:${String(mm % 60).padStart(2, '0')}`;
+            focusWindowText = `${formatDurationShortBot(best.m)} entre ${fmtMin(best.s)} et ${fmtMin(best.e)}`;
+        }
+    }
+
+    // --- 3. TÂCHES & PROJETS ---
+    const allowedTodoLists = new Set<string>(['default']);
+    for (const l of todoLists) if (String(l.user_id) === userId) allowedTodoLists.add(String(l.id));
+    if (cleanEmail) {
+        for (const sh of todoListShares) if (normalizeEmail(sh.user_email) === cleanEmail) allowedTodoLists.add(String(sh.list_id));
+    }
+    const openTodos = todos.filter((t) => {
+        if (!t || t.completed || String(t.status || '').toLowerCase() === 'done') return false;
+        const lid = String(t.list_id || 'default');
+        if (lid === 'default') return String(t.user_id) === userId;
+        return allowedTodoLists.has(lid);
+    });
+
+    const overdueTodos: any[] = [];
+    const todayTodos: any[] = [];
+    const tomorrowTodos: any[] = [];
+    const upcomingSoonTodos: Array<any> = [];
+    const nextWeekTodos: Array<any> = [];
+    const highPriorityBacklog: any[] = [];
+
+    for (const t of openTodos) {
+        const dlRaw = t.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(t.deadline)) ? String(t.deadline).slice(0, 10) : '';
+        const schedRaw = t.scheduled_date ? resolveDateISOInTZ(t.scheduled_date, timezone) : '';
+        const dl = dlRaw || schedRaw;
+        if (dl) {
+            if (dl < todayISO) overdueTodos.push({ ...t, dueISO: dl });
+            else if (dl === todayISO) todayTodos.push({ ...t, dueISO: dl });
+            else if (dl === tomorrowISO) tomorrowTodos.push({ ...t, dueISO: dl });
+            else if (dl <= soonLimitISO) upcomingSoonTodos.push({ ...t, dueISO: dl });
+            if (dl >= nextWeekStartISO && dl <= nextWeekEndISO) nextWeekTodos.push({ ...t, dueISO: dl });
+        } else if (t.priority === 'high') {
+            highPriorityBacklog.push(t);
+        }
+    }
+    const todayEstimatedMins = [...overdueTodos, ...todayTodos].reduce((s, t) => s + (Number(t.duration_minutes) > 0 ? Number(t.duration_minutes) : 0), 0);
+
+    const finishedSet = new Set(['terminé', 'termine', 'done', 'completed', 'archived', 'archivé', 'archive', 'annulé', 'annule', 'cancelled', 'canceled']);
+    const sharedProjIds = new Set<string>(
+        projectShares.filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail).map((s) => String(s.project_id))
+    );
+    const accessibleProjects = projects.filter(
+        (p) => p && (!p.user_id || String(p.user_id) === userId || sharedProjIds.has(String(p.id))) && !finishedSet.has(String(p.status || '').trim().toLowerCase())
+    );
+    const urgentProjects: Array<{ title: string; deadlineISO: string; stepTitle: string | null }> = [];
+    const nextWeekProjects: Array<{ title: string; deadlineISO: string }> = [];
+    const urgentProjectSteps: Array<{ projectTitle: string; stepTitle: string; dueISO: string }> = [];
+    const nextWeekProjectSteps: Array<{ projectTitle: string; stepTitle: string; dueISO: string }> = [];
+    const projectSummaries: Array<{ title: string; progress: number; deadlineISO: string | null; stepTitle: string | null }> = [];
+
+    for (const pr of accessibleProjects) {
+        const dl = pr.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(pr.deadline)) ? String(pr.deadline).slice(0, 10) : '';
+        const steps = flattenIncompleteProjectSteps(pr.objectives || []);
+        const nextStepTitle = steps[0]?.title || null;
+        if (dl && dl <= soonLimitISO) urgentProjects.push({ title: String(pr.title || 'Projet'), deadlineISO: dl, stepTitle: nextStepTitle });
+        if (dl && dl >= nextWeekStartISO && dl <= nextWeekEndISO) nextWeekProjects.push({ title: String(pr.title || 'Projet'), deadlineISO: dl });
+        for (const st of steps) {
+            if (st.dueDate <= soonLimitISO) urgentProjectSteps.push({ projectTitle: String(pr.title || 'Projet'), stepTitle: st.title, dueISO: st.dueDate });
+            if (st.dueDate >= nextWeekStartISO && st.dueDate <= nextWeekEndISO) nextWeekProjectSteps.push({ projectTitle: String(pr.title || 'Projet'), stepTitle: st.title, dueISO: st.dueDate });
+        }
+        projectSummaries.push({ title: String(pr.title || 'Projet'), progress: Number(pr.progress) || 0, deadlineISO: dl || null, stepTitle: nextStepTitle });
+    }
+
+    // --- 4. HABITUDES ---
+    const activeHabits = habits.filter((h) => h && !h.is_archived);
+    const logsByHabit = new Map<string, Set<string>>();
+    for (const l of habitLogs) {
+        if (!l || l.completed === false) continue;
+        const dISO = resolveDateISOInTZ(l.date, timezone);
+        if (!dISO) continue;
+        const hk = String(l.habit_id);
+        if (!logsByHabit.has(hk)) logsByHabit.set(hk, new Set());
+        logsByHabit.get(hk)!.add(dISO);
+    }
+    const globalHabitStart = String(profSettings.habitTrackerStartDate || profSettings.habit_global_start_date || '');
+    const dueTodayHabits: any[] = [];
+    const doneTodayHabits: any[] = [];
+    const pendingTodayHabits: any[] = [];
+    const catchupHabits: any[] = [];
+    let bestStreakHabit: { name: string; streak: number } | null = null;
+    let weekDoneSlots = 0;
+    let weekDueSlots = 0;
+    let weakestWeekHabit: { name: string; pct: number } | null = null;
+
+    for (const h of activeHabits) {
+        const doneSet = logsByHabit.get(String(h.id)) || new Set<string>();
+        const ev = evaluateHabitCycleBriefing(h, doneSet, todayISO, todayISO, globalHabitStart);
+        const wdToday = ev.weekDays.find((d) => d.dateStr === todayISO);
+        const isDoneToday = doneSet.has(todayISO) || Boolean(wdToday?.isDone);
+        const isDue = Boolean(wdToday && wdToday.isActiveDay && (wdToday.isScheduled || wdToday.isCatchupSlot || isDoneToday));
+        const streak = calculateHabitStreakBriefing(h, doneSet, todayISO, globalHabitStart);
+        const hName = String(h.name || 'Habitude');
+
+        if (isDue) {
+            dueTodayHabits.push(hName);
+            if (isDoneToday) doneTodayHabits.push(hName);
+            else {
+                pendingTodayHabits.push(hName);
+                if (wdToday?.status === 'catchup') catchupHabits.push(hName);
+                if (!bestStreakHabit || streak > bestStreakHabit.streak) bestStreakHabit = { name: hName, streak };
+            }
+        }
+
+        let hDue = 0;
+        let hDone = 0;
+        for (let dOff = 0; dOff <= dayIdxMon0; dOff++) {
+            const dIso = addDaysISO(weekStartISO, dOff);
+            const evD = (dIso >= ev.cycleStart && dIso <= ev.cycleEnd)
+                ? ev
+                : evaluateHabitCycleBriefing(h, doneSet, dIso, todayISO, globalHabitStart);
+            const wd = evD.weekDays.find((x) => x.dateStr === dIso);
+            if (!wd || !wd.isActiveDay) continue;
+            if (wd.isScheduled || wd.isDone) {
+                hDue++;
+                weekDueSlots++;
+                if (wd.isDone || wd.status === 'compensated') {
+                    hDone++;
+                    weekDoneSlots++;
+                }
+            }
+        }
+        if (hDue >= 2 && hDone < hDue) {
+            const pctH = Math.round((hDone / hDue) * 100);
+            if (!weakestWeekHabit || pctH < weakestWeekHabit.pct) weakestWeekHabit = { name: hName, pct: pctH };
+        }
+    }
+    const weekHabitRate = weekDueSlots > 0 ? Math.round((weekDoneSlots / weekDueSlots) * 100) : null;
+
+    // --- 5. RÉSUMÉ CONCIS DU MENU PRINCIPAL ---
+    const homeLines: string[] = [];
+    if (period === 'evening') {
+        homeLines.push(
+            escapeHtml(
+                `${salutation}, vous disposez de ${formatEuroProseBot(totalBalance)} ce soir` +
+                (todaySpent > 0 ? ` après ${formatEuroProseBot(todaySpent)} dépensés aujourd’hui${topTodayCat ? ` (surtout en ${topTodayCat[0]})` : ''}` : ' (aucune dépense aujourd’hui)') +
+                (todayIncome > 0 ? ` et ${formatEuroProseBot(todayIncome)} d’encaissements.` : '.')
+            )
+        );
+    } else {
+        homeLines.push(
+            escapeHtml(
+                `${salutation}, votre trésorerie s’élève à ${formatEuroProseBot(totalBalance)}` +
+                (projectedEndOfMonth !== totalBalance ? ` (projection fin de mois à ${formatEuroProseBot(projectedEndOfMonth)}).` : '.')
+            )
+        );
+    }
+
+    const budgetAlerts: string[] = [];
+    if (safetyAlerts.length > 0) {
+        budgetAlerts.push(formatNamedListBot(safetyAlerts, (a) => `${a.name} (${formatEuroProseBot(a.balance)} / seuil ${formatEuroProseBot(a.minBase)})`, 2));
+    }
+    if (ceilingEval.exceeded.length > 0) {
+        budgetAlerts.push(`plafond ${ceilingEval.exceeded.slice(0, 2).map((c) => `${c.category} (-${formatEuroProseBot(Math.abs(c.remaining))})`).join(' et ')} dépassé`);
+    } else if (ceilingEval.warnings.length > 0) {
+        budgetAlerts.push(`plafond ${ceilingEval.warnings[0].category} à ${Math.round(ceilingEval.warnings[0].pct)}%`);
+    }
+    if (overdueInvoices.length > 0) {
+        const f0 = overdueInvoices[0];
+        budgetAlerts.push(`facture ${f0.number || 'en attente'}${f0.client_name ? ` (${f0.client_name})` : ''} en retard`);
+    }
+    if (budgetAlerts.length > 0) {
+        homeLines.push(escapeHtml(`Attention côté finances : ${budgetAlerts.join(', et ')}.`));
+    }
+
+    if (nextPlannerCard) {
+        homeLines.push(
+            escapeHtml(`Planificateur : il vous reste ${formatEuroProseBot(nextPlannerCard.missing)} à économiser pour « ${nextPlannerCard.name} » (${nextPlannerCard.pct}% réunis${nextPlannerCard.horizonText ? `, ${nextPlannerCard.horizonText}` : ''}).`)
+        );
+    } else if (readyPlannerCards.length > 0) {
+        const r0 = readyPlannerCards[0];
+        homeLines.push(escapeHtml(`Bonne nouvelle : votre envie « ${r0.name} » (${formatEuroProseBot(r0.targetCost)}) est finançable sans toucher à votre sécurité.`));
+    }
+
+    if (remainingTodayEvents.length > 0) {
+        homeLines.push(
+            escapeHtml(`Agenda du jour : ${formatNamedListBot(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.isAllDay ? 'journée' : `à ${ev.timeStr}`})`, 4)}.`)
+        );
+    } else {
+        homeLines.push(period === 'evening' ? 'Plus aucun rendez-vous prévu d’ici ce soir.' : 'Votre agenda est libre aujourd’hui.');
+    }
+
+    if (overdueTodos.length > 0 && todayTodos.length > 0) {
+        homeLines.push(
+            escapeHtml(`Attention, ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's sont' : ' est'} en retard (${formatNamedListBot(overdueTodos, (t) => `« ${t.text} »`, 3)}), et ${todayTodos.length} prévue${todayTodos.length > 1 ? 's' : ''} aujourd’hui (${formatNamedListBot(todayTodos, (t) => `« ${t.text} »`, 3)}).`)
+        );
+    } else if (overdueTodos.length > 0) {
+        homeLines.push(
+            escapeHtml(`Attention, ${overdueTodos.length} tâche${overdueTodos.length > 1 ? 's sont' : ' est'} en retard : ${formatNamedListBot(overdueTodos, (t) => `« ${t.text} » (${formatRelativeWhenBot(t.dueISO, todayISO, 'prevu_f')})`, 3)}.`)
+        );
+    } else if (todayTodos.length > 0) {
+        homeLines.push(
+            escapeHtml(`Tâches à faire aujourd’hui : ${formatNamedListBot(todayTodos, (t) => `« ${t.text} »`, 4)}${todayEstimatedMins > 0 ? ` (~${formatDurationShortBot(todayEstimatedMins)} estimées)` : ''}.`)
+        );
+    } else if (highPriorityBacklog.length > 0) {
+        homeLines.push(escapeHtml(`À traiter en priorité : ${formatNamedListBot(highPriorityBacklog, (t) => `« ${t.text} »`, 3)}.`));
+    } else {
+        homeLines.push('Aucune tâche urgente en retard ni prévue aujourd’hui.');
+    }
+
+    if (urgentProjectSteps.length > 0 || urgentProjects.length > 0) {
+        const projParts: string[] = [];
+        for (const pr of urgentProjects.slice(0, 2)) {
+            projParts.push(`votre projet « ${pr.title} » ${formatRelativeWhenBot(pr.deadlineISO, todayISO, 'echeance')}${pr.stepTitle ? ` (prochaine étape : « ${pr.stepTitle} »)` : ''}`);
+        }
+        for (const st of urgentProjectSteps.slice(0, 2)) {
+            projParts.push(`l’étape « ${st.stepTitle} » sur « ${st.projectTitle} » ${formatRelativeWhenBot(st.dueISO, todayISO, 'echeance')}`);
+        }
+        const isUrgentNow = urgentProjects.some((p) => p.deadlineISO <= tomorrowISO) || urgentProjectSteps.some((s) => s.dueISO <= tomorrowISO);
+        homeLines.push(escapeHtml(`${isUrgentNow ? 'Attention : ' : 'À suivre côté projets : '}${projParts.join(' · ')}.`));
+    }
+
+    if (dueTodayHabits.length > 0) {
+        if (pendingTodayHabits.length > 0) {
+            homeLines.push(
+                escapeHtml(`Habitudes du jour (${doneTodayHabits.length}/${dueTodayHabits.length}) : il reste ${formatNamedListBot(pendingTodayHabits, (n) => `« ${n} »`, 4)} à valider${bestStreakHabit && bestStreakHabit.streak >= 2 ? ` (série de ${bestStreakHabit.streak} j sur « ${bestStreakHabit.name} »)` : ''}.`)
+            );
+        } else {
+            homeLines.push(escapeHtml(`Toutes vos habitudes du jour sont validées (${formatNamedListBot(doneTodayHabits, (n) => `« ${n} »`, 4)}).`));
+        }
+    }
+
+    const tomorrowProjects = urgentProjects.filter((p) => p.deadlineISO === tomorrowISO);
+    const tomorrowSteps = urgentProjectSteps.filter((s) => s.dueISO === tomorrowISO);
+    if (tomorrowEvents.length > 0 || tomorrowTodos.length > 0 || tomorrowProjects.length > 0 || tomorrowSteps.length > 0) {
+        const partsTom: string[] = [];
+        if (tomorrowEvents.length > 0) {
+            partsTom.push(
+                tomorrowEvents.length === 1
+                    ? `rendez-vous « ${tomorrowEvents[0].title} » ${tomorrowEvents[0].isAllDay ? '(journée)' : `à ${tomorrowEvents[0].timeStr}`}`
+                    : `${tomorrowEvents.length} rendez-vous (${formatNamedListBot(tomorrowEvents, (ev) => `« ${ev.title} » ${ev.isAllDay ? '(journée)' : `à ${ev.timeStr}`}`, 3)})`
+            );
+        }
+        if (tomorrowTodos.length > 0) {
+            partsTom.push(
+                tomorrowTodos.length === 1
+                    ? `la tâche « ${tomorrowTodos[0].text} »`
+                    : `${tomorrowTodos.length} tâches (${formatNamedListBot(tomorrowTodos, (t) => `« ${t.text} »`, 3)})`
+            );
+        }
+        if (tomorrowSteps.length > 0) partsTom.push(`l’étape « ${tomorrowSteps[0].stepTitle} » (« ${tomorrowSteps[0].projectTitle} »)`);
+        if (tomorrowProjects.length > 0) partsTom.push(`l’échéance du projet « ${tomorrowProjects[0].title} »`);
+        homeLines.push(escapeHtml(`Demain : ${formatNamedListBot(partsTom, (x) => x, 5)}.`));
+    } else {
+        homeLines.push('Demain s’annonce libre dans votre agenda.');
+    }
+
+    const homeMenuHtml = joinTelegramBlocks([
+        `<b>RÉSUMÉ · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`,
+        `<blockquote>${homeLines.join('\n\n')}</blockquote>`,
+    ]);
+
+    // --- 6. BILAN DÉTAILLÉ ---
+    const accDetailParts = activeAccounts.slice(0, 5).map((a) => `${a.name} : ${formatEuroProseBot(balByAcc.get(String(a.id)) || 0)}`);
+    const accDetailFrag = accDetailParts.length > 0 ? ` (${accDetailParts.join(' ; ')}${activeAccounts.length > 5 ? '…' : ''})` : '';
+    const finSectionLines: string[] = [
+        escapeHtml(
+            `${salutation}, votre trésorerie globale s’établit à ${formatEuroProseBot(totalBalance)}${accDetailFrag}` +
+            (globalSafety > 0 ? `, pour une réserve de sécurité de ${formatEuroProseBot(globalSafety)}` : '') +
+            '.' +
+            (safetyAlerts.length > 0 ? ` Attention : ${safetyAlerts.map((a) => `${a.name} passe sous son seuil (${formatEuroProseBot(a.balance)} / ${formatEuroProseBot(a.minBase)})`).join(', ')}.` : '')
+        ),
+        escapeHtml(
+            (todaySpent > 0
+                ? (avgDailyExpense30d >= 5 && todaySpent > avgDailyExpense30d * 1.4
+                    ? `Dépenses du jour (${formatEuroProseBot(todaySpent)}) supérieures à votre moyenne des 30 derniers jours (${formatEuroProseBot(avgDailyExpense30d)}/j). `
+                    : `Vous avez dépensé ${formatEuroProseBot(todaySpent)} aujourd’hui (moyenne 30 j : ${formatEuroProseBot(avgDailyExpense30d)}/j). `)
+                : '') +
+            `Sur le mois en cours : ${formatEuroProseBot(monthSpent)} de dépenses pour ${formatEuroProseBot(monthIncome)} d’entrées, avec une projection fin de mois à ${formatEuroProseBot(projectedEndOfMonth)}.`
+        ),
+    ];
+    if (ceilingEval.exceeded.length > 0) {
+        finSectionLines.push(escapeHtml(`Plafonds dépassés : ${ceilingEval.exceeded.map((c) => `${c.category} (-${formatEuroProseBot(Math.abs(c.remaining))})`).join(', ')}.`));
+    } else if (ceilingEval.warnings.length > 0) {
+        finSectionLines.push(escapeHtml(`Plafonds proches de la limite : ${ceilingEval.warnings.map((c) => `${c.category} à ${Math.round(c.pct)}% (reste ${formatEuroProseBot(Math.max(0, c.remaining / daysLeftInMonth))}/j)`).join(', ')}.`));
+    } else if (ceilingEval.fastPace.length > 0) {
+        const fp = ceilingEval.fastPace[0];
+        finSectionLines.push(escapeHtml(`Rythme soutenu sur ${fp.category} (${Math.round(fp.pct)}% consommés pour ${fp.monthElapsedPct}% du mois écoulé).`));
+    } else if (ceilingEval.items.length > 0) {
+        finSectionLines.push('Vos plafonds mensuels restent maîtrisés sur l’ensemble des catégories.');
+    }
+
+    const plannerDetailFrags: string[] = [];
+    if (readyPlannerCards.length > 0) {
+        plannerDetailFrags.push(`${readyPlannerCards.length} envie${readyPlannerCards.length > 1 ? 's' : ''} finançable${readyPlannerCards.length > 1 ? 's' : ''} (${readyPlannerCards.slice(0, 3).map((c) => `« ${c.name} » à ${formatEuroProseBot(c.targetCost)}`).join(', ')})`);
+    }
+    if (pendingPlannerCards.length > 0) {
+        plannerDetailFrags.push(pendingPlannerCards.slice(0, 3).map((c) => `« ${c.name} » : ${formatEuroProseBot(c.allocated)} / ${formatEuroProseBot(c.targetCost)}, reste ${formatEuroProseBot(c.missing)}${c.horizonText ? ` (${c.horizonText})` : ''}`).join(' ; '));
+    }
+    if (plannerDetailFrags.length > 0) {
+        finSectionLines.push(escapeHtml(`Planificateur : ${plannerDetailFrags.join(' · ')}.`));
+    }
+    if (openInvoices.length > 0) {
+        finSectionLines.push(
+            escapeHtml(`Facturation : ${formatEuroProseBot(pendingInvoicesTotal)} en attente sur ${openInvoices.length} facture${openInvoices.length > 1 ? 's' : ''}${overdueInvoices.length > 0 ? ` (en retard : ${formatNamedListBot(overdueInvoices, (inv) => `${inv.number || 'Facture'}${inv.client_name ? ` — ${inv.client_name}` : ''}`, 3)})` : ''}.`)
+        );
+    }
+
+    const orgSectionLines: string[] = [
+        escapeHtml(
+            todayEvents.length > 0
+                ? `Agenda du jour (${todayEvents.length}) : ${formatNamedListBot(todayEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 5)}${focusWindowText ? ` — meilleur créneau libre : ${focusWindowText}` : ''}.`
+                : `Agenda du jour : libre${focusWindowText ? ` (bloc continu de ${focusWindowText})` : ''}.`
+        ),
+        escapeHtml(
+            tomorrowEvents.length > 0
+                ? `Agenda de demain (${tomorrowEvents.length}) : ${formatNamedListBot(tomorrowEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 4)}.`
+                : 'Agenda de demain : libre côté rendez-vous.'
+        ),
+    ];
+    if (overdueTodos.length > 0) {
+        orgSectionLines.push(escapeHtml(`Tâches en retard (${overdueTodos.length}) : ${formatNamedListBot(overdueTodos, (t) => `« ${t.text} » (${formatRelativeWhenBot(t.dueISO, todayISO, 'prevu_f')})`, 4)}.`));
+    }
+    if (todayTodos.length > 0) {
+        orgSectionLines.push(escapeHtml(`Tâches du jour (${todayTodos.length}) : ${formatNamedListBot(todayTodos, (t) => `« ${t.text} »`, 4)}${todayEstimatedMins > 0 ? ` (~${formatDurationShortBot(todayEstimatedMins)})` : ''}.`));
+    } else if (overdueTodos.length === 0) {
+        orgSectionLines.push('Tâches du jour : aucune échéance fixée pour aujourd’hui.');
+    }
+    if (tomorrowTodos.length > 0 || upcomingSoonTodos.length > 0) {
+        const soonP: string[] = [];
+        if (tomorrowTodos.length > 0) soonP.push(`demain : ${formatNamedListBot(tomorrowTodos, (t) => `« ${t.text} »`, 3)}`);
+        if (upcomingSoonTodos.length > 0) soonP.push(`sous 3 j : ${formatNamedListBot(upcomingSoonTodos, (t) => `« ${t.text} »`, 3)}`);
+        orgSectionLines.push(escapeHtml(`À venir — ${soonP.join(' ; ')}.`));
+    }
+    if (projectSummaries.length > 0) {
+        const sortedProjs = [...projectSummaries].sort((a, b) => (a.deadlineISO && (!b.deadlineISO || a.deadlineISO < b.deadlineISO) ? -1 : 1));
+        orgSectionLines.push(
+            escapeHtml(`Projets actifs (${sortedProjs.length}) : ${sortedProjs.slice(0, 3).map((p) => {
+                const dlP = p.deadlineISO ? `, ${formatRelativeWhenBot(p.deadlineISO, todayISO, 'echeance')}` : '';
+                const stP = p.stepTitle ? `, prochaine étape : « ${p.stepTitle} »` : '';
+                return `« ${p.title} » (${p.progress}%${dlP}${stP})`;
+            }).join(' ; ')}.`)
+        );
+    }
+
+    const weekDeltaPct = prevWeekSpent > 0 ? Math.round(((weekSpent - prevWeekSpent) / prevWeekSpent) * 100) : null;
+    const discSectionLines: string[] = [
+        escapeHtml(
+            dueTodayHabits.length > 0
+                ? `Habitudes du jour : ${doneTodayHabits.length}/${dueTodayHabits.length} validées${pendingTodayHabits.length > 0 ? ` — reste ${formatNamedListBot(pendingTodayHabits, (n) => `« ${n} »`, 4)}` : ''}${catchupHabits.length > 0 ? ` ; rattrapages : ${formatNamedListBot(catchupHabits, (n) => `« ${n} »`, 3)}` : ''}${bestStreakHabit && bestStreakHabit.streak >= 2 ? ` ; série de ${bestStreakHabit.streak} j sur « ${bestStreakHabit.name} »` : ''}.`
+                : 'Aucune habitude programmée aujourd’hui.'
+        ),
+        escapeHtml(
+            `Semaine en cours : ${formatEuroProseBot(weekSpent)} dépensés` +
+            (weekDeltaPct !== null ? ` (${weekDeltaPct > 0 ? `+${weekDeltaPct}%` : `${weekDeltaPct}%`} vs semaine dernière : ${formatEuroProseBot(prevWeekSpent)})` : '') +
+            (topWeekCat ? `, poste n°1 ${topWeekCat[0]} (${formatEuroProseBot(topWeekCat[1])})` : '') +
+            `, pour ${formatEuroProseBot(weekIncome)} encaissés` +
+            (weekHabitRate !== null ? ` · régularité habitudes : ${weekHabitRate}%${weakestWeekHabit ? ` (« ${weakestWeekHabit.name} » à ${weakestWeekHabit.pct}%)` : ''}.` : '.')
+        ),
+        escapeHtml(
+            `Semaine prochaine : ${nextWeekEvents.length} rendez-vous${nextWeekEvents.length > 0 ? ` (${formatNamedListBot(nextWeekEvents, (ev) => `« ${ev.title} »`, 3)})` : ''}, ` +
+            `${nextWeekTodos.length + nextWeekProjectSteps.length + nextWeekProjects.length} échéance${nextWeekTodos.length + nextWeekProjectSteps.length + nextWeekProjects.length > 1 ? 's' : ''}` +
+            (nextWeekScheduledExpenses > 0 || nextWeekScheduledIncome > 0 ? ` et solde prévu de ${formatEuroProseBot(nextWeekScheduledIncome - nextWeekScheduledExpenses, true)}.` : '.')
+        ),
+    ];
+
+    const detailedBilanHtml = joinTelegramBlocks([
+        `<b>BILAN DÉTAILLÉ · ${escapeHtml(formatFrDayHeader(todayISO))}</b>`,
+        `<blockquote><b>FINANCES &amp; PROJECTION</b>\n${finSectionLines.join('\n\n')}</blockquote>`,
+        `<blockquote><b>ORGANISATION &amp; PRIORITÉS</b>\n${orgSectionLines.join('\n\n')}</blockquote>`,
+        `<blockquote><b>DISCIPLINE &amp; SEMAINE</b>\n${discSectionLines.join('\n\n')}</blockquote>`,
+    ], 3920);
+
+    return { homeMenuHtml, detailedBilanHtml };
+};
+
 const BOT_MAIN_MENU_MARKUP = {
     inline_keyboard: [
+        [{ text: 'Bilan détaillé', callback_data: 'm:bilan_detail' }],
         [
             { text: '+ Dépense', callback_data: 'm:exp' },
             { text: '+ Revenu', callback_data: 'm:inc' },
@@ -2533,7 +3434,7 @@ const BOT_MAIN_MENU_MARKUP = {
             { text: 'Planning du jour', callback_data: 'q:plan' },
         ],
         [
-            { text: 'Briefing complet', callback_data: 'm:brief' },
+            { text: 'Briefing', callback_data: 'm:brief' },
             { text: 'Bilan Hebdo', callback_data: 'q:week' },
         ],
     ],
@@ -2600,7 +3501,7 @@ Deno.serve(async (req: Request) => {
         }
 
         // Identifier l'utilisateur propriétaire de ce Chat ID (sécurité stricte)
-        const { data: allProfiles } = await supabaseAdmin.from('profiles').select('id, settings');
+        const { data: allProfiles } = await supabaseAdmin.from('profiles').select('id, settings, custom_labels');
         const matchedProfile = (allProfiles || []).find((p: any) => {
             const tg = p?.settings?.telegram;
             return tg && tg.enabled === true && String(tg.chatId || '').trim() === chatId;
@@ -2656,63 +3557,119 @@ Deno.serve(async (req: Request) => {
         const nowHook = new Date();
         const todayISO = getLocalDateAndMinutes(nowHook, tz).dateISO;
         const tomorrowISO = addDaysISO(todayISO, 1);
+        const profileCustomLabels = (matchedProfile?.custom_labels && typeof matchedProfile.custom_labels === 'object') ? matchedProfile.custom_labels : {};
+        const userMeta = (authUserRes?.user?.user_metadata && typeof authUserRes.user.user_metadata === 'object') ? authUserRes.user.user_metadata : {};
+        const userFirstName = String(profileCustomLabels.userName || profSettings.userName || userMeta.full_name || userMeta.name || '').trim();
 
-        const DEFAULT_MENU_INTRO =
-            '<b>THUBAN OS · ASSISTANT</b>\n' +
-            tgCard('RACCOURCIS DIRECTS', [
-                '▪ <i>15€ tacos</i> · <i>revenu 1200 client</i>',
-                '▪ <i>valide le sport</i> · <i>faut que j’appelle Marc</i>',
-                '▪ <i>mon planning</i> · <i>mes comptes</i> · <i>plafonds</i>',
+        const loadAndBuildSecretaryViews = async () => {
+            const hMinus48 = new Date(nowHook.getTime() - 48 * 3600_000).toISOString();
+            const hPlus15d = new Date(nowHook.getTime() + 15 * 24 * 3600_000).toISOString();
+            const dMinus35 = new Date(nowHook.getTime() - 35 * 24 * 3600_000).toISOString().slice(0, 10);
+            const [
+                accRes, accShRes, txRes, sbRes, schedRes, recRes, planRes, invRes,
+                evRes, epRes, tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
+            ] = await Promise.all([
+                supabaseAdmin.from('accounts').select('id, user_id, name'),
+                supabaseAdmin.from('account_shares').select('account_id, user_email'),
+                fetchAllTransactions(supabaseAdmin),
+                supabaseAdmin.from('safety_bases').select('user_id, account_id, amount').eq('user_id', userId),
+                supabaseAdmin.from('scheduled').select('id, user_id, account_id, target_account_id, date, status, amount, type, description'),
+                supabaseAdmin.from('recurring').select('id, user_id, account_id, target_account_id, next_due_date, end_date, amount, type, description, day_of_month'),
+                supabaseAdmin.from('planner_items').select('id, user_id, name, cost, target_account_id').eq('user_id', userId),
+                supabaseAdmin.from('invoices').select('id, user_id, number, client_name, due_date, total, status').eq('user_id', userId),
+                supabaseAdmin.from('calendar_events').select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status').gte('start_time', hMinus48).lte('start_time', hPlus15d),
+                supabaseAdmin.from('event_participants').select('event_id, user_email, status'),
+                supabaseAdmin.from('todos').select('id, user_id, text, completed, status, priority, deadline, scheduled_date, duration_minutes, list_id').neq('completed', true),
+                supabaseAdmin.from('todo_lists').select('id, user_id, name'),
+                supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
+                supabaseAdmin.from('projects').select('id, user_id, title, status, deadline, progress, objectives'),
+                supabaseAdmin.from('project_shares').select('project_id, user_email'),
+                supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week, icon').eq('user_id', userId),
+                supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', userId).gte('date', dMinus35),
             ]);
 
-        const pickGreetingIntro = (userGreeting: string): string => {
-            const g = normalizeSearch(userGreeting);
-            if (g.includes('bonsoir') || g.includes('bsr')) {
-                return `<b>BONSOIR · THUBAN OS</b>\n${tgCard('EN DIRECT', ['Dis-moi ce que tu veux noter, valider ou consulter :'])}`;
-            }
-            if (g.includes('ca va') || g.includes('comment tu vas') || g.includes('cv')) {
-                return `<b>THUBAN OS · PRÊT</b>\n${tgCard('EN DIRECT', ['Nickel, prêt à enregistrer ou vérifier tes modules :'])}`;
-            }
-            if (g.includes('t es la') || g.includes('tu es la')) {
-                return `<b>THUBAN OS · EN LIGNE</b>\n${tgCard('EN DIRECT', ['Présent. Choisis une action ou écris directement :'])}`;
-            }
-            return DEFAULT_MENU_INTRO;
+            return buildTelegramSecretaryViews({
+                userId,
+                userEmail,
+                firstName: userFirstName,
+                timezone: tz,
+                now: nowHook,
+                profSettings,
+                accounts: accRes.data || [],
+                accountShares: accShRes.data || [],
+                transactions: txRes.data || [],
+                safetyBases: sbRes.data || [],
+                scheduled: schedRes.data || [],
+                recurring: recRes.data || [],
+                plannerItems: planRes.data || [],
+                invoices: invRes.data || [],
+                calendarEvents: evRes.data || [],
+                eventParticipants: epRes.data || [],
+                todos: tdRes.data || [],
+                todoLists: tdListRes.data || [],
+                todoListShares: tdShRes.data || [],
+                projects: projRes.data || [],
+                projectShares: projShRes.data || [],
+                habits: habRes.data || [],
+                habitLogs: habLogRes.data || [],
+            });
         };
 
-        const sendMenu = async (intro = DEFAULT_MENU_INTRO, editCurrent = false) => {
+        const sendMenu = async (prefixNote = '', editCurrent = false) => {
             await saveSession(null, null, {});
-            await reply(intro, BOT_MAIN_MENU_MARKUP, editCurrent);
+            const { homeMenuHtml } = await loadAndBuildSecretaryViews();
+            const fullHtml = prefixNote ? `${prefixNote}\n\n${homeMenuHtml}` : homeMenuHtml;
+            await reply(fullHtml, BOT_MAIN_MENU_MARKUP, editCurrent);
+        };
+
+        const sendDetailedBilan = async (editCurrent = false) => {
+            await saveSession(null, null, {});
+            const { detailedBilanHtml } = await loadAndBuildSecretaryViews();
+            await reply(
+                detailedBilanHtml,
+                {
+                    inline_keyboard: [
+                        [
+                            { text: 'Habitudes du jour', callback_data: 'q:hab' },
+                            { text: 'Plafonds', callback_data: 'q:ceil' },
+                        ],
+                        [
+                            { text: 'Mes Tâches', callback_data: 'q:todo' },
+                            { text: 'Comptes & Solde', callback_data: 'q:bal' },
+                        ],
+                        [{ text: '← Retour au menu', callback_data: 'm:menu_back' }],
+                    ],
+                },
+                editCurrent
+            );
         };
 
         const sendHelp = async (editCurrent = false) => {
             await saveSession(null, null, {});
             await reply(
                 joinTelegramBlocks([
-                    '<b>THUBAN OS · GUIDE RAPIDE</b>',
-                    tgCard('SAISIE NATURELLE', [
-                        '▸ Dépense : <i>15€ tacos</i> · <i>payé 42,50 carrefour</i>',
-                        '▸ Revenu : <i>revenu 1200 client</i>',
-                        '▸ Tâche : <i>faut que j’appelle Paul demain urgent</i>',
-                        '▸ Agenda : <i>rdv dentiste vendredi 14h30</i>',
-                        '▸ Note : <i>note Idée : lancer l’app mobile</i>',
+                    '<b>THUBAN OS · CAPACITÉS</b>',
+                    tgCard('AJOUT RAPIDE', [
+                        '▸ Dépenses &amp; revenus (montant + libellé)',
+                        '▸ Tâches To-Do (intitulé, priorité, échéance)',
+                        '▸ Événements Agenda (intitulé, date, horaire)',
+                        '▸ Notes rapides (titre + contenu)',
                     ]),
-                    tgCard('ACTIONS & CONSULTATION', [
-                        '▸ Cocher : <i>valide le sport</i> · <i>fini tâche Paul</i>',
-                        '▸ Finances : <i>mes comptes</i> · <i>mes plafonds</i>',
-                        '▸ Suivi : <i>mon planning</i> · <i>mes projets</i> · <i>briefing</i>',
+                    tgCard('SUIVI &amp; CONSULTATION', [
+                        '▸ Résumé du moment &amp; Bilan détaillé',
+                        '▸ Comptes, soldes &amp; plafonds mensuels',
+                        '▸ Planning, tâches &amp; projets en cours',
+                        '▸ Validation directe des habitudes du jour',
                     ]),
                 ]),
                 {
                     inline_keyboard: [
                         [
+                            { text: 'Bilan détaillé', callback_data: 'm:bilan_detail' },
                             { text: 'Habitudes', callback_data: 'q:hab' },
+                        ],
+                        [
                             { text: 'Plafonds', callback_data: 'q:ceil' },
-                        ],
-                        [
-                            { text: 'Comptes', callback_data: 'q:bal' },
-                            { text: 'Bilan Hebdo', callback_data: 'q:week' },
-                        ],
-                        [
                             { text: 'Menu principal', callback_data: 'm:menu' },
                         ],
                     ],
@@ -3449,7 +4406,7 @@ Deno.serve(async (req: Request) => {
                 await saveSession(flowType, 'amount', d);
                 const lbl = flowType === 'income' ? 'NOUVEAU REVENU' : 'NOUVELLE DÉPENSE';
                 await reply(
-                    `<b>${lbl}</b>\n${tgCard('', ['Montant ? <i>(ex : <code>24,50</code>)</i>'])}`,
+                    `<b>${lbl}</b>\n${tgCard('', ['Quel est le montant (€) ?'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3458,7 +4415,7 @@ Deno.serve(async (req: Request) => {
             if (!d.description) {
                 await saveSession(flowType, 'desc', d);
                 await reply(
-                    `<b>${escapeHtml(formatEuroSigned(d.amount))}</b>\n${tgCard('', ['Libellé ? <i>(ex : Carrefour, Essence, Client)</i>'])}`,
+                    `<b>${escapeHtml(formatEuroSigned(d.amount))}</b>\n${tgCard('', ['Quel est le libellé ?'])}`,
                     { inline_keyboard: [[{ text: 'Annuler', callback_data: 'm:cancel' }]] },
                     preferEdit
                 );
@@ -3590,7 +4547,7 @@ Deno.serve(async (req: Request) => {
             if (d.deadline === undefined) {
                 await saveSession('todo', 'deadline', d);
                 await reply(
-                    `<b>${escapeHtml(d.text)}</b>\nÉchéance ? <i>(ou écris <code>vendredi</code> / <code>28/12</code>)</i>`,
+                    `<b>${escapeHtml(d.text)}</b>\nQuelle échéance ?`,
                     {
                         inline_keyboard: [
                             [
@@ -3709,7 +4666,7 @@ Deno.serve(async (req: Request) => {
             if (!d.dateISO) {
                 await saveSession('event', 'date', d);
                 await reply(
-                    `<b>${escapeHtml(d.title)}</b>\nQuel jour ? <i>(ou écris <code>vendredi</code> / <code>28/12</code>)</i>`,
+                    `<b>${escapeHtml(d.title)}</b>\nQuel jour ?`,
                     {
                         inline_keyboard: [
                             [
@@ -3726,7 +4683,7 @@ Deno.serve(async (req: Request) => {
             if (!d.timeHHMM && d.isAllDay !== true) {
                 await saveSession('event', 'time', d);
                 await reply(
-                    `<b>${escapeHtml(d.title)}</b> · <i>${escapeHtml(d.dateISO)}</i>\nÀ quelle heure ? <i>(ex : <code>14h30</code>)</i>`,
+                    `<b>${escapeHtml(d.title)}</b> · <i>${escapeHtml(d.dateISO)}</i>\nÀ quelle heure ?`,
                     {
                         inline_keyboard: [
                             [
@@ -4139,6 +5096,14 @@ Deno.serve(async (req: Request) => {
                 await sendMenu();
                 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
             }
+            if (cbData === 'm:menu_back') {
+                await sendMenu('', true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'm:bilan_detail') {
+                await sendDetailedBilan(true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
             if (cbData === 'm:help') {
                 await sendHelp(false);
                 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
@@ -4146,7 +5111,7 @@ Deno.serve(async (req: Request) => {
             if (cbData === 'm:cancel') {
                 await saveSession(null, null, {});
                 await reply('C’est annulé.', null, true);
-                await sendMenu('Pas de souci ! Qu’est-ce qu’on fait ?');
+                await sendMenu('<i>Action annulée.</i>');
                 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
             }
             if (cbData === 'm:exp') {
@@ -4695,14 +5660,14 @@ Deno.serve(async (req: Request) => {
                     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
                 }
                 if (/^(?:non|non merci|pas bon|modifie|retour)[\s!.]*$/i.test(normMsg)) {
-                    await sendMenu('Pas de souci, j’ai annulé ça.\n\nDis-moi ce que tu préfères faire :');
+                    await sendMenu('<i>Action annulée.</i>');
                     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
                 }
             }
             if ((curFlow === 'expense' || curFlow === 'income') && curStep === 'amount') {
                 const amt = parseBotAmountInput(incomingText);
                 if (!amt) {
-                    await reply('Je n’ai pas reconnu le montant.\n\nÉcris juste un nombre, par ex : <code>24,50</code>');
+                    await reply('Montant non reconnu. Envoie uniquement un nombre.');
                 } else {
                     curDraft.amount = amt;
                     await advanceTxFlow(curFlow, curDraft, false);
@@ -4729,7 +5694,7 @@ Deno.serve(async (req: Request) => {
             if (curFlow === 'todo' && curStep === 'deadline') {
                 const dt = parseBotDateInput(incomingText, todayISO, tomorrowISO);
                 if (!dt) {
-                    await reply('Je n’ai pas saisi la date.\n\nTu peux appuyer sur un bouton ou écrire <code>demain</code>, <code>vendredi</code> ou <code>28/12</code>.');
+                    await reply('Date non reconnue. Appuie sur un bouton ou indique une date valide.');
                 } else {
                     curDraft.deadline = dt;
                     await advanceTodoFlow(curDraft, false);
@@ -4756,7 +5721,7 @@ Deno.serve(async (req: Request) => {
             if (curFlow === 'event' && curStep === 'date') {
                 const dt = parseBotDateInput(incomingText, todayISO, tomorrowISO);
                 if (!dt) {
-                    await reply('Date non reconnue.\n\nÉcris par exemple <code>aujourd’hui</code>, <code>demain</code>, <code>vendredi</code> ou <code>28/12</code>.');
+                    await reply('Date non reconnue. Appuie sur un bouton ou indique une date valide.');
                 } else {
                     curDraft.dateISO = dt;
                     await advanceEventFlow(curDraft, false);
@@ -4766,7 +5731,7 @@ Deno.serve(async (req: Request) => {
             if (curFlow === 'event' && curStep === 'time') {
                 const tm = parseBotTimeInput(incomingText);
                 if (!tm) {
-                    await reply('Heure non reconnue.\n\nÉcris par exemple <code>14h30</code> ou <code>09:00</code>.');
+                    await reply('Heure non reconnue. Appuie sur un créneau ou indique une heure valide.');
                 } else {
                     curDraft.isAllDay = false;
                     curDraft.timeHHMM = tm;
@@ -4779,14 +5744,15 @@ Deno.serve(async (req: Request) => {
         // C. TRAITEMENT D'UN MESSAGE TEXTE LIBRE / COMMANDE / QUESTION DIRECTE
         const parsedIntent = parseNaturalBotInput(incomingText, todayISO, tomorrowISO);
         if (parsedIntent.intent === 'cancel') {
-            await sendMenu('C’est annulé.\n\nChoisis ce que tu veux faire :');
+            await sendMenu('<i>Action annulée.</i>');
             return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
         }
         if (parsedIntent.intent === 'menu') {
-            const intro = parsedIntent.isGreeting
-                ? pickGreetingIntro(parsedIntent.userText || incomingText)
-                : DEFAULT_MENU_INTRO;
-            await sendMenu(intro);
+            await sendMenu();
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (parsedIntent.intent === 'detailed_bilan') {
+            await sendDetailedBilan(false);
             return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
         }
         if (parsedIntent.intent === 'thanks') {
@@ -4931,7 +5897,7 @@ Deno.serve(async (req: Request) => {
                             { text: '+ Dépense', callback_data: 'amb:exp' },
                         ],
                         [
-                            { text: 'Guide', callback_data: 'm:help' },
+                            { text: 'Menu principal', callback_data: 'm:menu' },
                             { text: 'Annuler', callback_data: 'm:cancel' },
                         ],
                     ],
@@ -4944,11 +5910,7 @@ Deno.serve(async (req: Request) => {
         await saveSession(null, null, {});
         await reply(
             '<b>DEMANDE NON RECONNUE</b>\n' +
-            tgCard('EXEMPLES RAPIDES', [
-                '▪ <i>15€ tacos</i> · <i>valide le sport</i>',
-                '▪ <i>mes comptes</i> · <i>mon planning</i>',
-                '▪ <i>faut que j’appelle Marc demain</i>',
-            ]),
+            tgCard('', ['Je n’ai pas compris cette demande. Choisis une action ci-dessous :']),
             BOT_MAIN_MENU_MARKUP,
             false
         );
@@ -5000,7 +5962,8 @@ Deno.serve(async (req: Request) => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     commands: [
-                        { command: 'menu', description: 'Afficher les boutons guidés' },
+                        { command: 'menu', description: 'Afficher le résumé et les actions' },
+                        { command: 'bilan', description: 'Afficher le bilan détaillé' },
                         { command: 'depense', description: 'Ajouter une dépense' },
                         { command: 'revenu', description: 'Ajouter un revenu' },
                         { command: 'todo', description: 'Ajouter une tâche To-Do' },
@@ -5010,7 +5973,7 @@ Deno.serve(async (req: Request) => {
                         { command: 'hebdo', description: 'Recevoir le bilan de la semaine' },
                         { command: 'plafonds', description: 'Voir mes plafonds catégories' },
                         { command: 'habitudes', description: 'Valider ou voir mes habitudes' },
-                        { command: 'aide', description: 'Exemples et guide rapide' },
+                        { command: 'aide', description: 'Capacités du bot' },
                         { command: 'annuler', description: 'Annuler l’action en cours' },
                     ],
                 }),
