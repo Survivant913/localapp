@@ -54,6 +54,22 @@ export function formatSlotDuration(minutes) {
     return `${m} min`;
 }
 
+export function eventSpansNextDay(ev) {
+    if (!ev || ev.is_all_day || !ev.start_time || !ev.end_time) return false;
+    const sDt = new Date(ev.start_time);
+    const eDt = new Date(ev.end_time);
+    if (Number.isNaN(sDt.getTime()) || Number.isNaN(eDt.getTime()) || eDt <= sDt) return false;
+    const sISO = toLocalISO(sDt);
+    const eISO = toLocalISO(eDt);
+    if (eISO <= sISO) return false;
+    // Fin pile à 00:00 le lendemain = 24h00 le jour même, sans débordement dans le matin suivant
+    if (eDt.getHours() === 0 && eDt.getMinutes() === 0 && eDt.getSeconds() === 0) {
+        const nextDay = new Date(sDt.getFullYear(), sDt.getMonth(), sDt.getDate() + 1, 0, 0, 0, 0);
+        if (eDt.getTime() === nextDay.getTime()) return false;
+    }
+    return true;
+}
+
 /**
  * Normalise la configuration de disponibilité stockée dans `profiles.settings.availability`.
  */
@@ -170,10 +186,14 @@ export function computeDayAvailability({
 
     const bounds = resolveDayAvailabilityBounds(availabilityConfig);
 
-    // 1. Événements du calendrier couvrant cette journée
+    // 1. Événements du calendrier :
+    // - L'appartenance au jour affiché suit le jour de début (et la plage pour les événements "journée")
+    // - Les événements à cheval sur minuit (ex. 23h30 -> 01h00) bloquent les dispos du lendemain via busyIntervals,
+    //   sans être comptés en double dans l'agenda du lendemain.
     const allEventsOnDay = [];
     const allDayEventsOnDay = [];
     const timedEventsOnDay = [];
+    const carryOverEventsOnDay = [];
     const busyIntervals = [];
 
     for (const ev of Array.isArray(calendarEvents) ? calendarEvents : []) {
@@ -205,17 +225,22 @@ export function computeDayAvailability({
         const sMs = startDt.getTime();
         const eMs = endDt.getTime();
         if (sMs < dayEndMs && eMs > dayStartMs) {
-            allEventsOnDay.push(ev);
-            timedEventsOnDay.push(ev);
             busyIntervals.push({
                 s: Math.max(dayStartMs, sMs),
                 e: Math.min(dayEndMs, eMs),
             });
+            if (sMs >= dayStartMs && sMs < dayEndMs) {
+                allEventsOnDay.push(ev);
+                timedEventsOnDay.push(ev);
+            } else if (sMs < dayStartMs) {
+                carryOverEventsOnDay.push(ev);
+            }
         }
     }
 
     allEventsOnDay.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
     timedEventsOnDay.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+    carryOverEventsOnDay.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
 
     // 2. Tâches To-Do planifiées sur un créneau horaire (scheduled_date avec 'T' + duration_minutes)
     const hasListMetadata = Array.isArray(todoLists) && todoLists.length > 0;
@@ -324,6 +349,7 @@ export function computeDayAvailability({
         allEventsOnDay,
         allDayEventsOnDay,
         timedEventsOnDay,
+        carryOverEventsOnDay,
         timedTodosOnDay,
         freeSlots,
         totalFreeMinutes,

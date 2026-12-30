@@ -23,6 +23,7 @@ import { evaluateCategoryBudgetCeilings } from './telegramBriefing.js';
 import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
 import {
     computeDayAvailability,
+    eventSpansNextDay,
     formatAvailabilitySlotRange,
     formatFreeSlotsSummary,
     formatMinutesHHMM,
@@ -457,7 +458,7 @@ export function generateLifeQuestionsCatalog({
             categoryLabel: 'Agenda & Dispos',
             question: 'Quel est mon planning de demain ?',
             summaryText: tomorrowEvents.length > 0
-                ? `Demain ${formatFrDay(tomorrowISO)}, vous avez ${tomorrowEvents.length} rendez-vous prévu${tomorrowEvents.length > 1 ? 's' : ''}, à commencer par « ${tomorrowEvents[0].title || 'Sans titre'} »${tomorrowEvents[0].is_all_day ? ' sur la journée' : ` à ${formatTimeHM(tomorrowEvents[0].start_time)}`}${tomorrowTodos.length > 0 ? `, ainsi que ${tomorrowTodos.length} tâche${tomorrowTodos.length > 1 ? 's' : ''} à échéance` : ''}.`
+                ? `Demain ${formatFrDay(tomorrowISO)}, vous avez ${tomorrowEvents.length} rendez-vous prévu${tomorrowEvents.length > 1 ? 's' : ''}, à commencer par « ${tomorrowEvents[0].title || 'Sans titre'} »${tomorrowEvents[0].is_all_day ? ' sur la journée' : (eventSpansNextDay(tomorrowEvents[0]) ? ` de ${formatTimeHM(tomorrowEvents[0].start_time)} à ${formatTimeHM(tomorrowEvents[0].end_time)}` : ` à ${formatTimeHM(tomorrowEvents[0].start_time)}`)}${tomorrowTodos.length > 0 ? `, ainsi que ${tomorrowTodos.length} tâche${tomorrowTodos.length > 1 ? 's' : ''} à échéance` : ''}.`
                 : `Demain ${formatFrDay(tomorrowISO)}, votre agenda est entièrement dégagé${tomorrowTodos.length > 0 ? ` avec seulement ${tomorrowTodos.length} tâche${tomorrowTodos.length > 1 ? 's' : ''} à traiter` : ''}.`,
             headline: tomorrowEvents.length > 0
                 ? `${tomorrowEvents.length} rendez-vous prévu${tomorrowEvents.length > 1 ? 's' : ''} demain.`
@@ -520,6 +521,9 @@ export function generateLifeQuestionsCatalog({
                 ...(tomorrowAllDayEvents.length > 0
                     ? [`Événement journée entière demain : ${tomorrowAllDayEvents.map((e) => `« ${e.title || 'Sans titre'} »`).join(', ')}.`]
                     : []),
+                ...(tomorrowAvail.carryOverEventsOnDay?.length > 0
+                    ? [`Suite d’événement commencé la veille : ${tomorrowAvail.carryOverEventsOnDay.map((e) => `« ${e.title || 'Sans titre'} » (jusqu’à ${formatTimeHM(e.end_time)})`).join(', ')}.`]
+                    : []),
                 ...(tomorrowAvail.timedTodosOnDay.length > 0
                     ? [`Tâches bloquées à heure fixe demain : ${tomorrowAvail.timedTodosOnDay.map((t) => `« ${t.text || 'Tâche'} » (${formatTimeHM(t.startDate)}→${formatTimeHM(t.endDate)})`).join(', ')}.`]
                     : []),
@@ -558,6 +562,9 @@ export function generateLifeQuestionsCatalog({
             details: [
                 ...(todayAllDayEvents.length > 0
                     ? [`Événement journée entière aujourd’hui : ${todayAllDayEvents.map((e) => `« ${e.title || 'Sans titre'} »`).join(', ')}.`]
+                    : []),
+                ...(todayAvail.carryOverEventsOnDay?.length > 0
+                    ? [`Suite d’événement commencé la veille : ${todayAvail.carryOverEventsOnDay.map((e) => `« ${e.title || 'Sans titre'} » (jusqu’à ${formatTimeHM(e.end_time)})`).join(', ')}.`]
                     : []),
                 ...(todayAvail.timedTodosOnDay.length > 0
                     ? [`Tâches bloquées à heure fixe aujourd’hui : ${todayAvail.timedTodosOnDay.map((t) => `« ${t.text || 'Tâche'} » (${formatTimeHM(t.startDate)}→${formatTimeHM(t.endDate)})`).join(', ')}.`]

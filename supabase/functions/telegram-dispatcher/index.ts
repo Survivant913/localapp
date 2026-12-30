@@ -2733,7 +2733,8 @@ const computeDayAvailabilityInTZ = (params: {
     const bounds = normalizeAvailabilitySettingsBot(profSettings);
     const cleanEmail = normalizeEmail(userEmail);
 
-    const dayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; endMs: number; timeStr: string; timeLabel: string }> = [];
+    const dayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; endMs: number; timeStr: string; timeShort: string; timeProse: string; timeLabel: string }> = [];
+    const carryOverEvents: Array<{ title: string; endStr: string }> = [];
     const allDayEvents: Array<{ title: string }> = [];
     const timedTodosOnDay: Array<{ text: string; startMin: number; endMin: number; timeLabel: string }> = [];
     const busyBlocks: Array<{ s: number; e: number }> = [];
@@ -2764,6 +2765,8 @@ const computeDayAvailabilityInTZ = (params: {
                     startMs: sDt.getTime(),
                     endMs: validEnd.getTime(),
                     timeStr: 'Journée',
+                    timeShort: 'Journée',
+                    timeProse: 'journée',
                     timeLabel: 'Journée',
                 });
                 allDayEvents.push({ title });
@@ -2779,20 +2782,35 @@ const computeDayAvailabilityInTZ = (params: {
         const eM = eLoc.dateISO > targetDateISO ? 1440 : eLoc.minutesOfDay;
         if (eM <= sM) continue;
 
-        const spansFromPrev = sLoc.dateISO < targetDateISO;
-        const timeLabel = spansFromPrev
-            ? `${formatMinutesHHMMBot(sM, ':', false)}–${formatMinutesHHMMBot(eM, ':', true)} (suite)`
-            : `${sLoc.timeStr}–${eLoc.dateISO > targetDateISO ? '24:00' : eLoc.timeStr}`;
+        // Bloque toujours les disponibilités sur le créneau qui déborde sur targetDateISO
+        busyBlocks.push({ s: sM, e: eM });
+
+        if (sLoc.dateISO < targetDateISO) {
+            // Événement démarré un jour précédent (ex: 23h30 -> 01h00) : ne pas dupliquer dans l'agenda du lendemain
+            carryOverEvents.push({
+                title,
+                endStr: eLoc.dateISO > targetDateISO ? '24:00' : eLoc.timeStr,
+            });
+            continue;
+        }
+
+        const nextDayISO = addDaysISO(sLoc.dateISO, 1);
+        const spansPastMidnight = eLoc.dateISO > sLoc.dateISO && (eLoc.dateISO !== nextDayISO || eLoc.minutesOfDay > 0);
+        const endDisplay = (eLoc.dateISO === nextDayISO && eLoc.minutesOfDay === 0) ? '24:00' : eLoc.timeStr;
+        const timeShort = spansPastMidnight ? `${sLoc.timeStr}→${endDisplay}` : sLoc.timeStr;
+        const timeProse = spansPastMidnight ? `de ${sLoc.timeStr} à ${endDisplay}` : `à ${sLoc.timeStr}`;
+        const timeLabel = spansPastMidnight ? `${sLoc.timeStr}–${endDisplay} (+1j)` : `${sLoc.timeStr}–${endDisplay}`;
 
         dayEvents.push({
             title,
             isAllDay: false,
             startMs: sDt.getTime(),
             endMs: validEnd.getTime(),
-            timeStr: spansFromPrev ? '00:00' : sLoc.timeStr,
+            timeStr: sLoc.timeStr,
+            timeShort,
+            timeProse,
             timeLabel,
         });
-        busyBlocks.push({ s: sM, e: eM });
     }
 
     dayEvents.sort((a, b) => (a.isAllDay !== b.isAllDay ? (a.isAllDay ? -1 : 1) : a.startMs - b.startMs));
@@ -2877,6 +2895,7 @@ const computeDayAvailabilityInTZ = (params: {
     return {
         bounds,
         dayEvents,
+        carryOverEvents,
         allDayEvents,
         timedTodosOnDay,
         freeSlots,
@@ -3508,7 +3527,7 @@ const buildTelegramSecretaryViews = (params: {
 
     if (remainingTodayEvents.length > 0) {
         homeLines.push(
-            escapeHtml(`Agenda du jour : ${formatNamedListBot(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.isAllDay ? 'journée' : `à ${ev.timeStr}`})`, 4)}${todayAvail.freeSlots.length > 0 ? ` · Dispos (${todayAvail.bounds.shortLabel}) : ${todaySlotsShortText}` : ''}.`)
+            escapeHtml(`Agenda du jour : ${formatNamedListBot(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.isAllDay ? 'journée' : ev.timeProse})`, 4)}${todayAvail.freeSlots.length > 0 ? ` · Dispos (${todayAvail.bounds.shortLabel}) : ${todaySlotsShortText}` : ''}.`)
         );
     } else {
         homeLines.push(
@@ -3567,8 +3586,8 @@ const buildTelegramSecretaryViews = (params: {
         if (tomorrowEvents.length > 0) {
             partsTom.push(
                 tomorrowEvents.length === 1
-                    ? `rendez-vous « ${tomorrowEvents[0].title} » ${tomorrowEvents[0].isAllDay ? '(journée)' : `à ${tomorrowEvents[0].timeStr}`}`
-                    : `${tomorrowEvents.length} rendez-vous (${formatNamedListBot(tomorrowEvents, (ev) => `« ${ev.title} » ${ev.isAllDay ? '(journée)' : `à ${ev.timeStr}`}`, 3)})`
+                    ? `rendez-vous « ${tomorrowEvents[0].title} » ${tomorrowEvents[0].isAllDay ? '(journée)' : tomorrowEvents[0].timeProse}`
+                    : `${tomorrowEvents.length} rendez-vous (${formatNamedListBot(tomorrowEvents, (ev) => `« ${ev.title} » ${ev.isAllDay ? '(journée)' : ev.timeProse}`, 3)})`
             );
         }
         if (tomorrowTodos.length > 0) {
@@ -3639,12 +3658,12 @@ const buildTelegramSecretaryViews = (params: {
     const orgSectionLines: string[] = [
         escapeHtml(
             todayEvents.length > 0
-                ? `Agenda du jour (${todayEvents.length}) : ${formatNamedListBot(todayEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 5)}${todayAvail.freeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsFullText}${focusWindowText ? ` · meilleur bloc : ${focusWindowText}` : ''}` : ''}.`
+                ? `Agenda du jour (${todayEvents.length}) : ${formatNamedListBot(todayEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeShort} « ${ev.title} »`, 5)}${todayAvail.freeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsFullText}${focusWindowText ? ` · meilleur bloc : ${focusWindowText}` : ''}` : ''}.`
                 : `Agenda du jour : libre${todayAvail.freeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsFullText}` : ''}.`
         ),
         escapeHtml(
             tomorrowEvents.length > 0
-                ? `Agenda de demain (${tomorrowEvents.length}) : ${formatNamedListBot(tomorrowEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 4)}${tomorrowAvail.freeSlots.length > 0 ? ` — dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsShortText}` : ''}.`
+                ? `Agenda de demain (${tomorrowEvents.length}) : ${formatNamedListBot(tomorrowEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeShort} « ${ev.title} »`, 4)}${tomorrowAvail.freeSlots.length > 0 ? ` — dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsShortText}` : ''}.`
                 : `Agenda de demain : libre côté rendez-vous${tomorrowAvail.freeSlots.length > 0 ? ` (${tomorrowAvail.bounds.shortLabel} : ${tomorrowSlotsShortText})` : ''}.`
         ),
     ];
@@ -4393,6 +4412,9 @@ Deno.serve(async (req: Request) => {
                 : [targetAvail.windowExpired ? '— Plage de disponibilité terminée pour aujourd’hui' : `— Aucun créneau libre d’au moins ${targetAvail.bounds.minSlotMinutes} min`];
             if (targetAvail.allDayEvents.length > 0) {
                 slotLines.push(`<i>Note journée : ${escapeHtml(targetAvail.allDayEvents.map((e) => e.title).join(', '))}</i>`);
+            }
+            if (targetAvail.carryOverEvents.length > 0) {
+                slotLines.push(`<i>Chevauchement veille déduit : ${escapeHtml(targetAvail.carryOverEvents.map((e) => `« ${e.title} » jusqu’à ${e.endStr}`).join(', '))}</i>`);
             }
             if (targetAvail.timedTodosOnDay.length > 0) {
                 slotLines.push(`<i>Tâches planifiées déduites : ${targetAvail.timedTodosOnDay.length} (${escapeHtml(targetAvail.timedTodosOnDay.slice(0, 3).map((t) => `${t.timeLabel} ${t.text}`).join(' ; '))})</i>`);

@@ -23,6 +23,7 @@ import { evaluateCategoryBudgetCeilings } from './telegramBriefing.js';
 import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
 import {
     computeDayAvailability,
+    eventSpansNextDay,
     formatAvailabilitySlotRange,
     formatFreeSlotsSummary,
     normalizeAvailabilitySettings,
@@ -150,6 +151,20 @@ const formatSlotEndHM = (dt, dayEndMs = null) =>
     dayEndMs !== null && dt instanceof Date && dt.getTime() === dayEndMs
         ? '24h00'
         : formatTimeHM(dt);
+
+const formatEventWhenProse = (ev) => {
+    if (!ev) return '';
+    if (ev.is_all_day) return 'journée';
+    if (eventSpansNextDay(ev)) return `de ${formatTimeHM(ev.start_time)} à ${formatTimeHM(ev.end_time)}`;
+    return `à ${formatTimeHM(ev.start_time)}`;
+};
+
+const formatEventWhenShort = (ev, capitalizeAllDay = false) => {
+    if (!ev) return '';
+    if (ev.is_all_day) return capitalizeAllDay ? 'Journée' : 'journée';
+    if (eventSpansNextDay(ev)) return `${formatTimeHM(ev.start_time)} → ${formatTimeHM(ev.end_time)}`;
+    return formatTimeHM(ev.start_time);
+};
 
 export function getSecretaryPeriodMeta(now = new Date()) {
     const hour = now.getHours();
@@ -591,7 +606,7 @@ export function generateLifeSecretaryReport({
         if (todayEvents.length > 0) {
             const firstEv = todayEvents[0];
             introParts.push(
-                `${todayEvents.length} rendez-vous prévu${todayEvents.length > 1 ? 's' : ''} aujourd’hui, à commencer par « ${firstEv.title} »${firstEv.is_all_day ? ' (journée)' : ` à ${formatTimeHM(firstEv.start_time)}`}.`
+                `${todayEvents.length} rendez-vous prévu${todayEvents.length > 1 ? 's' : ''} aujourd’hui, à commencer par « ${firstEv.title} » (${formatEventWhenProse(firstEv)}).`
             );
         } else {
             introParts.push('Journée sans rendez-vous dans votre agenda.');
@@ -839,7 +854,7 @@ export function generateLifeSecretaryReport({
     const agendaParagraphs = [];
     if (meta.period === 'evening') {
         if (remainingTodayEvents.length > 0) {
-            agendaParagraphs.push(`Encore ce soir : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)})`, 4)}.`);
+            agendaParagraphs.push(`Encore ce soir : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${formatEventWhenProse(ev)})`, 4)}.`);
         } else {
             agendaParagraphs.push('Plus aucun rendez-vous prévu d’ici ce soir.');
         }
@@ -852,7 +867,7 @@ export function generateLifeSecretaryReport({
         }
         if (tomorrowEvents.length > 0) {
             agendaParagraphs.push(
-                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)})`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`
+                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${formatEventWhenProse(ev)})`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`
             );
         } else {
             agendaParagraphs.push(
@@ -862,7 +877,7 @@ export function generateLifeSecretaryReport({
     } else {
         if (remainingTodayEvents.length > 0) {
             agendaParagraphs.push(
-                `À venir aujourd’hui : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`
+                `À venir aujourd’hui : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${formatEventWhenProse(ev)})`, 4)}.`
             );
             if (todayFreeSlots.length > 0 && focusWindow) {
                 agendaParagraphs.push(
@@ -882,7 +897,7 @@ export function generateLifeSecretaryReport({
         }
         if (tomorrowEvents.length > 0) {
             agendaParagraphs.push(
-                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`
+                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${formatEventWhenProse(ev)})`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`
             );
         } else {
             agendaParagraphs.push(
@@ -1051,7 +1066,7 @@ export function generateLifeSecretaryReport({
             id: 'agenda',
             label: 'Agenda',
             tone: 'blue',
-            text: cleanSentence(`Agenda du jour : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}${todayFreeSlots.length > 0 ? ` · ${formatDurationMin(todayFreeMinutes)} libres (${formatFreeSlotsSummary(todayFreeSlots, { maxSlots: 3, dayEndMs: todayAvail.dayEndMs })})` : ''}.`),
+            text: cleanSentence(`Agenda du jour : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${formatEventWhenProse(ev)})`, 4)}${todayFreeSlots.length > 0 ? ` · ${formatDurationMin(todayFreeMinutes)} libres (${formatFreeSlotsSummary(todayFreeSlots, { maxSlots: 3, dayEndMs: todayAvail.dayEndMs })})` : ''}.`),
         });
     } else {
         simpleItems.push({
@@ -1151,10 +1166,10 @@ export function generateLifeSecretaryReport({
         const partsTomorrow = [];
         if (tomorrowEvents.length === 1) {
             const ev0 = tomorrowEvents[0];
-            partsTomorrow.push(`rendez-vous « ${ev0.title} » ${ev0.is_all_day ? '(journée)' : `à ${formatTimeHM(ev0.start_time)}`}`);
+            partsTomorrow.push(`rendez-vous « ${ev0.title} » ${ev0.is_all_day ? '(journée)' : formatEventWhenProse(ev0)}`);
         } else if (tomorrowEvents.length > 1) {
             partsTomorrow.push(
-                `${tomorrowEvents.length} rendez-vous (${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » ${ev.is_all_day ? '(journée)' : `à ${formatTimeHM(ev.start_time)}`}`, 3)})`
+                `${tomorrowEvents.length} rendez-vous (${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » ${ev.is_all_day ? '(journée)' : formatEventWhenProse(ev)}`, 3)})`
             );
         }
         if (tomorrowTodos.length === 1) {
@@ -1267,10 +1282,10 @@ export function generateLifeSecretaryReport({
         ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsSummary}`
         : '';
     const agendaDetailedFrag = todayEvents.length > 0
-        ? cleanSentence(`Agenda du jour (${todayEvents.length}) : ${formatNamedList(todayEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 5)}${todayFreeSummaryFrag}.`)
+        ? cleanSentence(`Agenda du jour (${todayEvents.length}) : ${formatNamedList(todayEvents, (ev) => `${formatEventWhenShort(ev, true)} « ${ev.title} »`, 5)}${todayFreeSummaryFrag}.`)
         : `Agenda du jour : aucun rendez-vous prévu${todayFreeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsSummary}` : ''}.`;
     const tomorrowDetailedFrag = tomorrowEvents.length > 0
-        ? cleanSentence(`Agenda de demain (${tomorrowEvents.length}) : ${formatNamedList(tomorrowEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`)
+        ? cleanSentence(`Agenda de demain (${tomorrowEvents.length}) : ${formatNamedList(tomorrowEvents, (ev) => `${formatEventWhenShort(ev, true)} « ${ev.title} »`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`)
         : `Agenda de demain : entièrement libre côté rendez-vous${tomorrowFreeSlots.length > 0 ? ` (${tomorrowAvail.bounds.shortLabel} · ${tomorrowSlotsSummary})` : ''}.`;
     const tasksOverdueDetailed = overdueTodos.length > 0
         ? cleanSentence(`Tâches en retard (${overdueTodos.length}) : ${formatNamedList(overdueTodos, (t) => {
@@ -1400,7 +1415,7 @@ export function generateLifeSecretaryReport({
             return {
                 id: ev.id,
                 title: ev.title || 'Sans titre',
-                timeLabel: ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time),
+                timeLabel: formatEventWhenShort(ev, true),
                 isAllDay: Boolean(ev.is_all_day),
                 isPast,
             };
@@ -1408,7 +1423,7 @@ export function generateLifeSecretaryReport({
         tomorrowAgenda: tomorrowEvents.slice(0, 5).map((ev) => ({
             id: ev.id,
             title: ev.title || 'Sans titre',
-            timeLabel: ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time),
+            timeLabel: formatEventWhenShort(ev, true),
             isAllDay: Boolean(ev.is_all_day),
         })),
         projectCards: projectCardsList.slice(0, 4),
