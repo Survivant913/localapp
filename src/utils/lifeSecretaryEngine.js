@@ -493,9 +493,10 @@ export function generateLifeSecretaryReport({
     });
 
     // --- 3. HABITUDES, SÉRIES EN JEU & RÉGULARITÉ HEBDO ---
+    const habitGlobalStart = settings?.habitTrackerStartDate || settings?.habit_global_start_date || '';
     const habits = (Array.isArray(data?.habits) ? data.habits : []).filter((h) => h && !h.is_archived);
     const weeklyHabits = computeWeeklySummary(habits, null, now, now, {
-        globalStartDate: settings?.habit_global_start_date || '',
+        globalStartDate: habitGlobalStart,
     });
     const dueTodayHabits = weeklyHabits.evaluations.filter((ev) => ev.isDueOnTarget);
     const doneTodayHabits = dueTodayHabits.filter((ev) =>
@@ -508,7 +509,7 @@ export function generateLifeSecretaryReport({
     const bestStreakHabit = pendingTodayHabits
         .map((ev) => ({
             name: ev.habit.name,
-            streak: calculateHabitStreak(ev.habit, null, now, { globalStartDate: settings?.habit_global_start_date || '' }),
+            streak: calculateHabitStreak(ev.habit, null, now, { globalStartDate: habitGlobalStart }),
         }))
         .sort((a, b) => b.streak - a.streak)[0] || null;
 
@@ -520,7 +521,7 @@ export function generateLifeSecretaryReport({
         const [yy, mm, dd] = dIso.split('-').map(Number);
         const dayDate = new Date(yy, mm - 1, dd, 12, 0, 0);
         const daySum = computeWeeklySummary(habits, null, dayDate, now, {
-            globalStartDate: settings?.habit_global_start_date || '',
+            globalStartDate: habitGlobalStart,
         });
         const dueOnD = daySum.evaluations.filter((ev) => ev.isDueOnTarget);
         weekDueSlots += dueOnD.length;

@@ -803,7 +803,7 @@ const evaluateBudgetAndProjectAlertsData = (params: {
             for (const s of scheduled || []) {
                 const accId = String(s.account_id || s.accountId || '');
                 if (!accById.has(accId)) continue;
-                if (String(s.status || '').toLowerCase() === 'completed') continue;
+                if (String(s.status || '').toLowerCase() !== 'pending') continue;
                 const dISO = resolveDateISOInTZ(s.date, timezone);
                 if (!dISO) continue;
                 const item = {
@@ -871,7 +871,7 @@ const evaluateBudgetAndProjectAlertsData = (params: {
             if (finishedSet.has(String(p.status || '').trim().toLowerCase())) continue;
 
             const pTitle = String(p.title || 'Projet');
-            const progress = Number(p.progress) || 0;
+            const progress = calculateProjectProgressBot(p.objectives, p.progress);
 
             if (p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline).trim())) {
                 const dISO = String(p.deadline).trim().slice(0, 10);
@@ -1167,6 +1167,28 @@ const buildHabitEveningReminderHtml = (params: {
     return { shouldSend, message: joinTelegramBlocks(blocks) };
 };
 
+const calculateProjectProgressBot = (objectives: any, fallbackProgress: unknown = 0): number => {
+    const items = (Array.isArray(objectives) ? objectives : []).filter(
+        (obj) => obj && obj.isBudgetMeta !== true && obj.id !== '__budget_meta__'
+    );
+    if (items.length === 0) {
+        const fb = Number(fallbackProgress);
+        return Number.isFinite(fb) ? Math.min(100, Math.max(0, Math.round(fb))) : 0;
+    }
+    let total = 0;
+    const weight = 100 / items.length;
+    for (const obj of items) {
+        const subs = Array.isArray(obj.subObjectives) ? obj.subObjectives : [];
+        if (subs.length > 0) {
+            const doneCount = subs.filter((s: any) => s?.completed).length;
+            total += (doneCount / subs.length) * weight;
+        } else if (obj.completed) {
+            total += weight;
+        }
+    }
+    return Math.min(100, Math.max(0, Math.round(total)));
+};
+
 const flattenIncompleteProjectSteps = (objectives: any[]) => {
     const out: Array<{ title: string; dueDate: string }> = [];
     for (const obj of Array.isArray(objectives) ? objectives : []) {
@@ -1311,18 +1333,19 @@ const buildMorningBriefingHtml = (params: {
                 .filter((s) => cleanEmail && normalizeEmail(s.user_email) === cleanEmail)
                 .map((s) => String(s.account_id))
         );
+        const hiddenSet = new Set((hiddenAccounts || []).map(String));
         const accessibleAccounts = (accounts || []).filter(
             (a) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === userId || sharedAccIds.has(String(a.id)))
-        );
+        ).filter((a) => !hiddenSet.has(String(a.id)));
         const validAccIds = new Set(accessibleAccounts.map((a) => String(a.id)));
 
         const balByAcc = new Map<string, number>();
         for (const t of transactions || []) {
             const accId = String(t.account_id || t.accountId || '');
             if (!validAccIds.has(accId)) continue;
-            const dISO = resolveDateISOInTZ(t.date, timezone);
+            const dISO = t.date ? resolveDateISOInTZ(t.date, timezone) : todayISO;
             if (!dISO || dISO > todayISO) continue;
-            const amt = Number(t.amount) || 0;
+            const amt = parseFloat(String(t.amount ?? 0).replace(',', '.')) || 0;
             const prev = balByAcc.get(accId) || 0;
             if (t.type === 'income') balByAcc.set(accId, prev + amt);
             else if (t.type === 'expense') balByAcc.set(accId, prev - amt);
@@ -1359,7 +1382,7 @@ const buildMorningBriefingHtml = (params: {
 
         const dueSched = (scheduled || []).filter(
             (s) => validAccIds.has(String(s.account_id || s.accountId)) &&
-                String(s.status || '').toLowerCase() !== 'completed' &&
+                String(s.status || '').toLowerCase() === 'pending' &&
                 resolveDateISOInTZ(s.date, timezone) <= todayISO
         );
         const dueRec = (recurring || []).filter(
@@ -1486,7 +1509,7 @@ const buildMorningBriefingHtml = (params: {
                 if (dISO <= soonLimitISO) {
                     const diffDays = Math.round((new Date(`${dISO}T12:00:00Z`).getTime() - new Date(`${todayISO}T12:00:00Z`).getTime()) / 86400_000);
                     const lbl = diffDays < 0 ? `Retard ${Math.abs(diffDays)} j` : (diffDays === 0 ? 'Auj.' : toShortDateFr(dISO));
-                    alerts.push({ sortDate: dISO, label: lbl, title: String(p.title || 'Projet'), progress: Number(p.progress) || 0, isStep: false });
+                    alerts.push({ sortDate: dISO, label: lbl, title: String(p.title || 'Projet'), progress: calculateProjectProgressBot(p.objectives, p.progress), isStep: false });
                 }
             }
 
@@ -1610,22 +1633,30 @@ const hasInvitedEmail = (invitedStr: unknown, targetEmail: string): boolean => {
         .includes(targetEmail);
 };
 
-async function fetchAllTransactions(supabaseAdmin: any) {
+async function fetchAllTransactions(supabaseAdmin: any, accountIds?: Array<string | number>) {
+    const cleanIds = Array.isArray(accountIds) ? accountIds.map((x) => x).filter((x) => x !== null && x !== undefined && x !== '') : null;
+    if (cleanIds && cleanIds.length === 0) return { data: [] };
+
     const all: any[] = [];
     const pageSize = 1000;
-    for (let from = 0; from < 50_000; from += pageSize) {
-        const { data, error } = await supabaseAdmin
+    let from = 0;
+    while (all.length < 100_000) {
+        let query = supabaseAdmin
             .from('transactions')
             .select('id, account_id, amount, type, date, category, description, archived')
             .order('id', { ascending: true })
             .range(from, from + pageSize - 1);
+        if (cleanIds && cleanIds.length > 0) {
+            query = query.in('account_id', cleanIds);
+        }
+        const { data, error } = await query;
         if (error) {
             console.error('fetchAllTransactions error:', error.message);
             break;
         }
         if (!data || data.length === 0) break;
         all.push(...data);
-        if (data.length < pageSize) break;
+        from += data.length;
     }
     return { data: all };
 }
@@ -1839,7 +1870,7 @@ const buildWeeklyReviewHtml = (params: {
             pLines.push('— Aucun projet actif');
         } else {
             for (const p of activeProjects.slice(0, 4)) {
-                const prog = Number(p.progress) || 0;
+                const prog = calculateProjectProgressBot(p.objectives, p.progress);
                 pLines.push(`▸ <b>${escapeHtml(p.title || 'Projet')}</b>\n  <code>${renderBotGaugeBar(prog, 8)}</code> <b>${prog}%</b>`);
             }
             if (upcomingDeadlines.length > 0) pLines.push(`▪ Échéances 7 j : ${upcomingDeadlines.slice(0, 3).map(escapeHtml).join(' · ')}`);
@@ -2705,7 +2736,7 @@ const buildTelegramSecretaryViews = (params: {
     );
     const hiddenSet = new Set((Array.isArray(profSettings.hidden_accounts) ? profSettings.hidden_accounts : []).map(String));
     const visibleAccounts = accessibleAccounts.filter((a) => !hiddenSet.has(String(a.id)));
-    const activeAccounts = visibleAccounts.length > 0 ? visibleAccounts : accessibleAccounts;
+    const activeAccounts = visibleAccounts;
     const activeAccIds = new Set(activeAccounts.map((a) => String(a.id)));
 
     const balByAcc = new Map<string, number>();
@@ -2722,18 +2753,20 @@ const buildTelegramSecretaryViews = (params: {
     let prevWeekSpent = 0;
 
     for (const tx of transactions) {
-        if (!tx || tx.archived) continue;
+        if (!tx) continue;
         const aid = String(tx.account_id || tx.accountId || '');
         if (!activeAccIds.has(aid)) continue;
-        const txISO = resolveDateISOInTZ(tx.date, timezone);
+        const txISO = tx.date ? resolveDateISOInTZ(tx.date, timezone) : todayISO;
         if (!txISO || txISO > todayISO) continue;
-        const amt = Math.abs(parseFloat(String(tx.amount || 0).replace(',', '.')) || 0);
-        if (amt <= 0) continue;
+        const signedAmt = parseFloat(String(tx.amount ?? 0).replace(',', '.')) || 0;
         const isInc = tx.type === 'income';
         const isExp = tx.type === 'expense';
-        balByAcc.set(aid, (balByAcc.get(aid) || 0) + (isInc ? amt : isExp ? -amt : 0));
+        balByAcc.set(aid, (balByAcc.get(aid) || 0) + (isInc ? signedAmt : isExp ? -signedAmt : 0));
 
-        if (isInternalTransferTx(tx)) continue;
+        // Les transactions archivées restent incluses dans les soldes (parité budgetEngine), mais exclues des stats de flux
+        if (tx.archived || isInternalTransferTx(tx)) continue;
+        const amt = Math.abs(signedAmt);
+        if (amt <= 0) continue;
         const catLabel = resolveBotCategoryLabel(tx.category, isInc ? 'income' : 'expense');
 
         if (txISO === todayISO) {
@@ -2772,6 +2805,12 @@ const buildTelegramSecretaryViews = (params: {
     const topWeekCat = Array.from(weekSpentByCat.entries()).sort((a, b) => b[1] - a[1])[0] || null;
 
     const safetyMap = new Map<string, number>();
+    if (profSettings.safetyBases && typeof profSettings.safetyBases === 'object') {
+        for (const [accK, amtV] of Object.entries(profSettings.safetyBases)) {
+            const val = Number(amtV) || 0;
+            if (val > 0) safetyMap.set(String(accK), val);
+        }
+    }
     for (const sb of safetyBases) {
         if (!sb || (sb.user_id && String(sb.user_id) !== userId)) continue;
         safetyMap.set(String(sb.account_id), Number(sb.amount) || 0);
@@ -2803,7 +2842,7 @@ const buildTelegramSecretaryViews = (params: {
     const collectFutureFlows = (fromISO: string, toISO: string, scopeAccId = 'ALL') => {
         const flows: Array<{ date: string; impact: number; description: string }> = [];
         for (const s of scheduled) {
-            if (!s || String(s.status || '').toLowerCase() === 'completed') continue;
+            if (!s || String(s.status || '').toLowerCase() !== 'pending') continue;
             const dISO = resolveDateISOInTZ(s.date, timezone);
             if (!dISO || dISO < fromISO || dISO > toISO) continue;
             const srcId = String(s.account_id || s.accountId || '');
@@ -3105,7 +3144,7 @@ const buildTelegramSecretaryViews = (params: {
             if (st.dueDate <= soonLimitISO) urgentProjectSteps.push({ projectTitle: String(pr.title || 'Projet'), stepTitle: st.title, dueISO: st.dueDate });
             if (st.dueDate >= nextWeekStartISO && st.dueDate <= nextWeekEndISO) nextWeekProjectSteps.push({ projectTitle: String(pr.title || 'Projet'), stepTitle: st.title, dueISO: st.dueDate });
         }
-        projectSummaries.push({ title: String(pr.title || 'Projet'), progress: Number(pr.progress) || 0, deadlineISO: dl || null, stepTitle: nextStepTitle });
+        projectSummaries.push({ title: String(pr.title || 'Projet'), progress: calculateProjectProgressBot(pr.objectives, pr.progress), deadlineISO: dl || null, stepTitle: nextStepTitle });
     }
 
     // --- 4. HABITUDES ---
@@ -3564,14 +3603,25 @@ Deno.serve(async (req: Request) => {
         const loadAndBuildSecretaryViews = async () => {
             const hMinus48 = new Date(nowHook.getTime() - 48 * 3600_000).toISOString();
             const hPlus15d = new Date(nowHook.getTime() + 15 * 24 * 3600_000).toISOString();
-            const dMinus35 = new Date(nowHook.getTime() - 35 * 24 * 3600_000).toISOString().slice(0, 10);
-            const [
-                accRes, accShRes, txRes, sbRes, schedRes, recRes, planRes, invRes,
-                evRes, epRes, tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
-            ] = await Promise.all([
+            const min366 = new Date(nowHook.getTime() - 366 * 24 * 3600_000).toISOString().slice(0, 10);
+            const [accRes, accShRes] = await Promise.all([
                 supabaseAdmin.from('accounts').select('id, user_id, name'),
                 supabaseAdmin.from('account_shares').select('account_id, user_email'),
-                fetchAllTransactions(supabaseAdmin),
+            ]);
+            const preShared = new Set(
+                (accShRes.data || [])
+                    .filter((s: any) => userEmail && normalizeEmail(s?.user_email) === userEmail)
+                    .map((s: any) => String(s.account_id))
+            );
+            const preAccessibleIds = (accRes.data || [])
+                .filter((a: any) => a && a.id !== undefined && (!a.user_id || String(a.user_id) === userId || preShared.has(String(a.id))))
+                .map((a: any) => a.id);
+
+            const [
+                txRes, sbRes, schedRes, recRes, planRes, invRes,
+                evRes, epRes, tdRes, tdListRes, tdShRes, projRes, projShRes, habRes, habLogRes,
+            ] = await Promise.all([
+                fetchAllTransactions(supabaseAdmin, preAccessibleIds),
                 supabaseAdmin.from('safety_bases').select('user_id, account_id, amount').eq('user_id', userId),
                 supabaseAdmin.from('scheduled').select('id, user_id, account_id, target_account_id, date, status, amount, type, description'),
                 supabaseAdmin.from('recurring').select('id, user_id, account_id, target_account_id, next_due_date, end_date, amount, type, description, day_of_month'),
@@ -3585,7 +3635,7 @@ Deno.serve(async (req: Request) => {
                 supabaseAdmin.from('projects').select('id, user_id, title, status, deadline, progress, objectives'),
                 supabaseAdmin.from('project_shares').select('project_id, user_email'),
                 supabaseAdmin.from('habits').select('id, user_id, name, is_archived, created_at, days_of_week, icon').eq('user_id', userId),
-                supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', userId).gte('date', dMinus35),
+                supabaseAdmin.from('habit_logs').select('id, user_id, habit_id, date, completed').eq('user_id', userId).gte('date', min366),
             ]);
 
             return buildTelegramSecretaryViews({
@@ -3679,10 +3729,9 @@ Deno.serve(async (req: Request) => {
         };
 
         const getAccessibleAccountBalances = async () => {
-            const [accRes, shRes, txRes, sbRes] = await Promise.all([
+            const [accRes, shRes, sbRes] = await Promise.all([
                 supabaseAdmin.from('accounts').select('id, user_id, name'),
                 supabaseAdmin.from('account_shares').select('account_id, user_email'),
-                fetchAllTransactions(supabaseAdmin),
                 supabaseAdmin.from('safety_bases').select('user_id, account_id, amount').eq('user_id', userId),
             ]);
             const sharedIds = new Set(
@@ -3691,14 +3740,16 @@ Deno.serve(async (req: Request) => {
                     .map((s: any) => String(s.account_id))
             );
             const accs = (accRes.data || []).filter((a: any) => a && (!a.user_id || String(a.user_id) === userId || sharedIds.has(String(a.id))));
+            const txRes = await fetchAllTransactions(supabaseAdmin, accs.map((a: any) => a.id));
+            const hiddenSet = new Set((Array.isArray(profSettings.hidden_accounts) ? profSettings.hidden_accounts : []).map(String));
             const validIds = new Set(accs.map((a: any) => String(a.id)));
             const balMap = new Map<string, number>();
             for (const t of txRes.data || []) {
                 const aid = String(t.account_id || '');
                 if (!validIds.has(aid)) continue;
-                const dISO = resolveDateISOInTZ(t.date, tz);
+                const dISO = t.date ? resolveDateISOInTZ(t.date, tz) : todayISO;
                 if (!dISO || dISO > todayISO) continue;
-                const amt = Number(t.amount) || 0;
+                const amt = parseFloat(String(t.amount ?? 0).replace(',', '.')) || 0;
                 const prev = balMap.get(aid) || 0;
                 if (t.type === 'income') balMap.set(aid, prev + amt);
                 else if (t.type === 'expense') balMap.set(aid, prev - amt);
@@ -3715,6 +3766,7 @@ Deno.serve(async (req: Request) => {
                     name: String(a.name || 'Compte'),
                     balance,
                     safety,
+                    isHidden: hiddenSet.has(String(a.id)),
                     headroom: Math.round((balance - safety) * 100) / 100,
                 };
             });
@@ -3919,12 +3971,13 @@ Deno.serve(async (req: Request) => {
                 );
                 return;
             }
-            const total = Math.round(balances.reduce((acc, b) => acc + b.balance, 0) * 100) / 100;
+            const visibleBals = balances.filter((b) => !b.isHidden);
+            const total = Math.round(visibleBals.reduce((acc, b) => acc + b.balance, 0) * 100) / 100;
             const accLines: string[] = [];
             for (const b of balances) {
-                let extra = '';
+                let extra = b.isHidden ? ' · <i>masqué</i>' : '';
                 if (b.safety > 0) {
-                    extra = b.headroom >= 0
+                    extra += b.headroom >= 0
                         ? ` · <i>marge +${escapeHtml(formatEuroSigned(b.headroom)).replace(/^\+/, '')}</i>`
                         : ` · <b>sous seuil (${escapeHtml(formatEuroSigned(b.headroom))})</b>`;
                 }
@@ -4123,7 +4176,7 @@ Deno.serve(async (req: Request) => {
 
             const itemLines: string[] = [];
             for (const p of activeProjects.slice(0, 8)) {
-                const prog = Number(p.progress) || 0;
+                const prog = calculateProjectProgressBot(p.objectives, p.progress);
                 const dl = p.deadline && /^\d{4}-\d{2}-\d{2}/.test(String(p.deadline)) ? ` · <i>${toShortDateFr(String(p.deadline).slice(0, 10))}</i>` : '';
                 itemLines.push(`▸ <b>${escapeHtml(p.title || 'Projet')}</b>${dl}\n  <code>${renderBotGaugeBar(prog, 8)}</code> <b>${prog}%</b>`);
             }
