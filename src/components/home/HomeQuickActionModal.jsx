@@ -1,20 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Check, CheckSquare, StickyNote, Wallet, X } from 'lucide-react';
-import { getTodayISO } from '../../utils/budgetEngine';
+import { supabase } from '../../supabaseClient';
+import { getTodayISO, normalizeBudgetConfig } from '../../utils/budgetEngine';
 import { normalizeEmail } from '../../utils/projectHelpers';
 
-const CATEGORIES = [
-    { id: 'alim', label: 'Alimentation' },
-    { id: 'logement', label: 'Logement' },
-    { id: 'abos', label: 'Abonnements' },
-    { id: 'transports', label: 'Transports' },
-    { id: 'sante', label: 'Santé' },
-    { id: 'loisirs', label: 'Loisirs' },
-    { id: 'matos', label: 'Matériel Pro' },
-    { id: 'urssaf', label: 'URSSAF / Impôts' },
-    { id: 'frais_bancaires', label: 'Frais bancaires' },
-    { id: 'autre', label: 'Autre' },
-    { id: 'salaire', label: 'Revenu / CA' },
+const EVENT_COLORS = [
+    { id: 'blue', label: 'Bleu', cls: 'bg-blue-500' },
+    { id: 'green', label: 'Vert', cls: 'bg-emerald-500' },
+    { id: 'red', label: 'Rouge', cls: 'bg-rose-500' },
+    { id: 'purple', label: 'Violet', cls: 'bg-purple-500' },
+    { id: 'orange', label: 'Orange', cls: 'bg-orange-500' },
+    { id: 'gray', label: 'Gris', cls: 'bg-zinc-500' },
 ];
 
 export default function HomeQuickActionModal({ kind, data, updateData, user, onClose }) {
@@ -48,11 +44,19 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
         return list;
     }, [data?.todoLists, data?.todo_list_shares, myId, myEmail]);
 
+    const budgetConfig = useMemo(
+        () => normalizeBudgetConfig({ ...(data?.profile?.settings || {}), ...(data?.settings || {}) }),
+        [data?.profile?.settings, data?.settings]
+    );
+
     // Transaction state
     const [txType, setTxType] = useState('expense');
     const [amount, setAmount] = useState('');
     const [txDesc, setTxDesc] = useState('');
-    const [category, setCategory] = useState('autre');
+    const [category, setCategory] = useState(() => {
+        const list = budgetConfig.budgetCategories.expense;
+        return list.includes('Autre dépense') ? 'Autre dépense' : (list[0] || 'Autre dépense');
+    });
     const [accountId, setAccountId] = useState(() => String(accounts[0]?.id || ''));
 
     // Todo state
@@ -71,10 +75,54 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
     const [eventDate, setEventDate] = useState(() => getTodayISO());
     const [eventStart, setEventStart] = useState('09:00');
     const [eventEnd, setEventEnd] = useState('10:00');
+    const [eventColor, setEventColor] = useState('blue');
     const [isAllDay, setIsAllDay] = useState(false);
 
     const [error, setError] = useState('');
+    const [isSaving, setIsSaving] = useState(false);
+    const savingRef = useRef(false);
     const firstInputRef = useRef(null);
+
+    const activeCategories = txType === 'income'
+        ? budgetConfig.budgetCategories.income
+        : budgetConfig.budgetCategories.expense;
+    const effectiveCategory = activeCategories.includes(category)
+        ? category
+        : (activeCategories[0] || (txType === 'income' ? 'Autre revenu' : 'Autre dépense'));
+    const effectiveAccountId = accounts.some((a) => String(a.id) === String(accountId))
+        ? String(accountId)
+        : String(accounts[0]?.id || '');
+    const effectiveListId = accessibleLists.some((l) => String(l.id) === String(listId))
+        ? String(listId)
+        : 'default';
+
+    const handleTxTypeChange = (nextType) => {
+        setTxType(nextType);
+        const pool = nextType === 'income'
+            ? budgetConfig.budgetCategories.income
+            : budgetConfig.budgetCategories.expense;
+        if (!pool.includes(category)) {
+            const fallback = nextType === 'income'
+                ? (pool.includes('Autre revenu') ? 'Autre revenu' : pool[0])
+                : (pool.includes('Autre dépense') ? 'Autre dépense' : pool[0]);
+            setCategory(fallback || '');
+        }
+    };
+
+    const handleSafeClose = () => {
+        if (!savingRef.current) onClose?.();
+    };
+
+    const resolveOwner = async () => {
+        let ownerId = myId;
+        let ownerEmail = myEmail;
+        if (!ownerId || !ownerEmail) {
+            const { data: authData } = await supabase.auth.getUser();
+            ownerId = ownerId || authData?.user?.id || null;
+            ownerEmail = ownerEmail || normalizeEmail(authData?.user?.email);
+        }
+        return { ownerId, ownerEmail };
+    };
 
     useEffect(() => {
         requestAnimationFrame(() => firstInputRef.current?.focus());
@@ -82,7 +130,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
 
     useEffect(() => {
         const onKey = (e) => {
-            if (e.key === 'Escape') onClose?.();
+            if (e.key === 'Escape' && !savingRef.current) onClose?.();
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
@@ -90,6 +138,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (savingRef.current) return;
         setError('');
         if (!updateData || !data) return;
 
@@ -99,46 +148,64 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                 setError('Entrez un montant valide.');
                 return;
             }
-            if (!accountId) {
+            if (!effectiveAccountId) {
                 setError('Aucun compte bancaire disponible.');
                 return;
             }
-            const nowIso = new Date().toISOString();
-            const newTx = {
-                id: Date.now(),
-                accountId: isNaN(Number(accountId)) ? accountId : Number(accountId),
-                account_id: isNaN(Number(accountId)) ? accountId : Number(accountId),
-                amount: Math.round(val * 100) / 100,
-                type: txType,
-                description: txDesc.trim() || (txType === 'income' ? 'Revenu' : 'Dépense'),
-                category: txType === 'income' ? 'salaire' : category,
-                date: nowIso,
-                archived: false,
-            };
-            await updateData(
-                {
-                    ...data,
-                    budget: {
-                        ...(data.budget || {}),
-                        transactions: [newTx, ...(data.budget?.transactions || [])],
-                    },
-                },
-                {
-                    table: 'transactions',
-                    action: 'insert',
-                    data: {
-                        id: newTx.id,
-                        account_id: newTx.account_id,
-                        amount: newTx.amount,
-                        type: newTx.type,
-                        description: newTx.description,
-                        category: newTx.category,
-                        date: newTx.date,
-                        archived: false,
-                    },
+            savingRef.current = true;
+            setIsSaving(true);
+            try {
+                const { ownerId } = await resolveOwner();
+                if (!ownerId) {
+                    setError('Session utilisateur introuvable. Reconnectez-vous.');
+                    return;
                 }
-            );
-            onClose?.();
+                const nowIso = new Date().toISOString();
+                const parsedAccountId = isNaN(Number(effectiveAccountId)) ? effectiveAccountId : Number(effectiveAccountId);
+                const newTx = {
+                    id: Date.now(),
+                    user_id: ownerId,
+                    accountId: parsedAccountId,
+                    account_id: parsedAccountId,
+                    amount: Math.round(val * 100) / 100,
+                    type: txType,
+                    description: txDesc.trim() || (txType === 'income' ? 'Revenu' : 'Dépense'),
+                    category: effectiveCategory || (txType === 'income' ? 'Autre revenu' : 'Autre dépense'),
+                    date: nowIso,
+                    archived: false,
+                };
+                await updateData(
+                    (prev) => ({
+                        ...prev,
+                        budget: {
+                            ...(prev?.budget || {}),
+                            transactions: [newTx, ...(prev?.budget?.transactions || [])],
+                        },
+                    }),
+                    {
+                        table: 'transactions',
+                        action: 'insert',
+                        data: {
+                            id: newTx.id,
+                            user_id: ownerId,
+                            account_id: newTx.account_id,
+                            amount: newTx.amount,
+                            type: newTx.type,
+                            description: newTx.description,
+                            category: newTx.category,
+                            date: newTx.date,
+                            archived: false,
+                        },
+                    }
+                );
+                onClose?.();
+            } catch (err) {
+                console.error('Erreur ajout transaction rapide :', err);
+                setError(err?.message || "Impossible d'enregistrer l'opération.");
+            } finally {
+                savingRef.current = false;
+                setIsSaving(false);
+            }
             return;
         }
 
@@ -148,36 +215,57 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                 setError('Entrez le nom de la tâche.');
                 return;
             }
-            const newTodo = {
-                id: Date.now(),
-                text: clean,
-                completed: false,
-                status: 'todo',
-                priority,
-                deadline: deadline || '',
-                listId,
-                list_id: listId,
-            };
-            await updateData(
-                {
-                    ...data,
-                    todos: [newTodo, ...(data.todos || [])],
-                },
-                {
-                    table: 'todos',
-                    action: 'insert',
-                    data: {
-                        id: newTodo.id,
-                        text: newTodo.text,
-                        completed: false,
-                        status: 'todo',
-                        priority: newTodo.priority,
-                        deadline: deadline || null,
-                        list_id: listId,
-                    },
+            savingRef.current = true;
+            setIsSaving(true);
+            try {
+                const { ownerId } = await resolveOwner();
+                if (!ownerId) {
+                    setError('Session utilisateur introuvable. Reconnectez-vous.');
+                    return;
                 }
-            );
-            onClose?.();
+                const newTodo = {
+                    id: Date.now(),
+                    user_id: ownerId,
+                    text: clean,
+                    completed: false,
+                    status: 'todo',
+                    priority,
+                    deadline: deadline || '',
+                    scheduled_date: null,
+                    duration_minutes: 60,
+                    listId: effectiveListId,
+                    list_id: effectiveListId,
+                };
+                await updateData(
+                    (prev) => ({
+                        ...prev,
+                        todos: [newTodo, ...(prev?.todos || [])],
+                    }),
+                    {
+                        table: 'todos',
+                        action: 'insert',
+                        data: {
+                            id: newTodo.id,
+                            user_id: ownerId,
+                            text: newTodo.text,
+                            completed: false,
+                            status: 'todo',
+                            priority: newTodo.priority,
+                            deadline: deadline || null,
+                            scheduled_date: null,
+                            duration_minutes: 60,
+                            list_id: effectiveListId,
+                        },
+                    }
+                );
+                onClose?.();
+            } catch (err) {
+                console.error('Erreur ajout tâche rapide :', err);
+                setError(err?.message || "Impossible d'enregistrer la tâche.");
+            } finally {
+                savingRef.current = false;
+                setIsSaving(false);
+            }
             return;
         }
 
@@ -188,35 +276,55 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                 setError('Ajoutez un titre ou du contenu.');
                 return;
             }
-            const createdAt = new Date().toISOString();
-            const newNote = {
-                id: Date.now(),
-                title: t || 'Note rapide',
-                content: c,
-                color: noteColor,
-                isPinned: false,
-                is_pinned: false,
-                created_at: createdAt,
-            };
-            await updateData(
-                {
-                    ...data,
-                    notes: [newNote, ...(data.notes || [])],
-                },
-                {
-                    table: 'notes',
-                    action: 'insert',
-                    data: {
-                        id: newNote.id,
-                        title: newNote.title,
-                        content: newNote.content,
-                        color: newNote.color,
-                        is_pinned: false,
-                        created_at: createdAt,
-                    },
+            savingRef.current = true;
+            setIsSaving(true);
+            try {
+                const { ownerId } = await resolveOwner();
+                if (!ownerId) {
+                    setError('Session utilisateur introuvable. Reconnectez-vous.');
+                    return;
                 }
-            );
-            onClose?.();
+                const createdAt = new Date().toISOString();
+                const newNote = {
+                    id: Date.now(),
+                    user_id: ownerId,
+                    title: t || 'Note rapide',
+                    content: c,
+                    color: noteColor,
+                    isPinned: false,
+                    is_pinned: false,
+                    linkedProjectId: null,
+                    linked_project_id: null,
+                    created_at: createdAt,
+                };
+                await updateData(
+                    (prev) => ({
+                        ...prev,
+                        notes: [newNote, ...(prev?.notes || [])],
+                    }),
+                    {
+                        table: 'notes',
+                        action: 'insert',
+                        data: {
+                            id: newNote.id,
+                            user_id: ownerId,
+                            title: newNote.title,
+                            content: newNote.content,
+                            color: newNote.color,
+                            is_pinned: false,
+                            linked_project_id: null,
+                            created_at: createdAt,
+                        },
+                    }
+                );
+                onClose?.();
+            } catch (err) {
+                console.error('Erreur ajout note rapide :', err);
+                setError(err?.message || "Impossible d'enregistrer la note.");
+            } finally {
+                savingRef.current = false;
+                setIsSaving(false);
+            }
             return;
         }
 
@@ -226,43 +334,77 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                 setError('Indiquez un titre et une date.');
                 return;
             }
-            const startIso = isAllDay
-                ? new Date(`${eventDate}T00:00:00`).toISOString()
-                : new Date(`${eventDate}T${eventStart || '09:00'}:00`).toISOString();
-            const endIso = isAllDay
-                ? new Date(`${eventDate}T23:59:59`).toISOString()
-                : new Date(`${eventDate}T${eventEnd || eventStart || '10:00'}:00`).toISOString();
+            const startDt = isAllDay
+                ? new Date(`${eventDate}T00:00:00`)
+                : new Date(`${eventDate}T${eventStart || '09:00'}:00`);
+            const endDt = isAllDay
+                ? new Date(`${eventDate}T23:59:59`)
+                : new Date(`${eventDate}T${eventEnd || eventStart || '10:00'}:00`);
 
-            const newEv = {
-                id: Date.now(),
-                title: cleanTitle,
-                start_time: startIso,
-                end_time: endIso,
-                color: 'blue',
-                is_all_day: isAllDay,
-                my_status: 'accepted',
-                status: 'accepted',
-            };
-            await updateData(
-                {
-                    ...data,
-                    calendar_events: [...(data.calendar_events || []), newEv],
-                },
-                {
-                    table: 'calendar_events',
-                    action: 'insert',
-                    data: {
-                        id: newEv.id,
-                        title: newEv.title,
-                        start_time: newEv.start_time,
-                        end_time: newEv.end_time,
-                        color: newEv.color,
-                        is_all_day: newEv.is_all_day,
-                        status: 'accepted',
-                    },
+            if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) {
+                setError('Date ou horaire invalide.');
+                return;
+            }
+            if (!isAllDay && endDt <= startDt) {
+                setError("L'heure de fin doit être postérieure à l'heure de début.");
+                return;
+            }
+
+            savingRef.current = true;
+            setIsSaving(true);
+            try {
+                const { ownerId, ownerEmail } = await resolveOwner();
+                if (!ownerId) {
+                    setError('Session utilisateur introuvable. Reconnectez-vous.');
+                    return;
                 }
-            );
-            onClose?.();
+                const eventRow = {
+                    id: Date.now(),
+                    user_id: ownerId,
+                    title: cleanTitle,
+                    start_time: startDt.toISOString(),
+                    end_time: endDt.toISOString(),
+                    color: eventColor || 'blue',
+                    is_all_day: isAllDay,
+                    recurrence_type: 'none',
+                    invited_email: '',
+                    organizer_email: ownerEmail || null,
+                    status: 'accepted',
+                };
+                const { data: insertedRows, error: insertErr } = await supabase
+                    .from('calendar_events')
+                    .insert(eventRow)
+                    .select();
+                if (insertErr) throw insertErr;
+
+                const persisted = insertedRows?.[0] || eventRow;
+                const createdEvent = {
+                    ...eventRow,
+                    ...persisted,
+                    user_id: persisted.user_id || ownerId,
+                    organizer_email: persisted.organizer_email || ownerEmail || null,
+                    invited_email: persisted.invited_email ?? '',
+                    participants: [],
+                    my_status: 'accepted',
+                };
+                await updateData((prev) => {
+                    const existing = prev?.calendar_events || [];
+                    const nextEvents = existing.some((ev) => String(ev.id) === String(createdEvent.id))
+                        ? existing.map((ev) => (String(ev.id) === String(createdEvent.id) ? createdEvent : ev))
+                        : [...existing, createdEvent];
+                    return {
+                        ...prev,
+                        calendar_events: nextEvents,
+                    };
+                });
+                onClose?.();
+            } catch (err) {
+                console.error('Erreur ajout événement rapide :', err);
+                setError(err?.message || "Impossible d'enregistrer l'événement.");
+            } finally {
+                savingRef.current = false;
+                setIsSaving(false);
+            }
         }
     };
 
@@ -276,7 +418,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
 
     return (
         <div
-            onClick={onClose}
+            onClick={handleSafeClose}
             className="fixed inset-0 z-[130] bg-black/60 backdrop-blur-md flex items-center justify-center p-4"
         >
             <form
@@ -293,8 +435,9 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                     </div>
                     <button
                         type="button"
-                        onClick={onClose}
-                        className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                        onClick={handleSafeClose}
+                        disabled={isSaving}
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white disabled:opacity-40"
                     >
                         <X size={16} />
                     </button>
@@ -310,7 +453,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                                 <button
                                     key={opt.id}
                                     type="button"
-                                    onClick={() => setTxType(opt.id)}
+                                    onClick={() => handleTxTypeChange(opt.id)}
                                     className={`py-1.5 rounded-lg text-xs font-bold transition-all ${
                                         txType === opt.id
                                             ? 'bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
@@ -332,13 +475,17 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                                 className="w-36 px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-sm font-mono font-bold outline-none focus:border-zinc-500"
                             />
                             <select
-                                value={accountId}
+                                value={effectiveAccountId}
                                 onChange={(e) => setAccountId(e.target.value)}
                                 className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
                             >
-                                {accounts.map((a) => (
-                                    <option key={a.id} value={a.id}>{a.name}</option>
-                                ))}
+                                {accounts.length === 0 ? (
+                                    <option value="">Aucun compte</option>
+                                ) : (
+                                    accounts.map((a) => (
+                                        <option key={a.id} value={a.id}>{a.name}</option>
+                                    ))
+                                )}
                             </select>
                         </div>
                         <input
@@ -348,17 +495,15 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                             placeholder="Description (ex: Courses, Client X)..."
                             className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-sm outline-none focus:border-zinc-500"
                         />
-                        {txType === 'expense' && (
-                            <select
-                                value={category}
-                                onChange={(e) => setCategory(e.target.value)}
-                                className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
-                            >
-                                {CATEGORIES.map((c) => (
-                                    <option key={c.id} value={c.id}>{c.label}</option>
-                                ))}
-                            </select>
-                        )}
+                        <select
+                            value={effectiveCategory}
+                            onChange={(e) => setCategory(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
+                        >
+                            {activeCategories.map((c) => (
+                                <option key={c} value={c}>{c}</option>
+                            ))}
+                        </select>
                     </div>
                 )}
 
@@ -394,7 +539,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                         </div>
                         <div className="flex gap-2">
                             <select
-                                value={listId}
+                                value={effectiveListId}
                                 onChange={(e) => setListId(e.target.value)}
                                 className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-xs outline-none"
                             >
@@ -435,6 +580,7 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                                 { id: 'bg-yellow-100', cls: 'bg-amber-400' },
                                 { id: 'bg-blue-100', cls: 'bg-sky-400' },
                                 { id: 'bg-green-100', cls: 'bg-emerald-400' },
+                                { id: 'bg-red-100', cls: 'bg-rose-400' },
                                 { id: 'bg-purple-100', cls: 'bg-violet-400' },
                             ].map((c) => (
                                 <button
@@ -491,6 +637,17 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                                 />
                             </div>
                         )}
+                        <div className="flex items-center gap-2">
+                            {EVENT_COLORS.map((c) => (
+                                <button
+                                    key={c.id}
+                                    type="button"
+                                    title={c.label}
+                                    onClick={() => setEventColor(c.id)}
+                                    className={`w-5 h-5 rounded-full ${c.cls} ${eventColor === c.id ? 'ring-2 ring-zinc-900 dark:ring-white scale-110' : 'opacity-70'}`}
+                                />
+                            ))}
+                        </div>
                     </div>
                 )}
 
@@ -501,16 +658,18 @@ export default function HomeQuickActionModal({ kind, data, updateData, user, onC
                 <div className="flex justify-end gap-2 pt-1">
                     <button
                         type="button"
-                        onClick={onClose}
-                        className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-600 dark:text-zinc-300"
+                        onClick={handleSafeClose}
+                        disabled={isSaving}
+                        className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-mono font-bold text-zinc-600 dark:text-zinc-300 disabled:opacity-50"
                     >
                         Annuler
                     </button>
                     <button
                         type="submit"
-                        className="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90 flex items-center gap-1.5"
+                        disabled={isSaving}
+                        className="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-[#09090b] text-xs font-mono font-bold hover:opacity-90 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                        <Check size={13} /> Ajouter
+                        <Check size={13} /> {isSaving ? 'Ajout...' : 'Ajouter'}
                     </button>
                 </div>
             </form>

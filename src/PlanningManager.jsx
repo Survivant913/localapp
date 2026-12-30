@@ -238,7 +238,15 @@ export default function PlanningManager({ data, updateData }) {
         invitedEmail: '',
     });
 
-    const isEventOwner = (evt) => Boolean(evt && currentUserId && evt.user_id === currentUserId);
+    const isEventOwner = (evt) => {
+        if (!evt || !currentUserId) return false;
+        if (evt.user_id) return evt.user_id === currentUserId;
+        const myMail = (currentUserEmail || '').trim().toLowerCase();
+        const orgEmail = (evt.organizer_email || '').trim().toLowerCase();
+        if (orgEmail && myMail && orgEmail !== myMail) return false;
+        if (!orgEmail && myMail && hasInvitedEmail(evt.invited_email, myMail)) return false;
+        return true;
+    };
 
     const hasInvitedEmail = (invitedStr, targetEmail) => {
         if (!invitedStr || !targetEmail) return false;
@@ -858,6 +866,8 @@ export default function PlanningManager({ data, updateData }) {
                 }
                 return {
                     ...ev,
+                    user_id: ev.user_id || currentUserId,
+                    organizer_email: ev.organizer_email || currentUserEmail || null,
                     title: formData.title,
                     color: formData.color,
                     start_time: startObj.toISOString(),
