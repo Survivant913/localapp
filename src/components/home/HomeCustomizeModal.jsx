@@ -13,6 +13,7 @@ import {
     Star,
     Home,
     X,
+    Clock,
 } from 'lucide-react';
 import {
     HOME_THEME_PRESETS,
@@ -20,6 +21,10 @@ import {
     isValidWallpaperUrl,
     reorderHomeModuleList,
 } from '../../utils/homeHubHelpers';
+import {
+    normalizeAvailabilitySettings,
+    resolveDayAvailabilityBounds,
+} from '../../utils/availabilityEngine';
 import { hasJournalAccess } from '../../utils/journalAccess';
 import { hasProjectAccess, normalizeEmail } from '../../utils/projectHelpers';
 
@@ -382,6 +387,83 @@ export default function HomeCustomizeModal({
                                     </label>
                                 ))}
                             </div>
+
+                            {/* Disponibilités / créneaux libres */}
+                            {(() => {
+                                const avail = normalizeAvailabilitySettings({ availability: homeConfig.availability });
+                                const availBounds = resolveDayAvailabilityBounds(avail);
+                                const updateAvail = (patch) => {
+                                    onSavePatch({
+                                        availability: normalizeAvailabilitySettings({
+                                            availability: { ...avail, ...patch },
+                                        }),
+                                    });
+                                };
+                                return (
+                                    <div className="space-y-3 p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090b]/70">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-xs font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
+                                                <Clock size={14} className="text-zinc-500" />
+                                                Disponibilités (créneaux libres)
+                                            </span>
+                                            <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                                                {availBounds.shortLabel}
+                                            </span>
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2">
+                                            {[
+                                                { id: 'range', label: 'Plage horaire' },
+                                                { id: 'all_day', label: 'Toute la journée' },
+                                            ].map((m) => (
+                                                <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    onClick={() => updateAvail({ mode: m.id })}
+                                                    className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-all ${
+                                                        avail.mode === m.id
+                                                            ? 'border-zinc-900 dark:border-white bg-zinc-900 dark:bg-white text-white dark:text-[#09090b]'
+                                                            : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-600'
+                                                    }`}
+                                                >
+                                                    {m.label}
+                                                </button>
+                                            ))}
+                                        </div>
+
+                                        {avail.mode === 'range' && (
+                                            <div className="grid grid-cols-2 gap-3 pt-1">
+                                                <label className="space-y-1">
+                                                    <span className="text-[11px] font-mono uppercase text-zinc-500 block">Début</span>
+                                                    <input
+                                                        type="time"
+                                                        value={avail.start}
+                                                        onChange={(e) => {
+                                                            if (e.target.value) updateAvail({ start: e.target.value });
+                                                        }}
+                                                        className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                    />
+                                                </label>
+                                                <label className="space-y-1">
+                                                    <span className="text-[11px] font-mono uppercase text-zinc-500 block">
+                                                        Fin {avail.end === '24:00' ? '(Minuit)' : ''}
+                                                    </span>
+                                                    <input
+                                                        type="time"
+                                                        value={avail.end === '24:00' ? '00:00' : avail.end}
+                                                        onChange={(e) => {
+                                                            if (e.target.value) {
+                                                                updateAvail({ end: e.target.value === '00:00' ? '24:00' : e.target.value });
+                                                            }
+                                                        }}
+                                                        className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                                    />
+                                                </label>
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })()}
 
                             {/* Ambiance visuelle */}
                             <div className="space-y-2.5">

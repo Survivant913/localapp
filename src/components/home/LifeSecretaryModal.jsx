@@ -129,6 +129,7 @@ export default function LifeSecretaryModal({ report, onNavigate, onClose }) {
     const taskBuckets = visuals.taskBuckets || null;
     const habitStatus = visuals.habitStatus || [];
     const focusWin = visuals.focusWindow;
+    const freeSlots = visuals.freeSlots || [];
     const weekCompare = visuals.weekCompare || null;
     const detailedBlocks = report.summaryDetailed || [];
 
@@ -396,6 +397,29 @@ export default function LifeSecretaryModal({ report, onNavigate, onClose }) {
                                         <span className="text-xs sm:text-sm font-mono font-bold tabular-nums">
                                             {focusWin.durationLabel} · {focusWin.timeRange}
                                         </span>
+                                    </div>
+                                )}
+
+                                {freeSlots.length > 0 && (
+                                    <div className="p-3.5 rounded-xl bg-white/75 dark:bg-[#09090b]/55 border border-zinc-200/75 dark:border-white/[0.07] space-y-2">
+                                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">
+                                            <span>Créneaux disponibles ({visuals.availabilityLabel || 'Plage configurée'})</span>
+                                            {visuals.totalFreeLabel && (
+                                                <span className="text-emerald-600 dark:text-emerald-400">
+                                                    {visuals.totalFreeLabel} au total
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex flex-wrap gap-2">
+                                            {freeSlots.map((sl, idx) => (
+                                                <span
+                                                    key={idx}
+                                                    className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold tabular-nums"
+                                                >
+                                                    {sl.timeRange} · {sl.durationLabel}
+                                                </span>
+                                            ))}
+                                        </div>
                                     </div>
                                 )}
 

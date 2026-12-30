@@ -21,6 +21,13 @@ import {
 } from './projectHelpers.js';
 import { evaluateCategoryBudgetCeilings } from './telegramBriefing.js';
 import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
+import {
+    computeDayAvailability,
+    formatAvailabilitySlotRange,
+    formatFreeSlotsSummary,
+    formatMinutesHHMM,
+    normalizeAvailabilitySettings,
+} from './availabilityEngine.js';
 
 const formatEuroTxt = (val, isPrivacyMode = false, signed = false) => {
     if (isPrivacyMode) return '•••• €';
@@ -60,47 +67,10 @@ const formatDurationMin = (mins) => {
     return `${m} min`;
 };
 
-function computeFreeWindowsForDay(dayDate, timedEvents = [], minStartDate = null) {
-    const windowStart = new Date(dayDate);
-    windowStart.setHours(8, 30, 0, 0);
-    const cursorStart = minStartDate && minStartDate > windowStart ? new Date(minStartDate) : windowStart;
-    cursorStart.setSeconds(0, 0);
-
-    const dayEnd = new Date(dayDate);
-    dayEnd.setHours(19, 30, 0, 0);
-    if (cursorStart >= dayEnd) return [];
-
-    const blocks = (timedEvents || [])
-        .map((ev) => {
-            const s = new Date(ev.start_time);
-            const rawEnd = ev.end_time ? new Date(ev.end_time) : null;
-            const e = rawEnd && !Number.isNaN(rawEnd.getTime()) && rawEnd > s
-                ? rawEnd
-                : new Date(s.getTime() + 60 * 60000);
-            return { s, e };
-        })
-        .filter((b) => !Number.isNaN(b.s.getTime()) && b.e > cursorStart && b.s < dayEnd)
-        .sort((a, b) => a.s - b.s);
-
-    const freeSlots = [];
-    let cursor = cursorStart;
-    for (const blk of blocks) {
-        if (blk.s > cursor) {
-            const mins = (blk.s.getTime() - cursor.getTime()) / 60000;
-            if (mins >= 30) {
-                freeSlots.push({ start: new Date(cursor), end: new Date(blk.s), minutes: mins });
-            }
-        }
-        if (blk.e > cursor) cursor = blk.e;
-    }
-    if (dayEnd > cursor) {
-        const mins = (dayEnd.getTime() - cursor.getTime()) / 60000;
-        if (mins >= 30) {
-            freeSlots.push({ start: new Date(cursor), end: new Date(dayEnd), minutes: mins });
-        }
-    }
-    return freeSlots;
-}
+const formatSlotEndHM = (dt, dayEndMs = null) =>
+    dayEndMs !== null && dt instanceof Date && dt.getTime() === dayEndMs
+        ? '24h00'
+        : formatTimeHM(dt);
 
 const describeHorizon = (estBase) => {
     if (!estBase) return '';
@@ -317,33 +287,53 @@ export function generateLifeQuestionsCatalog({
     });
 
     // --- 2. AGENDA ---
+    const availabilityConfig = normalizeAvailabilitySettings({ ...(data?.profile?.settings || {}), ...settings });
+    const todayAvail = computeDayAvailability({
+        dayDate: now,
+        minStartDate: now,
+        calendarEvents: data?.calendar_events,
+        todos: data?.todos,
+        todoLists: data?.todoLists,
+        todoListShares: data?.todo_list_shares,
+        myId,
+        myEmail,
+        availabilityConfig,
+    });
+    const tomorrowAvail = computeDayAvailability({
+        dayDate: tomorrowDate,
+        minStartDate: null,
+        calendarEvents: data?.calendar_events,
+        todos: data?.todos,
+        todoLists: data?.todoLists,
+        todoListShares: data?.todo_list_shares,
+        myId,
+        myEmail,
+        availabilityConfig,
+    });
+
     const validEvents = (Array.isArray(data?.calendar_events) ? data.calendar_events : []).filter((ev) => {
         if (!ev?.start_time) return false;
         const isOwner = !myId || !ev.user_id || String(ev.user_id) === String(myId);
         const declined = (ev.my_status || ev.status) === 'declined';
         return isOwner || !declined;
     });
-    const todayEvents = [];
-    const tomorrowEvents = [];
+    const todayEvents = todayAvail.allEventsOnDay;
+    const tomorrowEvents = tomorrowAvail.allEventsOnDay;
     const next7Events = [];
     validEvents.forEach((ev) => {
         const dt = new Date(ev.start_time);
         if (Number.isNaN(dt.getTime())) return;
         const iso = toLocalISO(dt);
-        if (iso === todayISO) todayEvents.push(ev);
-        if (iso === tomorrowISO) tomorrowEvents.push(ev);
         if (iso > todayISO && iso <= next7EndISO) next7Events.push({ ...ev, dateISO: iso });
     });
-    todayEvents.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
-    tomorrowEvents.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
     next7Events.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
 
-    const todayAllDayEvents = todayEvents.filter((e) => e.is_all_day);
-    const tomorrowAllDayEvents = tomorrowEvents.filter((e) => e.is_all_day);
-    const todayFreeSlots = computeFreeWindowsForDay(now, todayEvents.filter((e) => !e.is_all_day), now);
-    const tomorrowFreeSlots = computeFreeWindowsForDay(tomorrowDate, tomorrowEvents.filter((e) => !e.is_all_day), null);
-    const todayFreeMinutes = todayFreeSlots.reduce((s, x) => s + x.minutes, 0);
-    const tomorrowFreeMinutes = tomorrowFreeSlots.reduce((s, x) => s + x.minutes, 0);
+    const todayAllDayEvents = todayAvail.allDayEventsOnDay;
+    const tomorrowAllDayEvents = tomorrowAvail.allDayEventsOnDay;
+    const todayFreeSlots = todayAvail.freeSlots;
+    const tomorrowFreeSlots = tomorrowAvail.freeSlots;
+    const todayFreeMinutes = todayAvail.totalFreeMinutes;
+    const tomorrowFreeMinutes = tomorrowAvail.totalFreeMinutes;
 
     // --- 3. TÂCHES & PROJETS ---
     const todoShares = new Set(
@@ -481,12 +471,23 @@ export function generateLifeQuestionsCatalog({
                         tag: 'Agenda',
                         tone: 'blue',
                     })),
-                    ...tomorrowTodos.map((t) => ({
-                        time: 'Échéance',
-                        title: t.text || 'Tâche',
-                        tag: 'Tâche',
-                        tone: 'amber',
-                    })),
+                    ...tomorrowTodos.map((t) => {
+                        const rawSched = t.scheduled_date ? String(t.scheduled_date) : '';
+                        let timeLbl = 'Échéance';
+                        if (rawSched.includes('T')) {
+                            const st = new Date(rawSched);
+                            if (!Number.isNaN(st.getTime())) {
+                                const dur = Math.max(15, Number(t.duration_minutes) || 60);
+                                timeLbl = `${formatTimeHM(st)} → ${formatTimeHM(new Date(st.getTime() + dur * 60000))}`;
+                            }
+                        }
+                        return {
+                            time: timeLbl,
+                            title: t.text || 'Tâche',
+                            tag: 'Tâche',
+                            tone: 'amber',
+                        };
+                    }),
                 ],
             },
             details: tomorrowEvents.length === 0 && tomorrowTodos.length === 0
@@ -501,15 +502,15 @@ export function generateLifeQuestionsCatalog({
             categoryLabel: 'Agenda & Dispos',
             question: 'Quelles sont mes disponibilités demain ?',
             summaryText: tomorrowFreeSlots.length > 0
-                ? `Demain, vous disposez de ${formatDurationMin(tomorrowFreeMinutes)} libres réparties sur ${tomorrowFreeSlots.length} créneau${tomorrowFreeSlots.length > 1 ? 'x' : ''} entre 8h30 et 19h30${tomorrowAllDayEvents.length > 0 ? ` (note : événement journée « ${tomorrowAllDayEvents[0].title || 'Sans titre'} »)` : ''}.`
-                : 'Demain, tous vos créneaux horaires entre 8h30 et 19h30 sont déjà pris par vos rendez-vous.',
+                ? `Demain, vous disposez de ${formatDurationMin(tomorrowFreeMinutes)} libres (${tomorrowAvail.bounds.label}) réparties sur ${tomorrowFreeSlots.length} créneau${tomorrowFreeSlots.length > 1 ? 'x' : ''} : ${formatFreeSlotsSummary(tomorrowFreeSlots, { maxSlots: 6, dayEndMs: tomorrowAvail.dayEndMs })}${tomorrowAllDayEvents.length > 0 ? ` (note : événement journée « ${tomorrowAllDayEvents[0].title || 'Sans titre'} »)` : ''}.`
+                : `Demain, tous vos créneaux horaires ${tomorrowAvail.bounds.label} sont déjà pris par votre planning.`,
             headline: tomorrowFreeSlots.length > 0
-                ? `${formatDurationMin(tomorrowFreeMinutes)} libres demain (8h30–19h30).`
-                : 'Aucun créneau libre demain.',
+                ? `${formatDurationMin(tomorrowFreeMinutes)} libres demain (${tomorrowAvail.bounds.shortLabel}).`
+                : `Aucun créneau libre demain (${tomorrowAvail.bounds.shortLabel}).`,
             visual: {
                 type: 'timeline',
                 items: tomorrowFreeSlots.map((sl, i) => ({
-                    time: `${formatTimeHM(sl.start)} → ${formatTimeHM(sl.end)}`,
+                    time: `${formatTimeHM(sl.start)} → ${formatSlotEndHM(sl.end, tomorrowAvail.dayEndMs)}`,
                     title: `Créneau disponible n°${i + 1}`,
                     tag: formatDurationMin(sl.minutes),
                     tone: 'emerald',
@@ -519,10 +520,13 @@ export function generateLifeQuestionsCatalog({
                 ...(tomorrowAllDayEvents.length > 0
                     ? [`Événement journée entière demain : ${tomorrowAllDayEvents.map((e) => `« ${e.title || 'Sans titre'} »`).join(', ')}.`]
                     : []),
-                ...(tomorrowFreeSlots.length === 0 ? ['Aucun intervalle libre d’au moins 30 minutes trouvé entre vos rendez-vous.'] : []),
+                ...(tomorrowAvail.timedTodosOnDay.length > 0
+                    ? [`Tâches bloquées à heure fixe demain : ${tomorrowAvail.timedTodosOnDay.map((t) => `« ${t.text || 'Tâche'} » (${formatTimeHM(t.startDate)}→${formatTimeHM(t.endDate)})`).join(', ')}.`]
+                    : []),
+                ...(tomorrowFreeSlots.length === 0 ? [`Aucun intervalle libre d’au moins ${tomorrowAvail.bounds.minSlotMinutes} minutes trouvé ${tomorrowAvail.bounds.label}.`] : []),
             ],
             highlights: tomorrowFreeSlots.map((sl) => ({
-                label: `${formatTimeHM(sl.start)} → ${formatTimeHM(sl.end)}`,
+                label: `${formatTimeHM(sl.start)} → ${formatSlotEndHM(sl.end, tomorrowAvail.dayEndMs)}`,
                 badge: formatDurationMin(sl.minutes),
                 tone: 'emerald',
             })),
@@ -535,15 +539,17 @@ export function generateLifeQuestionsCatalog({
             categoryLabel: 'Agenda & Dispos',
             question: 'Quand suis-je libre aujourd’hui ?',
             summaryText: todayFreeSlots.length > 0
-                ? `D’ici ce soir 19h30, vous avez encore ${formatDurationMin(todayFreeMinutes)} libres sur ${todayFreeSlots.length} créneau${todayFreeSlots.length > 1 ? 'x' : ''}${todayFreeSlots[0] ? ` (prochain bloc dès ${formatTimeHM(todayFreeSlots[0].start)})` : ''}.`
-                : 'Vous n’avez plus de créneau libre d’au moins 30 minutes d’ici 19h30 aujourd’hui.',
+                ? `${todayAvail.bounds.mode === 'all_day' ? 'Jusqu’à 24h00' : `D’ici ${formatMinutesHHMM(todayAvail.bounds.endMin, 'h', true)}`} (${todayAvail.bounds.shortLabel}), vous avez encore ${formatDurationMin(todayFreeMinutes)} libres sur ${todayFreeSlots.length} créneau${todayFreeSlots.length > 1 ? 'x' : ''} : ${formatFreeSlotsSummary(todayFreeSlots, { maxSlots: 6, dayEndMs: todayAvail.dayEndMs })}.`
+                : todayAvail.windowExpired
+                    ? `Votre plage de disponibilité du jour (${todayAvail.bounds.shortLabel}) est terminée.`
+                    : `Vous n’avez plus de créneau libre d’au moins ${todayAvail.bounds.minSlotMinutes} minutes ${todayAvail.bounds.label} aujourd’hui.`,
             headline: todayFreeSlots.length > 0
-                ? `${formatDurationMin(todayFreeMinutes)} encore disponibles aujourd’hui.`
-                : 'Fin de journée complète.',
+                ? `${formatDurationMin(todayFreeMinutes)} encore disponibles aujourd’hui (${todayAvail.bounds.shortLabel}).`
+                : 'Plage du jour complète ou terminée.',
             visual: {
                 type: 'timeline',
                 items: todayFreeSlots.map((sl, i) => ({
-                    time: `${formatTimeHM(sl.start)} → ${formatTimeHM(sl.end)}`,
+                    time: formatAvailabilitySlotRange(sl, todayAvail.dayEndMs).replace('–', ' → '),
                     title: `Plage libre n°${i + 1}`,
                     tag: formatDurationMin(sl.minutes),
                     tone: 'blue',
@@ -552,6 +558,9 @@ export function generateLifeQuestionsCatalog({
             details: [
                 ...(todayAllDayEvents.length > 0
                     ? [`Événement journée entière aujourd’hui : ${todayAllDayEvents.map((e) => `« ${e.title || 'Sans titre'} »`).join(', ')}.`]
+                    : []),
+                ...(todayAvail.timedTodosOnDay.length > 0
+                    ? [`Tâches bloquées à heure fixe aujourd’hui : ${todayAvail.timedTodosOnDay.map((t) => `« ${t.text || 'Tâche'} » (${formatTimeHM(t.startDate)}→${formatTimeHM(t.endDate)})`).join(', ')}.`]
                     : []),
             ],
             view: 'planning',
@@ -903,7 +912,7 @@ export function generateLifeQuestionsCatalog({
                 type: 'metrics',
                 items: [
                     { label: 'Charge estimée', value: formatDurationMin(urgentWorkMinutes), sub: `${overdueTodos.length + todayTodos.length} tâche(s)`, tone: 'amber' },
-                    { label: 'Temps libre', value: formatDurationMin(todayFreeMinutes), sub: 'Aujourd’hui avant 19h30', tone: 'emerald' },
+                    { label: 'Temps libre', value: formatDurationMin(todayFreeMinutes), sub: `Aujourd’hui (${todayAvail.bounds.shortLabel})`, tone: 'emerald' },
                     { label: 'Verdict', value: urgentWorkMinutes <= todayFreeMinutes ? 'Absorbable' : 'Surchargé', sub: urgentWorkMinutes <= todayFreeMinutes ? `Reste ${formatDurationMin(todayFreeMinutes - urgentWorkMinutes)}` : `+${formatDurationMin(urgentWorkMinutes - todayFreeMinutes)} en trop`, tone: urgentWorkMinutes <= todayFreeMinutes ? 'emerald' : 'rose' },
                 ],
             },

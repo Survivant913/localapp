@@ -21,6 +21,12 @@ import {
 } from './projectHelpers.js';
 import { evaluateCategoryBudgetCeilings } from './telegramBriefing.js';
 import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
+import {
+    computeDayAvailability,
+    formatAvailabilitySlotRange,
+    formatFreeSlotsSummary,
+    normalizeAvailabilitySettings,
+} from './availabilityEngine.js';
 
 const formatEuroTxt = (val, isPrivacyMode = false, signed = false) => {
     if (isPrivacyMode) return '•••• €';
@@ -140,47 +146,10 @@ const formatDurationMin = (mins) => {
     return `${m} min`;
 };
 
-function findBestFocusWindow(now, todayTimedEvents = []) {
-    if (now.getHours() >= 19) return null;
-    const startWindow = new Date(now);
-    startWindow.setSeconds(0, 0);
-    const minStart = new Date(now);
-    minStart.setHours(8, 30, 0, 0);
-    const cursorStart = startWindow > minStart ? startWindow : minStart;
-
-    const dayEnd = new Date(now);
-    dayEnd.setHours(19, 30, 0, 0);
-    if (cursorStart >= dayEnd) return null;
-
-    const blocks = (todayTimedEvents || [])
-        .map((ev) => {
-            const s = new Date(ev.start_time);
-            const e = ev.end_time ? new Date(ev.end_time) : new Date(s.getTime() + 45 * 60000);
-            return { s, e };
-        })
-        .filter((b) => !Number.isNaN(b.s.getTime()) && b.e > cursorStart && b.s < dayEnd)
-        .sort((a, b) => a.s - b.s);
-
-    let cursor = cursorStart;
-    let best = null;
-    for (const blk of blocks) {
-        if (blk.s > cursor) {
-            const mins = (blk.s.getTime() - cursor.getTime()) / 60000;
-            if (!best || mins > best.minutes) {
-                best = { start: new Date(cursor), end: new Date(blk.s), minutes: mins };
-            }
-        }
-        if (blk.e > cursor) cursor = blk.e;
-    }
-    if (dayEnd > cursor) {
-        const mins = (dayEnd.getTime() - cursor.getTime()) / 60000;
-        if (!best || mins > best.minutes) {
-            best = { start: new Date(cursor), end: new Date(dayEnd), minutes: mins };
-        }
-    }
-    if (!best || best.minutes < 45) return null;
-    return best;
-}
+const formatSlotEndHM = (dt, dayEndMs = null) =>
+    dayEndMs !== null && dt instanceof Date && dt.getTime() === dayEndMs
+        ? '24h00'
+        : formatTimeHM(dt);
 
 export function getSecretaryPeriodMeta(now = new Date()) {
     const hour = now.getHours();
@@ -544,6 +513,31 @@ export function generateLifeSecretaryReport({
         .sort((a, b) => a.pct - b.pct)[0] || null;
 
     // --- 4. AGENDA & CRÉNEAUX LIBRES ---
+    const availabilityConfig = normalizeAvailabilitySettings({ ...(data?.profile?.settings || {}), ...settings });
+    const tomorrowDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0);
+    const todayAvail = computeDayAvailability({
+        dayDate: now,
+        minStartDate: now,
+        calendarEvents: data?.calendar_events,
+        todos: data?.todos,
+        todoLists: data?.todoLists,
+        todoListShares: data?.todo_list_shares,
+        myId,
+        myEmail,
+        availabilityConfig,
+    });
+    const tomorrowAvail = computeDayAvailability({
+        dayDate: tomorrowDate,
+        minStartDate: null,
+        calendarEvents: data?.calendar_events,
+        todos: data?.todos,
+        todoLists: data?.todoLists,
+        todoListShares: data?.todo_list_shares,
+        myId,
+        myEmail,
+        availabilityConfig,
+    });
+
     const validEvents = (Array.isArray(data?.calendar_events) ? data.calendar_events : []).filter((ev) => {
         if (!ev?.start_time) return false;
         const isOwner = !myId || !ev.user_id || String(ev.user_id) === String(myId);
@@ -551,35 +545,34 @@ export function generateLifeSecretaryReport({
         return isOwner || !declined;
     });
 
-    const todayEvents = [];
-    const remainingTodayEvents = [];
-    const tomorrowEvents = [];
+    const todayEvents = todayAvail.allEventsOnDay;
+    const tomorrowEvents = tomorrowAvail.allEventsOnDay;
+    const remainingTodayEvents = todayEvents.filter((ev) => {
+        if (ev.is_all_day) return true;
+        const dt = new Date(ev.start_time);
+        const en = ev.end_time ? new Date(ev.end_time) : dt;
+        return dt > now || en > now;
+    });
     const nextWeekEvents = [];
 
     validEvents.forEach((ev) => {
         const dt = new Date(ev.start_time);
         if (Number.isNaN(dt.getTime())) return;
         const iso = toLocalISO(dt);
-        if (iso === todayISO) {
-            todayEvents.push(ev);
-            if (ev.is_all_day || dt > now) remainingTodayEvents.push(ev);
-        } else if (iso === tomorrowISO) {
-            tomorrowEvents.push(ev);
-        }
         if (iso >= nextWeekStartISO && iso <= nextWeekEndISO) {
             nextWeekEvents.push({ ...ev, dateISO: iso });
         }
     });
 
-    todayEvents.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
-    remainingTodayEvents.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
-    tomorrowEvents.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
     nextWeekEvents.sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
 
-    const focusWindow = findBestFocusWindow(
-        now,
-        todayEvents.filter((ev) => !ev.is_all_day)
-    );
+    const todayFreeSlots = todayAvail.freeSlots;
+    const todayFreeMinutes = todayAvail.totalFreeMinutes;
+    const focusWindow = todayAvail.bestSlot;
+    const tomorrowFreeSlots = tomorrowAvail.freeSlots;
+    const tomorrowFreeMinutes = tomorrowAvail.totalFreeMinutes;
+    const todaySlotsSummary = formatFreeSlotsSummary(todayFreeSlots, { maxSlots: 6, dayEndMs: todayAvail.dayEndMs });
+    const tomorrowSlotsSummary = formatFreeSlotsSummary(tomorrowFreeSlots, { maxSlots: 4, dayEndMs: tomorrowAvail.dayEndMs });
 
     // --- 5. SYNTHÈSE & RECOMMANDATIONS INTELLIGENTES ---
     const salutation = meta.isSunday
@@ -677,7 +670,7 @@ export function generateLifeSecretaryReport({
         }
     } else if (focusWindow && (overdueTodos.length > 0 || todayTodos.length > 0)) {
         recommendedActions.push({
-            label: `Créneau libre de ${formatDurationMin(focusWindow.minutes)} (${formatTimeHM(focusWindow.start)} → ${formatTimeHM(focusWindow.end)}) pour avancer`,
+            label: `Créneau libre de ${formatDurationMin(focusWindow.minutes)} (${formatTimeHM(focusWindow.start)} → ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}) pour avancer`,
             view: 'planning',
             tone: 'blue',
         });
@@ -850,34 +843,51 @@ export function generateLifeSecretaryReport({
         } else {
             agendaParagraphs.push('Plus aucun rendez-vous prévu d’ici ce soir.');
         }
+        if (todayFreeSlots.length > 0 && focusWindow) {
+            agendaParagraphs.push(
+                todayFreeSlots.length > 1
+                    ? `Créneaux libres restants (${todayAvail.bounds.shortLabel}, ${formatDurationMin(todayFreeMinutes)} au total) : ${todaySlotsSummary} — Meilleur bloc libre : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}.`
+                    : `Créneau libre restant (${todayAvail.bounds.shortLabel}) : ${todaySlotsSummary} — Meilleur bloc libre : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}.`
+            );
+        }
         if (tomorrowEvents.length > 0) {
             agendaParagraphs.push(
-                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)})`, 4)}.`
+                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : formatTimeHM(ev.start_time)})`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`
             );
         } else {
-            agendaParagraphs.push('Demain reste libre dans votre agenda.');
+            agendaParagraphs.push(
+                `Demain reste libre côté rendez-vous${tomorrowFreeSlots.length > 0 ? ` (${tomorrowAvail.bounds.shortLabel} · ${tomorrowSlotsSummary})` : ''}.`
+            );
         }
     } else {
         if (remainingTodayEvents.length > 0) {
             agendaParagraphs.push(
                 `À venir aujourd’hui : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`
             );
-            if (focusWindow) {
+            if (todayFreeSlots.length > 0 && focusWindow) {
                 agendaParagraphs.push(
-                    `Meilleur bloc libre détecté : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatTimeHM(focusWindow.end)}.`
+                    todayFreeSlots.length > 1
+                        ? `Créneaux libres (${todayAvail.bounds.shortLabel}, ${formatDurationMin(todayFreeMinutes)} au total) : ${todaySlotsSummary} — Meilleur bloc libre détecté : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}.`
+                        : `Meilleur bloc libre détecté (${todayAvail.bounds.shortLabel}) : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}.`
                 );
             }
         } else {
             agendaParagraphs.push(
-                `Aucun rendez-vous aujourd’hui${focusWindow ? ` (bloc libre continu de ${formatDurationMin(focusWindow.minutes)} jusqu’à ${formatTimeHM(focusWindow.end)})` : ''}.`
+                todayFreeSlots.length > 0 && focusWindow
+                    ? (todayFreeSlots.length > 1
+                        ? `Aucun rendez-vous aujourd’hui · Créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsSummary} — Meilleur bloc libre : ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}.`
+                        : `Aucun rendez-vous aujourd’hui (${todayAvail.bounds.shortLabel} — Meilleur bloc libre continu de ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}).`)
+                    : `Aucun rendez-vous aujourd’hui${todayAvail.windowExpired ? ` (plage ${todayAvail.bounds.shortLabel} terminée)` : ''}.`
             );
         }
         if (tomorrowEvents.length > 0) {
             agendaParagraphs.push(
-                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`
+                `Demain dans votre agenda : ${formatNamedList(tomorrowEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`
             );
         } else {
-            agendaParagraphs.push('Demain est également libre côté rendez-vous.');
+            agendaParagraphs.push(
+                `Demain est libre côté rendez-vous${tomorrowFreeSlots.length > 0 ? ` (${tomorrowAvail.bounds.shortLabel} · ${tomorrowSlotsSummary})` : ''}.`
+            );
         }
     }
 
@@ -1041,16 +1051,16 @@ export function generateLifeSecretaryReport({
             id: 'agenda',
             label: 'Agenda',
             tone: 'blue',
-            text: cleanSentence(`Agenda du jour : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}.`),
+            text: cleanSentence(`Agenda du jour : ${formatNamedList(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.is_all_day ? 'journée' : `à ${formatTimeHM(ev.start_time)}`})`, 4)}${todayFreeSlots.length > 0 ? ` · ${formatDurationMin(todayFreeMinutes)} libres (${formatFreeSlotsSummary(todayFreeSlots, { maxSlots: 3, dayEndMs: todayAvail.dayEndMs })})` : ''}.`),
         });
     } else {
         simpleItems.push({
             id: 'agenda',
             label: 'Agenda',
             tone: 'default',
-            text: meta.period === 'evening'
-                ? 'Plus aucun rendez-vous prévu d’ici ce soir.'
-                : 'Votre agenda est libre aujourd’hui.',
+            text: todayFreeSlots.length > 0
+                ? `${meta.period === 'evening' ? 'Plus aucun rendez-vous prévu d’ici ce soir' : 'Votre agenda est libre aujourd’hui'} (${todayAvail.bounds.shortLabel} : ${todaySlotsSummary}).`
+                : (meta.period === 'evening' ? 'Plus aucun rendez-vous prévu d’ici ce soir.' : 'Votre agenda est libre aujourd’hui.'),
         });
     }
 
@@ -1253,12 +1263,15 @@ export function generateLifeSecretaryReport({
             return b.progressPct - a.progressPct;
         });
 
+    const todayFreeSummaryFrag = todayFreeSlots.length > 0 && focusWindow
+        ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsSummary}`
+        : '';
     const agendaDetailedFrag = todayEvents.length > 0
-        ? cleanSentence(`Agenda du jour (${todayEvents.length}) : ${formatNamedList(todayEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 5)}${focusWindow ? ` — créneau libre optimal de ${formatDurationMin(focusWindow.minutes)} entre ${formatTimeHM(focusWindow.start)} et ${formatTimeHM(focusWindow.end)}` : ''}.`)
-        : `Agenda du jour : aucun rendez-vous prévu${focusWindow ? `, vous laissant un bloc libre de ${formatDurationMin(focusWindow.minutes)} (${formatTimeHM(focusWindow.start)} → ${formatTimeHM(focusWindow.end)})` : ''}.`;
+        ? cleanSentence(`Agenda du jour (${todayEvents.length}) : ${formatNamedList(todayEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 5)}${todayFreeSummaryFrag}.`)
+        : `Agenda du jour : aucun rendez-vous prévu${todayFreeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsSummary}` : ''}.`;
     const tomorrowDetailedFrag = tomorrowEvents.length > 0
-        ? cleanSentence(`Agenda de demain (${tomorrowEvents.length}) : ${formatNamedList(tomorrowEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 4)}.`)
-        : 'Agenda de demain : entièrement libre côté rendez-vous.';
+        ? cleanSentence(`Agenda de demain (${tomorrowEvents.length}) : ${formatNamedList(tomorrowEvents, (ev) => `${ev.is_all_day ? 'Journée' : formatTimeHM(ev.start_time)} « ${ev.title} »`, 4)}${tomorrowFreeSlots.length > 0 ? ` · Dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsSummary}` : ''}.`)
+        : `Agenda de demain : entièrement libre côté rendez-vous${tomorrowFreeSlots.length > 0 ? ` (${tomorrowAvail.bounds.shortLabel} · ${tomorrowSlotsSummary})` : ''}.`;
     const tasksOverdueDetailed = overdueTodos.length > 0
         ? cleanSentence(`Tâches en retard (${overdueTodos.length}) : ${formatNamedList(overdueTodos, (t) => {
             const dl = parseStrictISODate(t.deadline) || parseStrictISODate(t.scheduled_date);
@@ -1408,10 +1421,16 @@ export function generateLifeSecretaryReport({
         },
         focusWindow: focusWindow
             ? {
-                timeRange: `${formatTimeHM(focusWindow.start)} → ${formatTimeHM(focusWindow.end)}`,
+                timeRange: `${formatTimeHM(focusWindow.start)} → ${formatSlotEndHM(focusWindow.end, todayAvail.dayEndMs)}`,
                 durationLabel: formatDurationMin(focusWindow.minutes),
             }
             : null,
+        availabilityLabel: todayAvail.bounds.shortLabel,
+        totalFreeLabel: todayFreeMinutes > 0 ? formatDurationMin(todayFreeMinutes) : null,
+        freeSlots: todayFreeSlots.map((sl) => ({
+            timeRange: formatAvailabilitySlotRange(sl, todayAvail.dayEndMs).replace('–', ' → '),
+            durationLabel: formatDurationMin(sl.minutes),
+        })),
         habitStatus: dueTodayHabits.slice(0, 8).map((ev) => ({
             id: ev.habit?.id || ev.habit?.name,
             name: ev.habit?.name || 'Habitude',

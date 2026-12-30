@@ -2282,6 +2282,9 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
 
     if (/^\/(start|menu)(?:@\w+)?$/i.test(raw)) return { intent: 'menu' as const, isGreeting: false };
     if (/^\/(bilan|detail)(?:@\w+)?$/i.test(raw)) return { intent: 'detailed_bilan' as const };
+    if (/^\/(?:dispos?|disponibilites?)(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'query_availability' as const, targetDate: todayISO, showTomorrow: true };
+    }
     if (/^\/(aide|help)(?:@\w+)?$/i.test(raw)) return { intent: 'help' as const };
     if (/^\/(annuler|cancel|stop)(?:@\w+)?$/i.test(raw)) return { intent: 'cancel' as const };
     if (/^\/briefing(?:@\w+)?$/i.test(raw)) return { intent: 'briefing' as const };
@@ -2335,6 +2338,19 @@ const parseNaturalBotInput = (rawText: string, todayISO: string, tomorrowISO: st
 
     if (/\b(?:mon solde|mes comptes|j'ai combien|jai combien|combien j'ai|combien il me reste|il me reste combien|etat.*compte|niveau.*budget|mes finances|mon budget|combien sur)\b/i.test(norm)) {
         return { intent: 'query_balance' as const };
+    }
+
+    if (
+        /\b(?:mes dispos?|mes disponibilites?|quand suis[- ]je libre|suis[- ]je libre|mes creneaux(?: libres)?|creneaux? libres?|plages? libres?|quand je suis dispo|dispo aujourd'?hui|dispo demain|disponible demain|disponible aujourd'?hui)\b/i.test(norm) ||
+        /^(?:dispos?|disponibilites?|libres?)[\s!?.,]*$/i.test(norm)
+    ) {
+        const hasDemain = /\bdemain\b/i.test(norm);
+        const explicitParsed = hasDemain ? (tomorrowISO || addDaysISO(todayISO, 1)) : parseBotDateInput(text, todayISO, tomorrowISO);
+        return {
+            intent: 'query_availability' as const,
+            targetDate: explicitParsed || todayISO,
+            showTomorrow: !explicitParsed && !/\baujourd'?hui\b/i.test(norm),
+        };
     }
 
     if (/\b(?:j'ai quoi|jai quoi|quoi de prevu|mon planning|mon agenda|mes rdv|mes rendez[- ]vous|mes evenements|programme du jour|programme de demain|qu'est[- ]ce que j'ai|quest[- ]ce que j'ai)\b/i.test(norm)) {
@@ -2637,6 +2653,248 @@ const getCycleDaysAvgBot = (periodicity: Record<string, any> = {}): number => {
     if (unit === 'weeks' || unit === 'week' || unit === 'semaines' || unit === 'semaine') return interval * 7;
     if (unit === 'years' || unit === 'year' || unit === 'ans' || unit === 'an') return interval * 365.25;
     return interval * 30.4375;
+};
+
+const parseTimeHHMMBot = (raw: unknown, fallbackMin: number): number => {
+    if (typeof raw !== 'string') return fallbackMin;
+    const m = raw.trim().match(/^(\d{1,2})[:h](\d{2})$/i);
+    if (!m) return fallbackMin;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (!Number.isInteger(h) || !Number.isInteger(min) || min < 0 || min > 59) return fallbackMin;
+    if (h === 24 && min === 0) return 1440;
+    if (h < 0 || h > 23) return fallbackMin;
+    return h * 60 + min;
+};
+
+const formatMinutesHHMMBot = (totalMin: number, sep = 'h', allow24 = true): string => {
+    const safe = Math.max(0, Math.min(1440, Math.round(Number(totalMin) || 0)));
+    if (safe === 1440) return allow24 ? `24${sep}00` : `00${sep}00`;
+    const h = String(Math.floor(safe / 60)).padStart(2, '0');
+    const m = String(safe % 60).padStart(2, '0');
+    return `${h}${sep}${m}`;
+};
+
+const normalizeAvailabilitySettingsBot = (rawSettings: Record<string, any> = {}) => {
+    const raw = rawSettings?.availability && typeof rawSettings.availability === 'object' ? rawSettings.availability : {};
+    const mode = raw.mode === 'all_day' ? 'all_day' : 'range';
+    const parsedStart = parseTimeHHMMBot(raw.start, 8 * 60);
+    const startMin = Math.max(0, Math.min(23 * 60 + 45, parsedStart >= 1440 ? 0 : parsedStart));
+    let parsedEnd = parseTimeHHMMBot(raw.end, 23 * 60);
+    if (parsedEnd === 0 && typeof raw.end === 'string' && /^(?:00[:h]00|24[:h]00)$/i.test(raw.end.trim())) {
+        parsedEnd = 1440;
+    }
+    let endMin = Math.max(0, Math.min(1440, parsedEnd));
+    if (endMin <= startMin) {
+        endMin = Math.min(1440, Math.max(startMin + 60, 23 * 60));
+    }
+    const boundStartMin = mode === 'all_day' ? 0 : startMin;
+    const boundEndMin = mode === 'all_day' ? 1440 : endMin;
+    const rawMinSlot = Number(raw.minSlotMinutes ?? raw.min_slot_minutes);
+    const minSlotMinutes = Number.isFinite(rawMinSlot) ? Math.max(15, Math.min(180, Math.round(rawMinSlot))) : 30;
+    return {
+        mode,
+        startMin: boundStartMin,
+        endMin: boundEndMin,
+        minSlotMinutes,
+        label: mode === 'all_day' ? 'toute la journée' : `entre ${formatMinutesHHMMBot(boundStartMin, 'h', false)} et ${formatMinutesHHMMBot(boundEndMin, 'h', true)}`,
+        shortLabel: mode === 'all_day' ? 'Toute la journée' : `${formatMinutesHHMMBot(boundStartMin, 'h', false)}–${formatMinutesHHMMBot(boundEndMin, 'h', true)}`,
+    };
+};
+
+const computeDayAvailabilityInTZ = (params: {
+    targetDateISO: string;
+    minStartMin: number | null;
+    timezone: string;
+    userId: string;
+    userEmail: string;
+    calendarEvents: any[];
+    partsByEv: Map<string, Array<{ email: string; status: string }>>;
+    todos: any[];
+    todoLists?: any[];
+    todoListShares?: any[];
+    allowedTodoListIds?: Set<string>;
+    profSettings?: Record<string, any>;
+}) => {
+    const {
+        targetDateISO,
+        minStartMin,
+        timezone,
+        userId,
+        userEmail,
+        calendarEvents,
+        partsByEv,
+        todos,
+        todoLists = [],
+        todoListShares = [],
+        allowedTodoListIds,
+        profSettings = {},
+    } = params;
+    const bounds = normalizeAvailabilitySettingsBot(profSettings);
+    const cleanEmail = normalizeEmail(userEmail);
+
+    const dayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; endMs: number; timeStr: string; timeLabel: string }> = [];
+    const allDayEvents: Array<{ title: string }> = [];
+    const timedTodosOnDay: Array<{ text: string; startMin: number; endMin: number; timeLabel: string }> = [];
+    const busyBlocks: Array<{ s: number; e: number }> = [];
+
+    for (const ev of calendarEvents || []) {
+        if (!ev?.start_time) continue;
+        const isOwner = String(ev.user_id) === userId;
+        const parts = partsByEv.get(String(ev.id)) || [];
+        const myPart = cleanEmail ? parts.find((p) => p.email === cleanEmail) : undefined;
+        const legacyInv = Boolean(cleanEmail && hasInvitedEmail(ev.invited_email, cleanEmail));
+        if (!isOwner && !myPart && !legacyInv) continue;
+        if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
+        if (!isOwner && myPart?.status === 'declined') continue;
+
+        const sDt = new Date(String(ev.start_time));
+        if (Number.isNaN(sDt.getTime())) continue;
+        const sLoc = getLocalDateAndMinutes(sDt, timezone);
+        const eDt = ev.end_time ? new Date(String(ev.end_time)) : new Date(sDt.getTime() + 60 * 60000);
+        const validEnd = !Number.isNaN(eDt.getTime()) && eDt > sDt ? eDt : new Date(sDt.getTime() + 60 * 60000);
+        const eLoc = getLocalDateAndMinutes(validEnd, timezone);
+
+        const title = String(ev.title || 'Sans titre');
+        if (ev.is_all_day) {
+            if (sLoc.dateISO <= targetDateISO && eLoc.dateISO >= targetDateISO) {
+                dayEvents.push({
+                    title,
+                    isAllDay: true,
+                    startMs: sDt.getTime(),
+                    endMs: validEnd.getTime(),
+                    timeStr: 'Journée',
+                    timeLabel: 'Journée',
+                });
+                allDayEvents.push({ title });
+            }
+            continue;
+        }
+
+        const startsOnOrBefore = sLoc.dateISO <= targetDateISO;
+        const endsOnTarget = eLoc.dateISO > targetDateISO || (eLoc.dateISO === targetDateISO && eLoc.minutesOfDay > 0);
+        if (!startsOnOrBefore || !endsOnTarget) continue;
+
+        const sM = sLoc.dateISO < targetDateISO ? 0 : sLoc.minutesOfDay;
+        const eM = eLoc.dateISO > targetDateISO ? 1440 : eLoc.minutesOfDay;
+        if (eM <= sM) continue;
+
+        const spansFromPrev = sLoc.dateISO < targetDateISO;
+        const timeLabel = spansFromPrev
+            ? `${formatMinutesHHMMBot(sM, ':', false)}–${formatMinutesHHMMBot(eM, ':', true)} (suite)`
+            : `${sLoc.timeStr}–${eLoc.dateISO > targetDateISO ? '24:00' : eLoc.timeStr}`;
+
+        dayEvents.push({
+            title,
+            isAllDay: false,
+            startMs: sDt.getTime(),
+            endMs: validEnd.getTime(),
+            timeStr: spansFromPrev ? '00:00' : sLoc.timeStr,
+            timeLabel,
+        });
+        busyBlocks.push({ s: sM, e: eM });
+    }
+
+    dayEvents.sort((a, b) => (a.isAllDay !== b.isAllDay ? (a.isAllDay ? -1 : 1) : a.startMs - b.startMs));
+
+    let listIdsSet = allowedTodoListIds;
+    if (!listIdsSet) {
+        listIdsSet = new Set<string>(['default']);
+        for (const l of todoLists || []) if (String(l.user_id) === userId) listIdsSet.add(String(l.id));
+        if (cleanEmail) {
+            for (const sh of todoListShares || []) if (normalizeEmail(sh.user_email) === cleanEmail) listIdsSet.add(String(sh.list_id));
+        }
+    }
+
+    for (const t of todos || []) {
+        if (!t || t.completed || String(t.status || '').toLowerCase() === 'done') continue;
+        const lid = String(t.list_id || 'default');
+        if (lid === 'default') {
+            if (t.user_id && String(t.user_id) !== userId) continue;
+        } else if (!listIdsSet.has(lid)) {
+            continue;
+        }
+
+        const rawSched = t.scheduled_date ? String(t.scheduled_date) : '';
+        if (!rawSched.includes('T')) continue;
+        const st = new Date(rawSched);
+        if (Number.isNaN(st.getTime())) continue;
+        const durMin = Math.max(15, Number(t.duration_minutes) || 60);
+        const en = new Date(st.getTime() + durMin * 60000);
+        const sLoc = getLocalDateAndMinutes(st, timezone);
+        const eLoc = getLocalDateAndMinutes(en, timezone);
+
+        const startsOnOrBefore = sLoc.dateISO <= targetDateISO;
+        const endsOnTarget = eLoc.dateISO > targetDateISO || (eLoc.dateISO === targetDateISO && eLoc.minutesOfDay > 0);
+        if (!startsOnOrBefore || !endsOnTarget) continue;
+
+        const sM = sLoc.dateISO < targetDateISO ? 0 : sLoc.minutesOfDay;
+        const eM = eLoc.dateISO > targetDateISO ? 1440 : eLoc.minutesOfDay;
+        if (eM <= sM) continue;
+
+        timedTodosOnDay.push({
+            text: String(t.text || 'Tâche'),
+            startMin: sM,
+            endMin: eM,
+            timeLabel: `${formatMinutesHHMMBot(sM, ':', false)}–${formatMinutesHHMMBot(eM, ':', true)}`,
+        });
+        busyBlocks.push({ s: sM, e: eM });
+    }
+    timedTodosOnDay.sort((a, b) => a.startMin - b.startMin);
+
+    const effStartMin = minStartMin !== null ? Math.max(bounds.startMin, minStartMin) : bounds.startMin;
+    const freeSlots: Array<{ s: number; e: number; m: number }> = [];
+    if (effStartMin < bounds.endMin) {
+        const clipped = busyBlocks
+            .map((b) => ({ s: Math.max(effStartMin, b.s), e: Math.min(bounds.endMin, b.e) }))
+            .filter((b) => b.e > b.s)
+            .sort((a, b) => (a.s - b.s) || (a.e - b.e));
+        const merged: Array<{ s: number; e: number }> = [];
+        for (const blk of clipped) {
+            if (merged.length === 0 || blk.s > merged[merged.length - 1].e) merged.push({ ...blk });
+            else if (blk.e > merged[merged.length - 1].e) merged[merged.length - 1].e = blk.e;
+        }
+        let cursor = effStartMin;
+        for (const blk of merged) {
+            if (blk.s > cursor) {
+                const m = blk.s - cursor;
+                if (m >= bounds.minSlotMinutes) freeSlots.push({ s: cursor, e: blk.s, m });
+            }
+            if (blk.e > cursor) cursor = blk.e;
+        }
+        if (bounds.endMin > cursor) {
+            const m = bounds.endMin - cursor;
+            if (m >= bounds.minSlotMinutes) freeSlots.push({ s: cursor, e: bounds.endMin, m });
+        }
+    }
+
+    const totalFreeMinutes = freeSlots.reduce((acc, x) => acc + x.m, 0);
+    const bestSlot = freeSlots.reduce<{ s: number; e: number; m: number } | null>(
+        (best, sl) => (!best || sl.m > best.m ? sl : best),
+        null
+    );
+
+    return {
+        bounds,
+        dayEvents,
+        allDayEvents,
+        timedTodosOnDay,
+        freeSlots,
+        totalFreeMinutes,
+        bestSlot,
+        windowExpired: effStartMin >= bounds.endMin,
+    };
+};
+
+const formatFreeSlotsSummaryBot = (slots: Array<{ s: number; e: number; m: number }>, maxSlots = 6): string => {
+    if (!slots.length) return '';
+    const visible = slots.slice(0, maxSlots).map((sl) => {
+        const sStr = formatMinutesHHMMBot(sl.s, 'h', false);
+        const eStr = formatMinutesHHMMBot(sl.e, 'h', true);
+        return `${sStr}–${eStr} (${formatDurationShortBot(sl.m)})`;
+    });
+    const extra = slots.length - visible.length;
+    return `${visible.join(', ')}${extra > 0 ? ` (+${extra})` : ''}`;
 };
 
 const buildTelegramSecretaryViews = (params: {
@@ -3008,12 +3266,46 @@ const buildTelegramSecretaryViews = (params: {
         partsByEv.set(k, arr);
     }
 
-    const todayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; endMs: number; timeStr: string }> = [];
-    const remainingTodayEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string }> = [];
-    const tomorrowEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string }> = [];
-    const nextWeekEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string; dateISO: string }> = [];
+    const allowedTodoLists = new Set<string>(['default']);
+    for (const l of todoLists) if (String(l.user_id) === userId) allowedTodoLists.add(String(l.id));
+    if (cleanEmail) {
+        for (const sh of todoListShares) if (normalizeEmail(sh.user_email) === cleanEmail) allowedTodoLists.add(String(sh.list_id));
+    }
+
+    const nowCeilMin = (now.getUTCSeconds() > 0 || now.getUTCMilliseconds() > 0)
+        ? Math.min(1440, locNow.minutesOfDay + 1)
+        : locNow.minutesOfDay;
+    const todayAvail = computeDayAvailabilityInTZ({
+        targetDateISO: todayISO,
+        minStartMin: nowCeilMin,
+        timezone,
+        userId,
+        userEmail: cleanEmail,
+        calendarEvents,
+        partsByEv,
+        todos,
+        allowedTodoListIds: allowedTodoLists,
+        profSettings,
+    });
+    const tomorrowAvail = computeDayAvailabilityInTZ({
+        targetDateISO: tomorrowISO,
+        minStartMin: null,
+        timezone,
+        userId,
+        userEmail: cleanEmail,
+        calendarEvents,
+        partsByEv,
+        todos,
+        allowedTodoListIds: allowedTodoLists,
+        profSettings,
+    });
 
     const nowMs = now.getTime();
+    const todayEvents = todayAvail.dayEvents;
+    const remainingTodayEvents = todayEvents.filter((item) => item.isAllDay || item.startMs > nowMs || item.endMs > nowMs);
+    const tomorrowEvents = tomorrowAvail.dayEvents;
+    const nextWeekEvents: Array<{ title: string; isAllDay: boolean; startMs: number; timeStr: string; dateISO: string }> = [];
+
     for (const ev of calendarEvents) {
         if (!ev?.start_time) continue;
         const isOwner = String(ev.user_id) === userId;
@@ -3027,70 +3319,27 @@ const buildTelegramSecretaryViews = (params: {
         const sDt = new Date(String(ev.start_time));
         if (Number.isNaN(sDt.getTime())) continue;
         const sLoc = getLocalDateAndMinutes(sDt, timezone);
-        const eDt = ev.end_time ? new Date(String(ev.end_time)) : new Date(sDt.getTime() + 60 * 60000);
-        const validEnd = !Number.isNaN(eDt.getTime()) && eDt > sDt ? eDt : new Date(sDt.getTime() + 60 * 60000);
-        const eLoc = getLocalDateAndMinutes(validEnd, timezone);
-
-        const item = {
-            title: String(ev.title || 'Sans titre'),
-            isAllDay: Boolean(ev.is_all_day),
-            startMs: sDt.getTime(),
-            endMs: validEnd.getTime(),
-            timeStr: sLoc.timeStr,
-        };
-        if (sLoc.dateISO === todayISO || (item.isAllDay && sLoc.dateISO <= todayISO && eLoc.dateISO >= todayISO)) {
-            todayEvents.push(item);
-            if (item.isAllDay || item.startMs > nowMs || item.endMs > nowMs) remainingTodayEvents.push(item);
-        } else if (sLoc.dateISO === tomorrowISO) {
-            tomorrowEvents.push(item);
-        }
         if (sLoc.dateISO >= nextWeekStartISO && sLoc.dateISO <= nextWeekEndISO) {
-            nextWeekEvents.push({ ...item, dateISO: sLoc.dateISO });
+            nextWeekEvents.push({
+                title: String(ev.title || 'Sans titre'),
+                isAllDay: Boolean(ev.is_all_day),
+                startMs: sDt.getTime(),
+                timeStr: sLoc.timeStr,
+                dateISO: sLoc.dateISO,
+            });
         }
     }
-    todayEvents.sort((a, b) => a.startMs - b.startMs);
-    remainingTodayEvents.sort((a, b) => a.startMs - b.startMs);
-    tomorrowEvents.sort((a, b) => a.startMs - b.startMs);
     nextWeekEvents.sort((a, b) => a.startMs - b.startMs);
 
-    // Calcul du meilleur créneau libre aujourd'hui (08:30/now -> 19:30, >= 45m)
-    let focusWindowText = '';
-    const windowStartMin = Math.max(8 * 60 + 30, locNow.minutesOfDay);
-    const windowEndMin = 19 * 60 + 30;
-    if (windowStartMin < windowEndMin) {
-        const blocks: Array<{ s: number; e: number }> = [];
-        for (const ev of todayEvents) {
-            if (ev.isAllDay) continue;
-            const sLoc = getLocalDateAndMinutes(new Date(ev.startMs), timezone);
-            const eLoc = getLocalDateAndMinutes(new Date(ev.endMs), timezone);
-            const sM = sLoc.dateISO < todayISO ? 0 : sLoc.minutesOfDay;
-            const eM = eLoc.dateISO > todayISO ? 1440 : eLoc.minutesOfDay;
-            if (eM > windowStartMin && sM < windowEndMin) blocks.push({ s: Math.max(windowStartMin, sM), e: Math.min(windowEndMin, eM) });
-        }
-        blocks.sort((a, b) => a.s - b.s);
-        let cursor = windowStartMin;
-        let best: { s: number; e: number; m: number } | null = null;
-        for (const blk of blocks) {
-            if (blk.s > cursor && blk.s - cursor >= 45 && (!best || blk.s - cursor > best.m)) {
-                best = { s: cursor, e: blk.s, m: blk.s - cursor };
-            }
-            if (blk.e > cursor) cursor = blk.e;
-        }
-        if (windowEndMin - cursor >= 45 && (!best || windowEndMin - cursor > best.m)) {
-            best = { s: cursor, e: windowEndMin, m: windowEndMin - cursor };
-        }
-        if (best) {
-            const fmtMin = (mm: number) => `${String(Math.floor(mm / 60)).padStart(2, '0')}:${String(mm % 60).padStart(2, '0')}`;
-            focusWindowText = `${formatDurationShortBot(best.m)} entre ${fmtMin(best.s)} et ${fmtMin(best.e)}`;
-        }
-    }
+    const bestSlot = todayAvail.bestSlot;
+    const focusWindowText = bestSlot
+        ? `${formatDurationShortBot(bestSlot.m)} entre ${formatMinutesHHMMBot(bestSlot.s, 'h', false)} et ${formatMinutesHHMMBot(bestSlot.e, 'h', true)}`
+        : '';
+    const todaySlotsShortText = formatFreeSlotsSummaryBot(todayAvail.freeSlots, 3);
+    const todaySlotsFullText = formatFreeSlotsSummaryBot(todayAvail.freeSlots, 6);
+    const tomorrowSlotsShortText = formatFreeSlotsSummaryBot(tomorrowAvail.freeSlots, 4);
 
     // --- 3. TÂCHES & PROJETS ---
-    const allowedTodoLists = new Set<string>(['default']);
-    for (const l of todoLists) if (String(l.user_id) === userId) allowedTodoLists.add(String(l.id));
-    if (cleanEmail) {
-        for (const sh of todoListShares) if (normalizeEmail(sh.user_email) === cleanEmail) allowedTodoLists.add(String(sh.list_id));
-    }
     const openTodos = todos.filter((t) => {
         if (!t || t.completed || String(t.status || '').toLowerCase() === 'done') return false;
         const lid = String(t.list_id || 'default');
@@ -3259,10 +3508,16 @@ const buildTelegramSecretaryViews = (params: {
 
     if (remainingTodayEvents.length > 0) {
         homeLines.push(
-            escapeHtml(`Agenda du jour : ${formatNamedListBot(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.isAllDay ? 'journée' : `à ${ev.timeStr}`})`, 4)}.`)
+            escapeHtml(`Agenda du jour : ${formatNamedListBot(remainingTodayEvents, (ev) => `« ${ev.title} » (${ev.isAllDay ? 'journée' : `à ${ev.timeStr}`})`, 4)}${todayAvail.freeSlots.length > 0 ? ` · Dispos (${todayAvail.bounds.shortLabel}) : ${todaySlotsShortText}` : ''}.`)
         );
     } else {
-        homeLines.push(period === 'evening' ? 'Plus aucun rendez-vous prévu d’ici ce soir.' : 'Votre agenda est libre aujourd’hui.');
+        homeLines.push(
+            escapeHtml(
+                todayAvail.freeSlots.length > 0
+                    ? `${period === 'evening' ? 'Plus aucun rendez-vous prévu d’ici ce soir' : 'Votre agenda est libre aujourd’hui'} (${todayAvail.bounds.shortLabel} : ${todaySlotsShortText}).`
+                    : (period === 'evening' ? 'Plus aucun rendez-vous prévu d’ici ce soir.' : 'Votre agenda est libre aujourd’hui.')
+            )
+        );
     }
 
     if (overdueTodos.length > 0 && todayTodos.length > 0) {
@@ -3384,13 +3639,13 @@ const buildTelegramSecretaryViews = (params: {
     const orgSectionLines: string[] = [
         escapeHtml(
             todayEvents.length > 0
-                ? `Agenda du jour (${todayEvents.length}) : ${formatNamedListBot(todayEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 5)}${focusWindowText ? ` — meilleur créneau libre : ${focusWindowText}` : ''}.`
-                : `Agenda du jour : libre${focusWindowText ? ` (bloc continu de ${focusWindowText})` : ''}.`
+                ? `Agenda du jour (${todayEvents.length}) : ${formatNamedListBot(todayEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 5)}${todayAvail.freeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsFullText}${focusWindowText ? ` · meilleur bloc : ${focusWindowText}` : ''}` : ''}.`
+                : `Agenda du jour : libre${todayAvail.freeSlots.length > 0 ? ` — créneaux libres (${todayAvail.bounds.shortLabel}) : ${todaySlotsFullText}` : ''}.`
         ),
         escapeHtml(
             tomorrowEvents.length > 0
-                ? `Agenda de demain (${tomorrowEvents.length}) : ${formatNamedListBot(tomorrowEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 4)}.`
-                : 'Agenda de demain : libre côté rendez-vous.'
+                ? `Agenda de demain (${tomorrowEvents.length}) : ${formatNamedListBot(tomorrowEvents, (ev) => `${ev.isAllDay ? 'Journée' : ev.timeStr} « ${ev.title} »`, 4)}${tomorrowAvail.freeSlots.length > 0 ? ` — dispos (${tomorrowAvail.bounds.shortLabel}) : ${tomorrowSlotsShortText}` : ''}.`
+                : `Agenda de demain : libre côté rendez-vous${tomorrowAvail.freeSlots.length > 0 ? ` (${tomorrowAvail.bounds.shortLabel} : ${tomorrowSlotsShortText})` : ''}.`
         ),
     ];
     if (overdueTodos.length > 0) {
@@ -3473,7 +3728,10 @@ const BOT_MAIN_MENU_MARKUP = {
             { text: 'Planning du jour', callback_data: 'q:plan' },
         ],
         [
+            { text: 'Mes Dispos', callback_data: 'q:dispo' },
             { text: 'Briefing', callback_data: 'm:brief' },
+        ],
+        [
             { text: 'Bilan Hebdo', callback_data: 'q:week' },
         ],
     ],
@@ -3774,7 +4032,7 @@ Deno.serve(async (req: Request) => {
 
         const fetchAccessibleTodoItems = async () => {
             const [tdRes, listRes, shRes] = await Promise.all([
-                supabaseAdmin.from('todos').select('id, user_id, text, completed, status, priority, deadline, scheduled_date, list_id').neq('completed', true),
+                supabaseAdmin.from('todos').select('id, user_id, text, completed, status, priority, deadline, scheduled_date, duration_minutes, list_id').neq('completed', true),
                 supabaseAdmin.from('todo_lists').select('id, user_id, name'),
                 supabaseAdmin.from('todo_list_shares').select('list_id, user_email'),
             ]);
@@ -4024,31 +4282,25 @@ Deno.serve(async (req: Request) => {
                 partsByEv.set(k, arr);
             }
 
-            const dayEvents: Array<{ title: string; timeLabel: string; isAllDay: boolean; startMs: number }> = [];
-            for (const ev of evRes.data || []) {
-                const isOwner = String(ev.user_id) === userId;
-                const parts = partsByEv.get(String(ev.id)) || [];
-                const myPart = userEmail ? parts.find((p) => p.email === userEmail) : undefined;
-                const legacyInv = Boolean(userEmail && hasInvitedEmail(ev.invited_email, userEmail));
-                if (!isOwner && !myPart && !legacyInv) continue;
-                if (isOwner && String(ev.status || '').toLowerCase() === 'declined') continue;
-                if (!isOwner && myPart?.status === 'declined') continue;
+            const nowLocHook = getLocalDateAndMinutes(nowHook, tz);
+            const nowCeilMin = targetDateISO === todayISO
+                ? ((nowHook.getUTCSeconds() > 0 || nowHook.getUTCMilliseconds() > 0)
+                    ? Math.min(1440, nowLocHook.minutesOfDay + 1)
+                    : nowLocHook.minutesOfDay)
+                : (targetDateISO < todayISO ? 1440 : null);
 
-                const sDt = ev.start_time ? new Date(String(ev.start_time)) : null;
-                if (!sDt || Number.isNaN(sDt.getTime())) continue;
-                const sLoc = getLocalDateAndMinutes(sDt, tz);
-                const eDt = ev.end_time ? new Date(String(ev.end_time)) : null;
-                const eLoc = eDt && !Number.isNaN(eDt.getTime()) ? getLocalDateAndMinutes(eDt, tz) : null;
-                const covers = sLoc.dateISO === targetDateISO || (Boolean(ev.is_all_day) && Boolean(eLoc) && sLoc.dateISO <= targetDateISO && eLoc!.dateISO >= targetDateISO);
-                if (!covers) continue;
-                dayEvents.push({
-                    title: String(ev.title || 'Événement'),
-                    isAllDay: Boolean(ev.is_all_day),
-                    startMs: sDt.getTime(),
-                    timeLabel: ev.is_all_day ? 'Journée' : (eLoc ? `${sLoc.timeStr}–${eLoc.timeStr}` : sLoc.timeStr),
-                });
-            }
-            dayEvents.sort((a, b) => (a.isAllDay !== b.isAllDay ? (a.isAllDay ? -1 : 1) : a.startMs - b.startMs));
+            const avail = computeDayAvailabilityInTZ({
+                targetDateISO,
+                minStartMin: nowCeilMin,
+                timezone: tz,
+                userId,
+                userEmail,
+                calendarEvents: evRes.data || [],
+                partsByEv,
+                todos,
+                profSettings,
+            });
+            const dayEvents = avail.dayEvents;
 
             const dayTodos = todos.filter((t: any) => t.dueISO === targetDateISO);
             const dayTag = targetDateISO === todayISO ? 'Aujourd’hui' : (targetDateISO === tomorrowISO ? 'Demain' : formatFrDayHeader(targetDateISO));
@@ -4068,17 +4320,113 @@ Deno.serve(async (req: Request) => {
                     dayTodos.slice(0, 8).map((t: any) => `▪ ${escapeHtml(t.text)} <i>(${escapeHtml(t.listName)})</i>`)
                 ));
             }
+            const freeLines = avail.freeSlots.length > 0
+                ? avail.freeSlots.slice(0, 8).map((sl) => `▸ <b>${escapeHtml(formatMinutesHHMMBot(sl.s, 'h', false))} → ${escapeHtml(formatMinutesHHMMBot(sl.e, 'h', true))}</b> · ${escapeHtml(formatDurationShortBot(sl.m))}`)
+                : [avail.windowExpired ? '— Plage du jour terminée' : '— Aucun créneau libre'];
+            blocks.push(tgCard(`CRÉNEAUX LIBRES · ${escapeHtml(avail.bounds.shortLabel)} (${escapeHtml(formatDurationShortBot(avail.totalFreeMinutes))})`, freeLines));
 
             await reply(
                 joinTelegramBlocks(blocks),
                 {
                     inline_keyboard: [
                         [
+                            { text: targetDateISO === tomorrowISO ? 'Aujourd’hui' : 'Demain', callback_data: targetDateISO === tomorrowISO ? 'q:plan' : 'q:plan_tom' },
+                            { text: 'Mes Dispos', callback_data: targetDateISO === tomorrowISO ? 'q:dispo_tom' : 'q:dispo' },
+                        ],
+                        [
                             { text: '+ Événement', callback_data: 'm:ev' },
                             { text: '+ Tâche', callback_data: 'm:todo' },
                         ],
                         [
-                            { text: 'Briefing', callback_data: 'm:brief' },
+                            { text: 'Menu', callback_data: 'm:menu' },
+                        ],
+                    ],
+                },
+                preferEdit
+            );
+        };
+
+        const runAvailabilityQuery = async (targetDateISO: string, showTomorrowOverview = false, preferEdit = false) => {
+            await saveSession(null, null, {});
+            const minIso = new Date(nowHook.getTime() - 48 * 3600_000).toISOString();
+            const maxIso = new Date(nowHook.getTime() + 15 * 24 * 3600_000).toISOString();
+            const [evRes, epRes, todos] = await Promise.all([
+                supabaseAdmin.from('calendar_events').select('id, user_id, title, start_time, end_time, is_all_day, invited_email, status').gte('start_time', minIso).lte('start_time', maxIso),
+                supabaseAdmin.from('event_participants').select('event_id, user_email, status'),
+                fetchAccessibleTodoItems(),
+            ]);
+
+            const partsByEv = new Map<string, Array<{ email: string; status: string }>>();
+            for (const ep of epRes.data || []) {
+                const k = String(ep.event_id);
+                const arr = partsByEv.get(k) || [];
+                arr.push({ email: normalizeEmail(ep.user_email), status: String(ep.status || 'pending').toLowerCase() });
+                partsByEv.set(k, arr);
+            }
+
+            const nowLocHook = getLocalDateAndMinutes(nowHook, tz);
+            const minStartForDay = targetDateISO === todayISO
+                ? ((nowHook.getUTCSeconds() > 0 || nowHook.getUTCMilliseconds() > 0)
+                    ? Math.min(1440, nowLocHook.minutesOfDay + 1)
+                    : nowLocHook.minutesOfDay)
+                : (targetDateISO < todayISO ? 1440 : null);
+
+            const targetAvail = computeDayAvailabilityInTZ({
+                targetDateISO,
+                minStartMin: minStartForDay,
+                timezone: tz,
+                userId,
+                userEmail,
+                calendarEvents: evRes.data || [],
+                partsByEv,
+                todos,
+                profSettings,
+            });
+
+            const dayTag = targetDateISO === todayISO ? 'Aujourd’hui' : (targetDateISO === tomorrowISO ? 'Demain' : formatFrDayHeader(targetDateISO));
+            const blocks = [
+                `<b>DISPONIBILITÉS · ${escapeHtml(dayTag)}</b> · <i>${escapeHtml(targetAvail.bounds.shortLabel)}</i>`,
+            ];
+
+            const slotLines = targetAvail.freeSlots.length > 0
+                ? targetAvail.freeSlots.slice(0, 10).map((sl) => `▸ <b>${escapeHtml(formatMinutesHHMMBot(sl.s, 'h', false))} → ${escapeHtml(formatMinutesHHMMBot(sl.e, 'h', true))}</b> · ${escapeHtml(formatDurationShortBot(sl.m))}`)
+                : [targetAvail.windowExpired ? '— Plage de disponibilité terminée pour aujourd’hui' : `— Aucun créneau libre d’au moins ${targetAvail.bounds.minSlotMinutes} min`];
+            if (targetAvail.allDayEvents.length > 0) {
+                slotLines.push(`<i>Note journée : ${escapeHtml(targetAvail.allDayEvents.map((e) => e.title).join(', '))}</i>`);
+            }
+            if (targetAvail.timedTodosOnDay.length > 0) {
+                slotLines.push(`<i>Tâches planifiées déduites : ${targetAvail.timedTodosOnDay.length} (${escapeHtml(targetAvail.timedTodosOnDay.slice(0, 3).map((t) => `${t.timeLabel} ${t.text}`).join(' ; '))})</i>`);
+            }
+            blocks.push(tgCard(`CRÉNEAUX LIBRES (${escapeHtml(formatDurationShortBot(targetAvail.totalFreeMinutes))})`, slotLines));
+
+            if (showTomorrowOverview && targetDateISO === todayISO) {
+                const tomAvail = computeDayAvailabilityInTZ({
+                    targetDateISO: tomorrowISO,
+                    minStartMin: null,
+                    timezone: tz,
+                    userId,
+                    userEmail,
+                    calendarEvents: evRes.data || [],
+                    partsByEv,
+                    todos,
+                    profSettings,
+                });
+                const tomLines = tomAvail.freeSlots.length > 0
+                    ? tomAvail.freeSlots.slice(0, 8).map((sl) => `▸ <b>${escapeHtml(formatMinutesHHMMBot(sl.s, 'h', false))} → ${escapeHtml(formatMinutesHHMMBot(sl.e, 'h', true))}</b> · ${escapeHtml(formatDurationShortBot(sl.m))}`)
+                    : [`— Aucun créneau libre (${escapeHtml(tomAvail.bounds.shortLabel)})`];
+                blocks.push(tgCard(`DEMAIN (${escapeHtml(formatDurationShortBot(tomAvail.totalFreeMinutes))})`, tomLines));
+            }
+
+            await reply(
+                joinTelegramBlocks(blocks),
+                {
+                    inline_keyboard: [
+                        [
+                            { text: targetDateISO === tomorrowISO ? 'Dispos Aujourd’hui' : 'Dispos Demain', callback_data: targetDateISO === tomorrowISO ? 'q:dispo' : 'q:dispo_tom' },
+                            { text: 'Planning', callback_data: targetDateISO === tomorrowISO ? 'q:plan_tom' : 'q:plan' },
+                        ],
+                        [
+                            { text: '+ Événement', callback_data: 'm:ev' },
                             { text: 'Menu', callback_data: 'm:menu' },
                         ],
                     ],
@@ -5204,6 +5552,18 @@ Deno.serve(async (req: Request) => {
                 await runPlanningQuery(todayISO, true);
                 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
             }
+            if (cbData === 'q:plan_tom') {
+                await runPlanningQuery(tomorrowISO, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'q:dispo') {
+                await runAvailabilityQuery(todayISO, true, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
+            if (cbData === 'q:dispo_tom') {
+                await runAvailabilityQuery(tomorrowISO, false, true);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+            }
             if (cbData === 'q:todo') {
                 await runTodosQuery(true);
                 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
@@ -5848,6 +6208,14 @@ Deno.serve(async (req: Request) => {
             await runBalanceQuery(false);
             return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
         }
+        if (parsedIntent.intent === 'query_availability') {
+            await runAvailabilityQuery(
+                parsedIntent.targetDate || todayISO,
+                Boolean(parsedIntent.showTomorrow),
+                false
+            );
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
+        }
         if (parsedIntent.intent === 'query_planning') {
             await runPlanningQuery(parsedIntent.targetDate || todayISO, false);
             return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
@@ -6017,6 +6385,7 @@ Deno.serve(async (req: Request) => {
                     commands: [
                         { command: 'menu', description: 'Afficher le résumé et les actions' },
                         { command: 'bilan', description: 'Afficher le bilan détaillé' },
+                        { command: 'dispos', description: 'Voir mes créneaux libres' },
                         { command: 'depense', description: 'Ajouter une dépense' },
                         { command: 'revenu', description: 'Ajouter un revenu' },
                         { command: 'todo', description: 'Ajouter une tâche To-Do' },

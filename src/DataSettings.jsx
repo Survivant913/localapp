@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { 
   Settings, Moon, Sun, Upload, 
   RefreshCw, CheckCircle2, Building2, Image as ImageIcon, Trash2,
-  Palette, LayoutDashboard, ShieldCheck
+  Palette, LayoutDashboard, ShieldCheck, Clock
 } from 'lucide-react';
 import BudgetSettingsSection from './components/budget/BudgetSettingsSection';
 import DashboardGridCustomizer from './components/dashboard/DashboardGridCustomizer';
@@ -22,6 +22,10 @@ import {
   syncSessionStoragePreference,
 } from './utils/sessionSecurity';
 import { SIDEBAR_MODES, normalizeSidebarMode } from './utils/sidebarConfig';
+import {
+  normalizeAvailabilitySettings,
+  resolveDayAvailabilityBounds,
+} from './utils/availabilityEngine';
 
 export default function DataSettings({ data, loadExternalData, toggleTheme, darkMode }) {
     // --- ETATS LOCAUX ---
@@ -34,6 +38,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
     const [homeSecretaryEnabled, setHomeSecretaryEnabled] = useState(data.settings?.home_secretary_enabled ?? true);
     const [homeAutoSummaryEnabled, setHomeAutoSummaryEnabled] = useState(data.settings?.home_auto_summary_enabled ?? true);
     const [homeQuestionsEnabled, setHomeQuestionsEnabled] = useState(data.settings?.home_questions_enabled ?? true);
+    const [availability, setAvailability] = useState(() => normalizeAvailabilitySettings(data.settings));
     const [sessionExpireOnClose, setSessionExpireOnClose] = useState(() => normalizeSessionSecuritySettings(data.settings).expireOnClose);
     const [sessionIdleMinutes, setSessionIdleMinutes] = useState(() => normalizeSessionSecuritySettings(data.settings).idleMinutes);
 
@@ -93,6 +98,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             setHomeSecretaryEnabled(data.settings.home_secretary_enabled ?? true);
             setHomeAutoSummaryEnabled(data.settings.home_auto_summary_enabled ?? true);
             setHomeQuestionsEnabled(data.settings.home_questions_enabled ?? true);
+            setAvailability(normalizeAvailabilitySettings(data.settings));
             const sec = normalizeSessionSecuritySettings(data.settings);
             setSessionExpireOnClose(sec.expireOnClose);
             setSessionIdleMinutes(sec.idleMinutes);
@@ -206,6 +212,7 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
             showJournal,
             showTodo,
             showGlobalSearch,
+            availability: normalizeAvailabilitySettings({ availability }),
             telegram: normalizeTelegramSettings({ telegram: telegramSettings }),
         };
         const syncedSettings = applyDashboardLayoutToSettings(mergedBaseSettings, dashboardLayout);
@@ -371,6 +378,81 @@ export default function DataSettings({ data, loadExternalData, toggleTheme, dark
                             </div>
                         </label>
                     </div>
+
+                    <hr className="border-zinc-200 dark:border-zinc-800"/>
+
+                    {/* Disponibilités (créneaux libres) */}
+                    {(() => {
+                        const availNorm = normalizeAvailabilitySettings({ availability });
+                        const availBounds = resolveDayAvailabilityBounds(availNorm);
+                        const patchAvail = (p) => {
+                            setAvailability((prev) => normalizeAvailabilitySettings({ availability: { ...prev, ...p } }));
+                        };
+                        return (
+                            <div className="space-y-3">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div>
+                                        <h4 className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm flex items-center gap-2">
+                                            <Clock size={15} className="text-zinc-500" />
+                                            Disponibilités (créneaux libres)
+                                        </h4>
+                                        <p className="text-xs text-zinc-500">
+                                            Utilisé dans le Bilan, les Questions rapides et le bot Telegram ({availBounds.shortLabel}).
+                                        </p>
+                                    </div>
+                                    <div className="flex bg-zinc-100 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 p-1 rounded-xl shrink-0">
+                                        {[
+                                            { id: 'range', label: 'Plage horaire' },
+                                            { id: 'all_day', label: 'Toute la journée' },
+                                        ].map((m) => (
+                                            <button
+                                                key={m.id}
+                                                type="button"
+                                                onClick={() => patchAvail({ mode: m.id })}
+                                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                                    availNorm.mode === m.id
+                                                        ? 'bg-white dark:bg-zinc-800 shadow text-zinc-900 dark:text-white'
+                                                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                                                }`}
+                                            >
+                                                {m.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {availNorm.mode === 'range' && (
+                                    <div className="flex flex-wrap items-center gap-4 pt-1">
+                                        <label className="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                                            <span>De</span>
+                                            <input
+                                                type="time"
+                                                value={availNorm.start}
+                                                onChange={(e) => {
+                                                    if (e.target.value) patchAvail({ start: e.target.value });
+                                                }}
+                                                className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                            />
+                                        </label>
+                                        <label className="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                                            <span>À</span>
+                                            <input
+                                                type="time"
+                                                value={availNorm.end === '24:00' ? '00:00' : availNorm.end}
+                                                onChange={(e) => {
+                                                    if (e.target.value) {
+                                                        patchAvail({ end: e.target.value === '00:00' ? '24:00' : e.target.value });
+                                                    }
+                                                }}
+                                                className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#09090b] border border-slate-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-white outline-none"
+                                            />
+                                            {availNorm.end === '24:00' && <span className="text-[11px] font-mono text-zinc-500">(24h00)</span>}
+                                        </label>
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
 
                     <hr className="border-zinc-200 dark:border-zinc-800"/>
 

@@ -1,6 +1,7 @@
 import { isTodoCompleted, parseStrictISODate } from './todoAccess.js';
 import { computeWeeklySummary, toLocalISO } from './habitEngine.js';
 import { normalizeEmail } from './projectHelpers.js';
+import { normalizeAvailabilitySettings } from './availabilityEngine.js';
 
 export const HOME_THEME_PRESETS = [
     { id: 'architectural', label: 'Architectural' },
@@ -71,6 +72,7 @@ export function normalizeHomeSettings(rawSettings = {}) {
     const favoriteQuestionIds = Array.isArray(src.home_question_favorites)
         ? [...new Set(src.home_question_favorites.map(String).filter(Boolean))]
         : [];
+    const availability = normalizeAvailabilitySettings(src);
 
     return {
         homeTheme: {
@@ -89,6 +91,7 @@ export function normalizeHomeSettings(rawSettings = {}) {
         autoSummaryEnabled,
         questionsEnabled,
         favoriteQuestionIds,
+        availability,
     };
 }
 
@@ -105,6 +108,7 @@ export function mergeHomeSettings(baseSettings = {}, patch = {}) {
         ...(patch.autoSummaryEnabled !== undefined ? { home_auto_summary_enabled: Boolean(patch.autoSummaryEnabled) } : {}),
         ...(patch.questionsEnabled !== undefined ? { home_questions_enabled: Boolean(patch.questionsEnabled) } : {}),
         ...(patch.favoriteQuestionIds !== undefined ? { home_question_favorites: patch.favoriteQuestionIds } : {}),
+        ...(patch.availability !== undefined ? { availability: normalizeAvailabilitySettings({ availability: patch.availability }) } : {}),
     };
     const norm = normalizeHomeSettings(nextRaw);
     return {
@@ -118,6 +122,7 @@ export function mergeHomeSettings(baseSettings = {}, patch = {}) {
         home_auto_summary_enabled: norm.autoSummaryEnabled,
         home_questions_enabled: norm.questionsEnabled,
         home_question_favorites: norm.favoriteQuestionIds,
+        availability: norm.availability,
     };
 }
 

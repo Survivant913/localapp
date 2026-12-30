@@ -351,6 +351,9 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
     if (/^\/habitudes?(?:@\w+)?$/i.test(raw)) {
         return { intent: 'habits_status' };
     }
+    if (/^\/(?:dispos?|disponibilites?)(?:@\w+)?$/i.test(raw)) {
+        return { intent: 'query_availability', targetDate: todayISO, showTomorrow: true };
+    }
 
     // 2. Salutations pures / small talk / remerciements / aide générale
     if (
@@ -401,6 +404,19 @@ export function parseNaturalTelegramInput(rawText, todayISO, tomorrowISO) {
         /\b(?:mon solde|mes comptes|j'ai combien|jai combien|combien j'ai|combien il me reste|il me reste combien|etat.*compte|niveau.*budget|mes finances|mon budget|combien sur)\b/i.test(norm)
     ) {
         return { intent: 'query_balance' };
+    }
+
+    if (
+        /\b(?:mes dispos?|mes disponibilites?|quand suis[- ]je libre|suis[- ]je libre|mes creneaux(?: libres)?|creneaux? libres?|plages? libres?|quand je suis dispo|dispo aujourd'?hui|dispo demain|disponible demain|disponible aujourd'?hui)\b/i.test(norm) ||
+        /^(?:dispos?|disponibilites?|libres?)[\s!?.,]*$/i.test(norm)
+    ) {
+        const hasDemain = /\bdemain\b/i.test(norm);
+        const explicitParsed = hasDemain ? (tomorrowISO || addDaysISO(todayISO, 1)) : parseDateInput(text, todayISO, tomorrowISO);
+        return {
+            intent: 'query_availability',
+            targetDate: explicitParsed || todayISO,
+            showTomorrow: !explicitParsed && !/\baujourd'?hui\b/i.test(norm),
+        };
     }
 
     if (
